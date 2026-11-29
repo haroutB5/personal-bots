@@ -349,3 +349,17 @@ NodeTest.test("LATEQ<n> answers nothing at first, then asks a choices question",
   NodeAssert.match(reply, /Which build should go out tonight\?/);
   NodeAssert.match(reply, /```choices\nShip it\nHold it\n```/);
 });
+
+NodeTest.test("LONGPLAIN and LONGREPLY stream one long answer over the seconds asked", async () => {
+  const startedAt = Date.now();
+  const plain = await prompt("LONGPLAIN1");
+  NodeAssert.ok(Date.now() - startedAt >= 900, "paced, not all at once");
+  NodeAssert.match(plain, /^Paragraph 1 of the long reply\./);
+  NodeAssert.match(plain, /End of the long reply\.$/);
+  NodeAssert.ok(plain.length > 5000);
+
+  const withTool = await prompt("LONGREPLY1");
+  // The in-between line, the Bash step (no text), then the answer.
+  NodeAssert.match(withTool, /^Checking the build first\.\n\nParagraph 1/);
+  NodeAssert.match(withTool, /End of the long reply\.$/);
+});

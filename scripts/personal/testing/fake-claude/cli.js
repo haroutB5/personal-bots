@@ -726,6 +726,104 @@ Text after the placeholder.
     finish("ok", false);
     return;
   }
+  // LONGREPLY<n> / LONGPLAIN<n> (1.67.73, replies in one go): a long answer streamed over n
+  // seconds the way a model writes it, in small deltas, so the 3G harness can weigh what a
+  // streaming reply costs the phone. LONGREPLY first says one line and runs a Bash step.
+  const long = text.match(/LONG(REPLY|PLAIN)(\d+)/);
+  if (long) {
+    const paragraph = (n) =>
+      `Paragraph ${n} of the long reply. The release notes, the gate results and the 3G numbers ` +
+      `all go here, written a few words at a time the way a model streams them to the app.`;
+    const answer = `${Array.from({ length: 30 }, (_, n) => paragraph(n + 1)).join("\n\n")}\n\nEnd of the long reply.`;
+    const seconds = Number(long[2]);
+    const writeAnswer = () => {
+      const id = `msg_${NodeCrypto.randomUUID()}`;
+      startAssistantMessage(id);
+      streamEvent({
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "" },
+      });
+      const step = 12;
+      const ticks = Math.ceil(answer.length / step);
+      const every = Math.max(10, Math.floor((seconds * 1000) / ticks));
+      let at = 0;
+      const timer = setInterval(() => {
+        streamEvent({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: answer.slice(at, at + step) },
+        });
+        at += step;
+        if (at < answer.length) return;
+        clearInterval(timer);
+        streamEvent({ type: "content_block_stop", index: 0 });
+        out({
+          type: "assistant",
+          session_id: sessionId,
+          uuid: NodeCrypto.randomUUID(),
+          parent_tool_use_id: null,
+          message: {
+            id,
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-5-5",
+            content: [{ type: "text", text: answer }],
+            stop_reason: "end_turn",
+            usage: { input_tokens: 10, output_tokens: 5 },
+          },
+        });
+        log(`long reply: ${answer.length} chars in ${ticks} deltas`);
+        finish("ok", false);
+      }, every);
+    };
+    if (long[1] === "PLAIN") {
+      writeAnswer();
+      return;
+    }
+    assistant("Checking the build first.", "tool_use");
+    const toolId = `toolu_${NodeCrypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
+    const toolMessage = `msg_${NodeCrypto.randomUUID()}`;
+    startAssistantMessage(toolMessage);
+    out({
+      type: "assistant",
+      session_id: sessionId,
+      uuid: NodeCrypto.randomUUID(),
+      parent_tool_use_id: null,
+      message: {
+        id: toolMessage,
+        type: "message",
+        role: "assistant",
+        model: "claude-sonnet-5-5",
+        content: [
+          {
+            type: "tool_use",
+            id: toolId,
+            name: "Bash",
+            input: { command: "sleep 2; echo build ok", description: "Check the build" },
+          },
+        ],
+        stop_reason: "tool_use",
+        usage: { input_tokens: 10, output_tokens: 5 },
+      },
+    });
+    setTimeout(() => {
+      out({
+        type: "user",
+        session_id: sessionId,
+        uuid: NodeCrypto.randomUUID(),
+        parent_tool_use_id: null,
+        message: {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: toolId, content: "build ok", is_error: false },
+          ],
+        },
+      });
+      writeAnswer();
+    }, 2000);
+    return;
+  }
   const slow = text.match(/SLOW(\d+)/);
   if (slow) {
     assistant("Working on the slow job.");

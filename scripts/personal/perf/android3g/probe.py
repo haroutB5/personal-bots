@@ -254,8 +254,14 @@ class Probe:
             self.r.learn(s)
         return self.window(res, t0p)
 
+    def live_line(self, s, words):
+        """The chat header's live line (replies in one go, 1.67.73): drawn above the composer, its text or label holds the words."""
+        return next((x for x in s.nodes if s.drawn(x) and (words in x.text or words in x.desc) and x.text != words), None)
+
     def send(self, n):
-        """In the open chat, send SLOW4 m<n>: ends when the bot's first words ("Working on the slow job.") show under it."""
+        """In the open chat, send SLOW4 m<n>: ends when the bot's first words ("Working on the slow job.") show, as a bubble
+        under it (streamed replies, and every APK before 1.67.73) or as the header's live line (replies in one go, the
+        1.67.73 default, where the bubble waits for the turn to end)."""
         text = f"SLOW4 m{n}{int(time.time()) % 1000}"
         self.d.tap_xy(*self.r.h["field"])
         time.sleep(0.3)
@@ -269,9 +275,20 @@ class Probe:
         def mine(s):
             return next((x for x in s.nodes if x.text == text and s.drawn(x)), None)
 
-        def first_words(s):
+        def bubble(s):
             me = mine(s)
             return me and next((x for x in s.nodes if x.text == "Working on the slow job." and s.drawn(x) and x.box[1] >= me.box[3] - 4), None)
+
+        where = {}
+
+        def first_words(s):
+            hit = bubble(s)
+            if hit is None and (line := self.live_line(s, "Working on the slow job.")) is not None:
+                where.setdefault("at", "live line")
+                return line
+            if hit is not None:
+                where.setdefault("at", "bubble")
+            return hit
 
         echo, s, _ = self.until(t0, mine, 20)
         first, s, _ = self.until(t0, first_words)
@@ -280,11 +297,44 @@ class Probe:
         reqs, _ = self.since(t0p - 50)
         if n == 0:
             self.shot("send-done")
-        res = {"echo_s": echo, "first_words_s": first, "finished_s": done, "down_kb": round(down / 1024, 1), "up_kb": round(upb / 1024, 1),
-               "requests": len(reqs), "paths": self.paths(reqs)}
+        res = {"echo_s": echo, "first_words_s": first, "first_words_at": where.get("at"), "finished_s": done,
+               "down_kb": round(down / 1024, 1), "up_kb": round(upb / 1024, 1), "requests": len(reqs), "paths": self.paths(reqs)}
         if first is None or done is None:
             res["fail"] = f"timeout: first={first} finished={done} banner={self.banner(s)!r}"
             self.shot(f"send-fail-{n}")
+        return self.window(res, t0p)
+
+    def long_reply(self, n):
+        """In the open chat, send LONGREPLY8 l<n>: one line, a Bash step, then a ~6 KB answer streamed over 8 s. Ends when
+        the answer's last line ("End of the long reply.") shows. down_kb is what a long reply costs the phone on 3G."""
+        text = f"LONGREPLY8 l{n}{int(time.time()) % 1000}"
+        self.d.tap_xy(*self.r.h["field"])
+        time.sleep(0.3)
+        self.d.type(text)
+        self.d.key(111)
+        time.sleep(0.5)
+        mark = self.ctl("/stats")
+        t0, t0p = self.clock()
+        self.d.tap_xy(*self.r.h["send"])
+
+        def mine(s):
+            return next((x for x in s.nodes if x.text == text and s.drawn(x)), None)
+
+        def answer_end(s):
+            return next((x for x in s.nodes if "End of the long reply." in x.text and s.drawn(x)), None)
+
+        echo, s, _ = self.until(t0, mine, 20)
+        done, s, _ = self.until(t0, answer_end)
+        settled = self.settle(t0p)
+        down, upb = self.bytes_since(mark)
+        reqs, _ = self.since(t0p - 50)
+        if n == 0:
+            self.shot("long-reply-done")
+        res = {"echo_s": echo, "done_s": done, "synced_s": round(settled / 1000, 2) if settled is not None else None,
+               "down_kb": round(down / 1024, 1), "up_kb": round(upb / 1024, 1), "requests": len(reqs), "paths": self.paths(reqs)}
+        if done is None:
+            res["fail"] = f"timeout: answer not shown, banner={self.banner(s)!r}"
+            self.shot(f"long-reply-fail-{n}")
         return self.window(res, t0p)
 
     def computer(self, n):
@@ -387,6 +437,7 @@ class Probe:
             one = {}
             for name, fn in (("cold", lambda: self.app_open("cold", n)), ("warm", lambda: self.app_open("warm", n)),
                              ("chat_open", lambda: self.open_chat(n)), ("send", lambda: self.send(n)),
+                             ("long_reply", lambda: self.long_reply(n)),
                              ("computer", lambda: self.computer(n)), ("tasks", lambda: self.tasks(n)),
                              ("stall", lambda: self.stall(n))):
                 try:

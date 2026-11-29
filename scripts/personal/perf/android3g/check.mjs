@@ -32,7 +32,11 @@ export const METRICS = [
   ["chat_open", "synced_s", "Open the long chat: link quiet", "s"],
   ["chat_open", "down_kb", "Open the long chat: downloaded", "KB"],
   ["send", "echo_s", "Send: own message shown", "s"],
-  ["send", "first_words_s", "Send: bot's first words shown", "s"],
+  // 1.67.73: as a bubble, or as the header's live line when replies come in one go (the phone's default).
+  ["send", "first_words_s", "Send: bot's first words shown (bubble or live line)", "s"],
+  ["send", "finished_s", "Send: bot's answer shown", "s"],
+  ["long_reply", "done_s", "Long reply (6 KB over 8 s): answer shown", "s"],
+  ["long_reply", "down_kb", "Long reply: downloaded", "KB"],
   ["computer", "tabs_s", "Computer tab: Live and Stats tabs shown", "s"],
   ["computer", "stats_live_s", "Stats: status Live", "s"],
   ["computer", "stream_kb_at_live", "Stats: stream bytes until Live", "KB"],
