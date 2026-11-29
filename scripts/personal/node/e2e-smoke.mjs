@@ -17,6 +17,8 @@ import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
+import { foundRootFor } from "./throwaway.mjs";
+
 const HERE = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 const THROWAWAY = NodePath.join(HERE, "throwaway.mjs");
 const RUNNER = NodePath.join(HERE, "..", "e2e", "run.mjs");
@@ -103,6 +105,7 @@ let serverStarted = false;
 let result = null;
 let exit = 2;
 const leftovers = [];
+let runnerPid = null;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function runNode(script, scriptArgs, { timeout = 300_000 } = {}) {
@@ -112,6 +115,51 @@ function runNode(script, scriptArgs, { timeout = 300_000 } = {}) {
     env: process.env,
   });
 }
+
+/** SIGKILLs the browser (its pid file names its group) and the runner that started it. */
+function stopRunner() {
+  const browserPidFile = NodePath.join(artifacts, "browser.pid");
+  if (NodeFS.existsSync(browserPidFile)) {
+    const browserPid = Number(NodeFS.readFileSync(browserPidFile, "utf8").trim());
+    if (Number.isInteger(browserPid) && browserPid > 0) {
+      try {
+        process.kill(-browserPid, "SIGKILL");
+      } catch {
+        try {
+          process.kill(browserPid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+    }
+  }
+  if (runnerPid === null) return;
+  try {
+    process.kill(-runnerPid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(runnerPid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+// A stopped run (the gate collector's SIGTERM, a Ctrl-C) still stops its throwaway server. The
+// server runs detached in its own process group, and a journey's restart leaves it with no
+// parent here, so nothing else reaches it: before this, a stopped 1.67.69 gate run left one
+// serving for nine hours. The stop runs to the end; a repeated signal is ignored.
+let stopping = false;
+function stopOnSignal(signal) {
+  if (stopping) return;
+  stopping = true;
+  stopRunner();
+  const stop = runNode(THROWAWAY, ["stop", "--name", name], { timeout: 60_000 });
+  const line = `${stop.stdout ?? ""}`.trim().split(/\r?\n/).filter(Boolean).slice(-1).join("");
+  console.log(`e2e smoke stopped by ${signal}; ${line || `throwaway stop exit ${stop.status}`}`);
+  process.exit(signal === "SIGINT" ? 130 : 143);
+}
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => stopOnSignal(signal));
 
 const portListening = (port) =>
   new Promise((resolve) => {
@@ -174,7 +222,7 @@ async function main() {
     });
     NodeFS.closeSync(outFd);
     NodeFS.closeSync(errFd);
-    const runnerPid = child.pid;
+    runnerPid = child.pid;
 
     const finished = await Promise.race([
       new Promise((resolve) => child.once("exit", (code) => resolve({ code }))),
@@ -182,30 +230,7 @@ async function main() {
     ]);
     if (finished.timeout) {
       console.warn(`e2e suite is past ${suiteTimeout} s; stopping the runner and its browser.`);
-      const browserPidFile = NodePath.join(artifacts, "browser.pid");
-      if (NodeFS.existsSync(browserPidFile)) {
-        const browserPid = Number(NodeFS.readFileSync(browserPidFile, "utf8").trim());
-        if (Number.isInteger(browserPid) && browserPid > 0) {
-          try {
-            process.kill(-browserPid, "SIGKILL");
-          } catch {
-            try {
-              process.kill(browserPid, "SIGKILL");
-            } catch {
-              // Already gone.
-            }
-          }
-        }
-      }
-      try {
-        process.kill(-runnerPid, "SIGKILL");
-      } catch {
-        try {
-          process.kill(runnerPid, "SIGKILL");
-        } catch {
-          // Already gone.
-        }
-      }
+      stopRunner();
       leftovers.push(`suite exceeded ${suiteTimeout} s`);
       exit = 3;
     } else {
@@ -232,8 +257,14 @@ async function main() {
       const line = `${stop.stdout}`.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(" | ");
       if (line) console.log(line);
     }
-    const root = NodePath.join(NodeOS.tmpdir(), `hbots-tw-${name}`);
-    if (NodeFS.existsSync(root)) leftovers.push(`root ${root} still exists`);
+    // The root is `hbots-tw-<name>-<8 hex>`; the old exact-name check never matched one.
+    let root = null;
+    try {
+      root = foundRootFor(name);
+    } catch {
+      // A name throwaway.mjs refuses never got a root.
+    }
+    if (root !== null) leftovers.push(`root ${root} still exists`);
     if (server) {
       if (await portListening(Number(new URL(server.url).port))) {
         leftovers.push(`port ${new URL(server.url).port} still listening`);
