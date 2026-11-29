@@ -46,6 +46,14 @@ as 8G, or `off`: `HEAVY_JOB_MEMORY_HIGH`, `HEAVY_JOB_MEMORY_MAX`,
 emulator. `HEAVY_JOB_MEMORY_HIGH=off` runs unscoped, and without
 `systemd-run --user` the wrapper warns and runs unscoped.
 
+`bash tools/emulator-free.sh [--wait SECONDS]` says whether an Android emulator is
+running (exit 0 free, 1 busy with its PIDs, 3 at the wait's deadline). It matches the
+program of each process, never a shell whose arguments name an emulator, so use it
+instead of `pgrep`. To run an emulator, queue on `heavy-job.sh --lane android` instead.
+`tests/throwaway-stop.test.mjs` (run from `tools.test.mjs`) checks that
+`throwaway-server.mjs stop` ends the server's whole process group, also after its
+leader crashed.
+
 Gate definitions use the PowerShell shape, with POSIX shell commands:
 `[{"id":"server-tests","kind":"vitest","cwd":"apps/server","commands":["vp test run src/personal src/mcp"]}, ...]`.
 Required ids/kinds: server-tests/vitest, server-tsc/tsc, web-tests/vitest,

@@ -5,6 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync,spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+// The throwaway server's stop tests (kept beside the tool in dev-team/tools/tests): the
+// release-tools gate runs this file for the folder, so importing them runs them there too.
+import './tests/throwaway-stop.test.mjs';
 const here=path.dirname(fileURLToPath(import.meta.url));
 // The tests run their own fixture collectors: a collector control inherited from the shell or a
 // release run (GATE_TIER, GATE_ANDROID_BUILD, ...) must not leak into them (1.67.53 started the
