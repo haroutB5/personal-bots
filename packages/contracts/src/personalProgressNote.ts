@@ -15,19 +15,103 @@ export const PERSONAL_PROGRESS_NOTE_MAX_CHARS = 120;
 
 const HIDDEN = "[hidden]";
 
-/** Runs that look like a credential. Blanked before the line is trimmed. */
-const SECRET_LIKE: ReadonlyArray<RegExp> = [
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi,
-  /\bPB_SECRET_[A-Z0-9_]+\s*[=:]\s*\S+/g,
-  /\b(?:password|passwd|pwd|secret|token|api[_-]?key|authorization)\b\s*[=:]\s*\S+/gi,
-  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/g,
-  /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{30,}/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g,
+/**
+ * A value after `=` or `:`: a quoted string, or a run up to the next space, quote or
+ * separator. `[hidden]` itself is such a run, so masking twice changes nothing.
+ */
+const VALUE = String.raw`(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;&|]+)`;
+
+/** Words that name a credential, inside a longer name too (DB_PASSWORD, X-Api-Key). */
+const SECRET_WORD = String.raw`(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|credentials?|cookie|session[_-]?id)`;
+
+/**
+ * A short token still looks like one: a digit, `_`, `+`, `/` or `=` in it, or a capital
+ * after its first letter. "Bearer of bad news" and "Basic Authentication" read as words.
+ */
+const tokenish = (chars: string) => String.raw`(?=[${chars}]*?(?:[0-9_+/=]|(?<=[${chars}])[A-Z]))`;
+const BEARER_CHARS = String.raw`A-Za-z0-9._~+/\-`;
+const BASIC_CHARS = String.raw`A-Za-z0-9+/`;
+
+interface SecretPattern {
+  readonly pattern: RegExp;
+  /** Keep the named group `keep` in front of the marker ("--token [hidden]"). */
+  readonly keepPrefix?: true;
+}
+
+/**
+ * Runs that look like a credential, blanked before a line is trimmed. Order matters: the
+ * forms that keep a readable prefix (a link's scheme, a flag, a query name) run before the
+ * broad `NAME=value` rule.
+ */
+const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
+  // A link's user and password: https://[hidden]@host.
+  {
+    pattern: /(?<keep>\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#@'"`<>]+(?=@)/gi,
+    keepPrefix: true,
+  },
+  // An Authorization header with its scheme: "Authorization: Basic dXNlcjpwYXNz".
+  {
+    pattern: new RegExp(
+      String.raw`(?<![A-Za-z0-9])(?:proxy-)?authorization["']?\s*[=:]\s*(?:(?:basic|bearer|token|digest|negotiate|bot)\s+)?${VALUE}`,
+      "gi",
+    ),
+  },
+  // Case-sensitive on purpose: the capital test in `tokenish` must not match every letter.
+  {
+    pattern: new RegExp(
+      String.raw`\b(?:[Bb]earer|BEARER)\s+(?:[${BEARER_CHARS}]{12,}=*|${tokenish(BEARER_CHARS)}[${BEARER_CHARS}]{4,}=*)`,
+      "g",
+    ),
+  },
+  {
+    pattern: new RegExp(
+      String.raw`\b(?:[Bb]asic|BASIC)\s+${tokenish(BASIC_CHARS)}[${BASIC_CHARS}]{4,}={0,2}`,
+      "g",
+    ),
+  },
+  // A flag and its value, with a space or `=`: --token [hidden], --client-secret=[hidden].
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])--?(?:[A-Za-z0-9]+-)*(?:pass|${SECRET_WORD})(?:\s*=\s*|\s+))(?!-)${VALUE}`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
+  // curl -u user:password.
+  {
+    pattern:
+      /(?<keep>(?<![\w-])(?:-u|--user)\s+)(?:"[^"\n]*:[^"\n]*"|'[^'\n]*:[^'\n]*'|[^\s:'"]+:[^\s'"]+)/g,
+    keepPrefix: true,
+  },
+  // A query parameter that names a credential, in a link with or without a scheme.
+  {
+    pattern:
+      /(?<keep>[?&][A-Za-z0-9_.-]*?(?:key|token|secret|passw(?:or)?d|pwd|pass|sig|signature|auth|credential|code|session)[A-Za-z0-9_.-]*=)[^&\s#'"`<>]+/gi,
+    keepPrefix: true,
+  },
+  // A name that holds a credential word: DB_PASSWORD=x, "password": "x", X-Api-Key: x.
+  {
+    pattern: new RegExp(
+      String.raw`(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*${SECRET_WORD}(?:[_.-][A-Za-z0-9]+)*["']?\s*[=:]\s*${VALUE}`,
+      "gi",
+    ),
+  },
+  // Any environment-style assignment: GH_TOKEN=..., MYAPP_X=..., db_url=...
+  {
+    pattern: new RegExp(
+      String.raw`(?<![\w$.\-/?&])(?:[A-Z][A-Z0-9_]+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)=${VALUE}`,
+      "g",
+    ),
+  },
+  { pattern: /\bPB_SECRET_[A-Z0-9_]+\s*[=:]\s*\S+/g },
+  { pattern: /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/g },
+  { pattern: /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}/g },
+  { pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
+  { pattern: /\bAKIA[0-9A-Z]{16}\b/g },
+  { pattern: /\bAIza[0-9A-Za-z_-]{30,}/g },
+  { pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g },
   // A long unbroken run of key characters: a hash, a token, base64.
-  /[A-Za-z0-9+/_-]{40,}={0,2}/g,
+  { pattern: /[A-Za-z0-9+/_-]{40,}={0,2}/g },
 ];
 
 /** A summary block's title: bold, on a line of its own or right after the previous block. */
@@ -53,7 +137,14 @@ export function plainLine(line: string): string {
 
 function redact(line: string): string {
   let out = line;
-  for (const pattern of SECRET_LIKE) out = out.replace(pattern, HIDDEN);
+  for (const { pattern, keepPrefix } of SECRET_LIKE) {
+    out = keepPrefix
+      ? out.replace(pattern, (...args) => {
+          const groups = args.at(-1) as { readonly keep?: string } | undefined;
+          return `${groups?.keep ?? ""}${HIDDEN}`;
+        })
+      : out.replace(pattern, HIDDEN);
+  }
   return out;
 }
 
@@ -62,6 +153,15 @@ export const PROGRESS_NOTE_HIDDEN = HIDDEN;
 
 /** `text` with every credential-looking run replaced by "[hidden]". */
 export function hideSecretLikeRuns(text: string): string {
+  return redact(text);
+}
+
+/**
+ * A command or tool input as the phone may show it (the chat's work row, a tool step, an
+ * approval card): word for word, except that every credential-looking run is "[hidden]".
+ * Paths and hosts stay, so the owner can still read what runs.
+ */
+export function maskCommandText(text: string): string {
   return redact(text);
 }
 
