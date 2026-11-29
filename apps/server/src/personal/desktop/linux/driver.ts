@@ -72,6 +72,10 @@ import {
 
 export const LINUX_STOP_HOTKEY = "Super+Shift+F12";
 const STOP_CHORD = "SUPER + SHIFT + F12";
+const SCREENSAVER_CLASS = "org.omarchy.screensaver";
+/** What the owner is told when their remote input only closed the screensaver. */
+export const REMOTE_SCREENSAVER_WOKEN =
+  "it was showing its screensaver. That closed it and did nothing else, so tap or type again.";
 /** A focus/workspace event this soon after the bot's own action is the bot's. */
 const TAKEOVER_GRACE_MS = 300;
 const MONITOR_TTL_MS = 500;
@@ -498,8 +502,13 @@ export class LinuxDesktopDriver implements DesktopDriver {
     );
   }
 
-  /** Last line of defence before anything is injected; never called for release. */
-  private async guardInput(): Promise<void> {
+  /**
+   * Last line of defence before anything is injected; never called for release.
+   * `remote` is the owner driving the PC from the app (Computer > Desktop): the
+   * screensaver is woken rather than refused, and a take-back does not apply,
+   * because the person at the PC and the remote owner are the same person.
+   */
+  private async guardInput(remote = false): Promise<void> {
     if (await this.locked()) {
       throw new DesktopHelperError(
         "locked",
@@ -517,7 +526,11 @@ export class LinuxDesktopDriver implements DesktopDriver {
     this.windowCache = null;
     const window = await this.focusedWindow();
     const windowClass = window?.class.toLowerCase() ?? "";
-    if (windowClass === "org.omarchy.screensaver") {
+    if (windowClass === SCREENSAVER_CLASS) {
+      if (remote) {
+        await this.wakeScreensaver();
+        throw new DesktopHelperError("user_active", REMOTE_SCREENSAVER_WOKEN);
+      }
       throw new DesktopHelperError(
         "user_active",
         "The screensaver is up, so the user is away. Nothing was clicked or typed; do not dismiss it.",
@@ -536,7 +549,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
         "That window is a password manager. The desktop tools never type or click in one; ask the user to do it.",
       );
     }
-    if (this.userActiveAt !== 0 && this.userActiveAt >= this.lastBotActionAt) {
+    if (!remote && this.userActiveAt !== 0 && this.userActiveAt >= this.lastBotActionAt) {
       // One-shot: it stays set until a fresh screenshot acknowledges it, so a
       // retry cannot slip through on a second read of the same state.
       throw new DesktopHelperError(
@@ -544,6 +557,22 @@ export class LinuxDesktopDriver implements DesktopDriver {
         "The user is using the PC (they switched window or workspace), so nothing was done. Take a fresh screenshot, then try again; if they keep using it, ask them whether to continue.",
       );
     }
+  }
+
+  /**
+   * The owner's first remote input while the screensaver is up only closes it:
+   * one Esc into the screensaver (which exits on any key). The input itself is
+   * not passed on, because it was aimed at a picture of the screensaver, not at
+   * the window under it. The press counts as the driver's own action, so the
+   * focus change it causes is not read as someone at the PC taking over.
+   */
+  private async wakeScreensaver(): Promise<void> {
+    this.noteBotAction();
+    await this.helper.request("key", ["Escape", "down"], 5_000);
+    await this.helper.request("key", ["Escape", "up"], 5_000);
+    // The grace for the focus change starts when the key is let go.
+    this.lastBotActionAt = Date.now();
+    this.windowCache = null;
   }
 
   /**
@@ -975,6 +1004,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
     if (this.disposed) {
       throw new DesktopHelperError("unavailable", "The desktop driver is shut down.");
     }
+    const remote = params.remote === true;
     switch (cmd) {
       case "info": {
         this.watchEvents();
@@ -998,7 +1028,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
           })),
           locked,
           displayOff,
-          screensaver: window?.class === "org.omarchy.screensaver",
+          screensaver: window?.class === SCREENSAVER_CLASS,
           focusedWindow:
             window === null
               ? null
@@ -1081,7 +1111,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
         return { released: true };
       case "click": {
         await this.ensureLayout();
-        await this.guardInput();
+        await this.guardInput(remote);
         const point = await this.helperPoint(num(params.x), num(params.y));
         await this.guardPoint({ x: num(params.x), y: num(params.y) });
         const button = str(params.button) || "left";
@@ -1105,7 +1135,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
       }
       case "move": {
         await this.ensureLayout();
-        await this.guardInput();
+        await this.guardInput(remote);
         const point = await this.helperPoint(num(params.x), num(params.y));
         await this.helper.request("move", [point.x, point.y, point.width, point.height], timeoutMs);
         this.noteBotAction();
@@ -1113,7 +1143,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
       }
       case "drag": {
         await this.ensureLayout();
-        await this.guardInput();
+        await this.guardInput(remote);
         const from = await this.helperPoint(num(params.fromX), num(params.fromY));
         const to = await this.helperPoint(num(params.toX), num(params.toY));
         await this.guardPoint({ x: num(params.fromX), y: num(params.fromY) });
@@ -1139,7 +1169,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
       case "scroll":
       case "wheel": {
         await this.ensureLayout();
-        await this.guardInput();
+        await this.guardInput(remote);
         if (params.x !== undefined && params.y !== undefined) {
           const point = await this.helperPoint(num(params.x), num(params.y));
           await this.guardPoint({ x: num(params.x), y: num(params.y) });
@@ -1166,7 +1196,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
       }
       case "type": {
         await this.ensureLayout();
-        await this.guardInput();
+        await this.guardInput(remote);
         const text = str(params.text);
         const segments = text.split("\n");
         const budget = Math.min(55_000, 10_000 + text.length * 20);
@@ -1201,7 +1231,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
             // Every chord gets its own look: the previous chord may have
             // switched tab or window. Clearing the cache forces a fresh read.
             this.windowCache = null;
-            await this.guardInput();
+            await this.guardInput(remote);
             await this.keyChord(combo);
             await sleep(10);
           }
@@ -1211,7 +1241,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
       }
       case "button": {
         await this.ensureLayout();
-        await this.guardInput();
+        await this.guardInput(remote);
         if (params.x !== undefined && params.y !== undefined) {
           const point = await this.helperPoint(num(params.x), num(params.y));
           await this.guardPoint({ x: num(params.x), y: num(params.y) });
@@ -1237,7 +1267,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
           );
         }
         this.windowCache = null;
-        await this.guardInput();
+        await this.guardInput(remote);
         const durationMs = Math.max(0, num(params.durationMs));
         const repeats = params.repeat !== false;
         const modifiers = combo.filter(isModifierEntry);

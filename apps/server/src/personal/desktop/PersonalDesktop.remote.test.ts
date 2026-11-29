@@ -11,6 +11,7 @@ import {
   makeDesktopService,
   PersonalDesktopActionError,
   REMOTE_CONTROL_END_DETAIL,
+  remoteControlEndDetail,
   REMOTE_LOCKED_DETAIL,
   REMOTE_OVERLAY_TEXT,
   type RemoteControlEnd,
@@ -311,6 +312,15 @@ describe("PersonalDesktop remote control", () => {
       expect((yield* service.status).lastStop).toBeNull();
     }),
   );
+
+  it("names the PC's own stop key when someone at the PC ends remote control", () => {
+    expect(remoteControlEndDetail("esc")).toBe(REMOTE_CONTROL_END_DETAIL.esc);
+    expect(remoteControlEndDetail("esc", "Super+Shift+F12")).toBe(
+      "Someone at the PC pressed Super+Shift+F12, so remote control ended.",
+    );
+    expect(remoteControlEndDetail("idle", "Super+Shift+F12")).toBe(REMOTE_CONTROL_END_DETAIL.idle);
+    expect(remoteControlEndDetail("released")).toBeUndefined();
+  });
 
   it.live("Esc pressed at the PC ends remote control and turns the line away", () =>
     Effect.gen(function* () {

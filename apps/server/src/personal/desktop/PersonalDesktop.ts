@@ -155,6 +155,15 @@ export const REMOTE_CONTROL_END_DETAIL: Readonly<Record<RemoteControlEnd, string
   stopped: "Remote control was stopped from the app.",
 };
 
+/** The end detail with the PC's own stop key (Esc on Windows, Super+Shift+F12 on Linux). */
+export const remoteControlEndDetail = (
+  reason: RemoteControlEnd,
+  hotkey = PERSONAL_DESKTOP_STOP_HOTKEY,
+): string | undefined =>
+  reason === "esc"
+    ? `Someone at the PC pressed ${hotkey}, so remote control ended.`
+    : REMOTE_CONTROL_END_DETAIL[reason];
+
 /**
  * One remote-control session: the owner holds the PC and drives it from the
  * app. Inputs run one at a time, in the order they were sent.
@@ -604,7 +613,7 @@ export const makeDesktopService = (options: DesktopServiceOptions) =>
       }
       log(`desktop remote control: ended (${reason}) after ${seconds} s, ${session.inputs} inputs`);
       if (reason !== "released" && reason !== "closed") {
-        session.options.onEnded(reason, REMOTE_CONTROL_END_DETAIL[reason]);
+        session.options.onEnded(reason, remoteControlEndDetail(reason, hotkey));
       }
     };
 

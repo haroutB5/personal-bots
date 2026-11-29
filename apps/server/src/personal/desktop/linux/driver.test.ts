@@ -7,7 +7,11 @@ import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 import { DesktopHelperError } from "../DesktopHelper.ts";
-import { LinuxDesktopDriver, type LinuxDesktopDriverOptions } from "./driver.ts";
+import {
+  LinuxDesktopDriver,
+  type LinuxDesktopDriverOptions,
+  REMOTE_SCREENSAVER_WOKEN,
+} from "./driver.ts";
 import { ensureLinuxHelperBuilt } from "./helperBuild.ts";
 import { LinuxDesktopHelper } from "./helper.ts";
 import type { LinuxSession } from "./session.ts";
@@ -91,6 +95,24 @@ const TERMINAL_CLIENT = {
   workspace: { id: 2, name: "2" },
 };
 
+/** The focused terminal the fake world starts with. */
+const TERMINAL_WINDOW = {
+  address: "0xabc",
+  title: "Terminal",
+  class: "alacritty",
+  workspace: { id: 2, name: "2" },
+  monitor: 0,
+};
+
+/** Omarchy's screensaver: a fullscreen terminal that exits on any key. */
+const SCREENSAVER_WINDOW = {
+  address: "0xsaver",
+  title: "Screensaver",
+  class: "org.omarchy.screensaver",
+  workspace: { id: 2, name: "2" },
+  monitor: 0,
+};
+
 beforeAll(() => {
   NodeFS.mkdirSync(root, { recursive: true });
   world = makeFakeWorld(root);
@@ -103,6 +125,7 @@ afterAll(() => {
 });
 
 describe("Linux helper build", () => {
+  // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- runs the C compiler once, not a hidden wait.
   it("compiles the embedded C source once and reuses the binary", () => {
     const dir = NodePath.join(root, "real-build");
     const first = ensureLinuxHelperBuilt(dir);
@@ -828,6 +851,87 @@ describe("LinuxDesktopDriver", () => {
       // A fresh screenshot is how the bot acknowledges the take-back.
       await driver.request("screenshot", { x: 0, y: 0, width: 100, height: 100 });
       await driver.request("move", { x: 13, y: 13 });
+    } finally {
+      driver.dispose();
+      for (const socket of connections) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("refuses a bot while the screensaver is up and never dismisses it", async () => {
+    world.setActiveWindow(SCREENSAVER_WINDOW);
+    const before = world.helperCommands().length;
+    const driver = makeDriver();
+    try {
+      const error = await driver.request("click", { x: 10, y: 10 }).catch((cause) => cause);
+      expect(error).toBeInstanceOf(DesktopHelperError);
+      expect(error).toMatchObject({ code: "user_active" });
+      expect(String(error.message)).toContain("do not dismiss it");
+      await expect(driver.request("type", { text: "hi" })).rejects.toMatchObject({
+        code: "user_active",
+      });
+    } finally {
+      world.setActiveWindow(TERMINAL_WINDOW);
+      driver.dispose();
+    }
+    const injected = world
+      .helperCommands()
+      .slice(before)
+      .filter((line) => /^(key|type|click|move|button|scroll|drag)\b/.test(line));
+    expect(injected).toEqual([]);
+  });
+
+  it("wakes the screensaver for the owner's remote input and passes nothing else on", async () => {
+    world.setActiveWindow(SCREENSAVER_WINDOW);
+    const before = world.helperCommands().length;
+    const driver = makeDriver();
+    try {
+      const error = await driver
+        .request("click", { x: 10, y: 10, remote: true })
+        .catch((cause) => cause);
+      expect(error).toBeInstanceOf(DesktopHelperError);
+      expect(error).toMatchObject({ code: "user_active", message: REMOTE_SCREENSAVER_WOKEN });
+      const injected = world
+        .helperCommands()
+        .slice(before)
+        .filter((line) => !line.startsWith("layout"));
+      expect(injected).toEqual(["key Escape down", "key Escape up"]);
+      // Once the screensaver has gone, the next remote input goes through.
+      world.setActiveWindow(TERMINAL_WINDOW);
+      await driver.request("type", { text: "hello", remote: true });
+    } finally {
+      world.setActiveWindow(TERMINAL_WINDOW);
+      driver.dispose();
+    }
+    const commands = world.helperCommands().slice(before);
+    expect(commands.some((line) => line.startsWith("click"))).toBe(false);
+    expect(commands).toContain("type hello");
+  });
+
+  it("does not stop the owner's remote input on a take-back", async () => {
+    const dir = NodePath.join(root, "hypr", "test-instance");
+    NodeFS.mkdirSync(dir, { recursive: true });
+    const socketPath = NodePath.join(dir, ".socket2.sock");
+    NodeFS.rmSync(socketPath, { force: true });
+    const connections: NodeNet.Socket[] = [];
+    const server = NodeNet.createServer((socket) => connections.push(socket));
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const connected = new Promise<void>((resolve) => server.once("connection", () => resolve()));
+    const driver = makeDriver();
+    try {
+      await connected;
+      await driver.request("move", { x: 10, y: 10, remote: true });
+      // The owner switched workspace from the phone (or at the PC: same person).
+      connections[0]?.write("workspace>>5\n");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await driver.request("move", { x: 11, y: 11, remote: true });
+      await driver.request("keys", { combos: [[0x41]], remote: true });
+      // A bot still gets the take-back: it was not the one moving.
+      connections[0]?.write("workspace>>6\n");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await expect(driver.request("move", { x: 12, y: 12 })).rejects.toMatchObject({
+        code: "user_active",
+      });
     } finally {
       driver.dispose();
       for (const socket of connections) socket.destroy();
