@@ -91,9 +91,25 @@ export async function openSocketUrl(
   clientAppVersion: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  const descriptor = await fetchDescriptor(session.httpBaseUrl, signal);
-  assertSameEnvironment(session.environmentId, descriptor.environmentId);
-  const ticket = await mintWebSocketTicket(session, signal);
+  const checked = fetchDescriptor(session.httpBaseUrl, signal).then((descriptor) =>
+    assertSameEnvironment(session.environmentId, descriptor.environmentId),
+  );
+  let ticket: string;
+  if (androidPerfOptimizationOn("android-parallel-socket-ticket")) {
+    // Asked for beside the check, a round trip sooner on a slow link, and used only once the
+    // check passed: a check that fails wins over the ticket. The launch's session renew sends
+    // the same token without waiting on the check, so this sends it nowhere new.
+    const [check, minted] = await Promise.allSettled([
+      checked,
+      mintWebSocketTicket(session, signal),
+    ]);
+    if (check.status === "rejected") throw check.reason;
+    if (minted.status === "rejected") throw minted.reason;
+    ticket = minted.value;
+  } else {
+    await checked;
+    ticket = await mintWebSocketTicket(session, signal);
+  }
   const socketUrl = new URL("/ws", session.wsBaseUrl);
   socketUrl.searchParams.set("wsTicket", ticket);
   socketUrl.searchParams.set("clientSurface", "mobile");

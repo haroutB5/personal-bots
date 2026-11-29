@@ -14,7 +14,9 @@ export type AndroidPerfOptimization =
   /** Use tagged DateTime.Utc JSON reviver for AES-GCM authenticated thread cache files. */
   | "android-fast-cache-decode"
   /** Ask the server to deflate large WebSocket frames (`frameDeflate`); the tunnel drops permessage-deflate. */
-  | "android-socket-deflate";
+  | "android-socket-deflate"
+  /** Ask for the socket's ticket beside the environment check instead of after it (pairing.ts). */
+  | "android-parallel-socket-ticket";
 
 let off: ReadonlySet<string> = new Set();
 

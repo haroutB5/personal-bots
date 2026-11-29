@@ -231,6 +231,7 @@ describe("openSocketUrl", () => {
   it("signs out when the address now belongs to a different server", async () => {
     routeFetch({
       "/.well-known/t3/environment": () => json(200, { ...DESCRIPTOR, environmentId: "env-2" }),
+      "/api/auth/websocket-ticket": () => json(200, TICKET),
     });
     const failure = await openSocketUrl(STORED, "1.66.113").catch(classifyFailure);
     expect(failure).toEqual({ kind: "authDead", reason: "environment-mismatch" });
@@ -239,9 +240,74 @@ describe("openSocketUrl", () => {
   it("keeps the link when the descriptor is a Cloudflare error page", async () => {
     routeFetch({
       "/.well-known/t3/environment": () => new Response("<html>1033</html>", { status: 530 }),
+      "/api/auth/websocket-ticket": () => json(200, TICKET),
     });
     const failure = await openSocketUrl(STORED, "1.66.113").catch(classifyFailure);
     expect(failure).toEqual({ kind: "unreachable" });
+  });
+
+  // The descriptor's answer is held back until `release`, and every request is logged in order.
+  const heldDescriptor = (descriptor: unknown) => {
+    const order: Array<string> = [];
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL | string) => {
+        const path = new URL(String(url)).pathname;
+        order.push(path);
+        if (path === "/.well-known/t3/environment") {
+          await held;
+          order.push("answered");
+          return json(200, descriptor);
+        }
+        return json(200, TICKET);
+      }),
+    );
+    return { order, release: () => release() };
+  };
+
+  it("asks for the ticket beside the environment check, and uses it once the check passed", async () => {
+    const { order, release } = heldDescriptor(DESCRIPTOR);
+    const opened = openSocketUrl(STORED, "1.67.71");
+    await vi.waitFor(() =>
+      expect(order).toEqual(["/.well-known/t3/environment", "/api/auth/websocket-ticket"]),
+    );
+    release();
+    expect(new URL(await opened).searchParams.get("wsTicket")).toBe("tkt-1");
+    expect(order).toEqual([
+      "/.well-known/t3/environment",
+      "/api/auth/websocket-ticket",
+      "answered",
+    ]);
+  });
+
+  it("never uses a ticket minted beside a check that finds another server", async () => {
+    const { order, release } = heldDescriptor({ ...DESCRIPTOR, environmentId: "env-2" });
+    const opened = openSocketUrl(STORED, "1.67.71").catch(classifyFailure);
+    await vi.waitFor(() => expect(order).toHaveLength(2));
+    release();
+    expect(await opened).toEqual({ kind: "authDead", reason: "environment-mismatch" });
+  });
+
+  it("with android-parallel-socket-ticket off, asks for the ticket only after the check", async () => {
+    setPerfOff(["android-parallel-socket-ticket"]);
+    try {
+      const { order, release } = heldDescriptor(DESCRIPTOR);
+      const opened = openSocketUrl(STORED, "1.67.71");
+      await vi.waitFor(() => expect(order).toEqual(["/.well-known/t3/environment"]));
+      release();
+      expect(new URL(await opened).searchParams.get("wsTicket")).toBe("tkt-1");
+      expect(order).toEqual([
+        "/.well-known/t3/environment",
+        "answered",
+        "/api/auth/websocket-ticket",
+      ]);
+    } finally {
+      resetPerfOffForTest();
+    }
   });
 });
 
