@@ -2,7 +2,10 @@ package expo.modules.hbotssecure
 
 import android.net.Uri
 import android.os.Build
+import android.view.Window
 import android.view.WindowManager
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.interfaces.ExtraWindowEventListener
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
@@ -37,6 +40,20 @@ private object CacheQueues {
 class HbotsSecureModule : Module() {
   private var secure = false
   private var blankInRecents = false
+  private val extraWindows =
+    ExtraWindows<Window> { window, on ->
+      if (on) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+      } else {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+      }
+    }
+  private val windowListener =
+    object : ExtraWindowEventListener {
+      override fun onExtraWindowCreate(window: Window) = extraWindows.created(window)
+
+      override fun onExtraWindowDestroy(window: Window) = extraWindows.destroyed(window)
+    }
 
   private fun apply() {
     val activity = appContext.currentActivity ?: return
@@ -47,6 +64,8 @@ class HbotsSecureModule : Module() {
       } else {
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
       }
+      // An open Modal (full screen, a sheet) is a window of its own and follows too.
+      extraWindows.apply(shield.flagSecure)
       if (Build.VERSION.SDK_INT >= 33) {
         activity.setRecentsScreenshotEnabled(shield.recentsScreenshotAllowed)
       }
@@ -66,6 +85,11 @@ class HbotsSecureModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("HbotsSecure")
+
+    // React Native reports each Modal's window here when it opens and closes.
+    OnCreate { (appContext.reactContext as? ReactContext)?.addExtraWindowEventListener(windowListener) }
+
+    OnDestroy { (appContext.reactContext as? ReactContext)?.removeExtraWindowEventListener(windowListener) }
 
     Function("setSecure") { value: Boolean ->
       secure = value
