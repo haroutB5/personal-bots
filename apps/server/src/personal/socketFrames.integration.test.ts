@@ -1,3 +1,5 @@
+// /ws frames end to end for the phone (frameParts, frameDeflate). Kept under src/personal so
+// the server-tests gate runs it.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
@@ -9,11 +11,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpServer } from "effect/http";
 
-import * as SessionStore from "./auth/SessionStore.ts";
-import * as ServerConfig from "./config.ts";
-import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
-import { layerMakeServer } from "./server.ts";
-import { SERVER_PERF_OFF_ENV } from "./personal/perfFlags.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { layerMakeServer } from "../server.ts";
+import { SERVER_PERF_OFF_ENV } from "./perfFlags.ts";
 import { inflateSocketFrame } from "@t3tools/shared/socketFrameDeflate";
 import * as NodeZlib from "node:zlib";
 

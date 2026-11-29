@@ -30,7 +30,9 @@ export type ServerPerfOptimization =
   /** Thread reads that opt in send previews of finished reasoning and long tool commands (threadTextPreviews.ts). */
   | "text-previews"
   /** /ws sends large frames deflated to clients that ask with `frameDeflate` (socketFrames.ts). */
-  | "socket-deflate";
+  | "socket-deflate"
+  /** Frames of 32K characters or more are deflated on zlib's thread pool, not the event loop (socketFrames.ts). */
+  | "socket-deflate-off-loop";
 
 export function serverPerfOptimizationOn(
   name: ServerPerfOptimization,
