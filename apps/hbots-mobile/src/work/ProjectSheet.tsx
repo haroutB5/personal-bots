@@ -22,13 +22,14 @@ import type {
   PersonalProjectOwnerAction,
   PersonalTask,
 } from "@t3tools/contracts";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { confirmDestructive } from "../components/confirmDestructive";
 import { SheetAction, SheetShell } from "../sheets/SheetShell";
 import { tokens } from "../shell/tokens";
+import { makeOwnerActionGate } from "./goalOwnerRun";
 import { GoalOwnerLine, GoalRow } from "./ProjectCards";
 import { foldForProject, foldedGoal, toggledFold, type ProjectSheetFold } from "./projectSheetFold";
 import { sheetBodyMaxHeight } from "./projectSheetLayout";
@@ -74,10 +75,11 @@ export function ProjectSheet({
   readonly onClose: () => void;
   readonly onOpenTask: (taskId: string) => void;
   readonly onOpenChat: (botId: string, threadId: string) => void;
-  /** Done, Snooze 1 day or Drop: null once the server took it, else what to show. */
+  /** Done, Snooze 1 day or Drop on the step the owner saw: null once the server took it, else what to show. */
   readonly onOwnerAction: (
     projectId: string,
     action: PersonalProjectOwnerAction,
+    stepLabel: string | undefined,
   ) => Promise<string | null>;
 }) {
   const insets = useSafeAreaInsets();
@@ -86,8 +88,14 @@ export function ProjectSheet({
   const fold = foldForProject(lastFold, card?.projectId ?? null);
   if (fold !== lastFold) setFold(fold);
   const { showAll, tasksOpen } = fold;
-  // Both are kept per goal, so a reply for one goal never shows on another.
-  const [pending, setPending] = useState<string | null>(null);
+  // Kept per goal, so a reply for one goal never shows on another. The gate takes a
+  // goal on the tap itself, so a double tap never sends twice.
+  const [gate] = useState(makeOwnerActionGate);
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+  const shownProjectId = useRef<string | null>(null);
+  useEffect(() => {
+    shownProjectId.current = card?.projectId ?? null;
+  });
   const [ownerError, setOwnerError] = useState<{
     readonly projectId: string;
     readonly message: string;
@@ -96,23 +104,34 @@ export function ProjectSheet({
     card === undefined ? [] : goalOwnerActions(card, (untilMs) => clock(untilMs), nowMs);
   const shownError =
     ownerError !== null && ownerError.projectId === card?.projectId ? ownerError.message : null;
-  const busy = pending !== null && pending === card?.projectId;
-  const runOwnerAction = async (option: GoalOwnerActionOption) => {
-    if (card === undefined || pending !== null) return;
+  const busy = card !== undefined && pending.has(card.projectId);
+  const runOwnerAction = (option: GoalOwnerActionOption) => {
+    if (card === undefined) return;
     const projectId = card.projectId;
-    if (option.confirm !== null) {
-      const confirmed = await confirmDestructive(
-        option.confirm.message,
-        option.confirm.confirmLabel,
-      );
-      if (!confirmed) return;
-    }
-    setPending(projectId);
-    setOwnerError(null);
-    const message = await onOwnerAction(projectId, option.action);
-    setPending(null);
-    if (message === null) onClose();
-    else setOwnerError({ projectId, message });
+    const stepLabel = card.ownerWait?.stepLabel;
+    void gate.run(projectId, async () => {
+      if (option.confirm !== null) {
+        const confirmed = await confirmDestructive(
+          option.confirm.message,
+          option.confirm.confirmLabel,
+        );
+        if (!confirmed) return;
+      }
+      setPending((ids) => new Set(ids).add(projectId));
+      setOwnerError(null);
+      try {
+        const message = await onOwnerAction(projectId, option.action, stepLabel);
+        // Taken: close, but a late answer only while the sheet still shows that goal.
+        if (message !== null) setOwnerError({ projectId, message });
+        else if (shownProjectId.current === projectId) onClose();
+      } finally {
+        setPending((ids) => {
+          const next = new Set(ids);
+          next.delete(projectId);
+          return next;
+        });
+      }
+    });
   };
   const lead = card === undefined ? undefined : botMap.get(card.leadBotId);
   const owner =
@@ -200,7 +219,7 @@ export function ProjectSheet({
                   danger={option.danger}
                   disabled={busy}
                   testID={`project-sheet-${option.action}`}
-                  onPress={() => void runOwnerAction(option)}
+                  onPress={() => runOwnerAction(option)}
                 />
               ))}
               {shownError === null ? null : (

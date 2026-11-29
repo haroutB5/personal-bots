@@ -8,7 +8,7 @@ import {
   type PasswordDraft,
   type PasswordDraftErrors,
 } from "@hbots/personal-client/settings/passwordsModel";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -25,11 +25,14 @@ type Editing = { readonly kind: "new" } | { readonly kind: "edit"; readonly logi
 export function PasswordsScreen({
   native,
   startNew = false,
+  onStartedNew,
   onBack,
 }: {
   readonly native: NativePersonal;
   /** Opens with an empty new-login form, as "Use secure form" from a chat does. */
   readonly startNew?: boolean;
+  /** Called once the form opened for `startNew`, so the next request opens it again. */
+  readonly onStartedNew?: () => void;
   readonly onBack: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -76,6 +79,16 @@ export function PasswordsScreen({
     setErrors({});
     setSubmitError(null);
   };
+  // This screen can stay mounted under a chat, so "Use secure form" reaches it
+  // again: each request opens the empty form, then the route's request is cleared.
+  const [startNewSeen, setStartNewSeen] = useState(startNew);
+  if (startNew !== startNewSeen) {
+    setStartNewSeen(startNew);
+    if (startNew) openNew();
+  }
+  useEffect(() => {
+    if (startNew) onStartedNew?.();
+  }, [startNew, onStartedNew]);
   const closeForm = () => {
     setEditing(null);
     clearPassword();

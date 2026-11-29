@@ -25,6 +25,7 @@ import {
   carryStepWaits,
   type LinkedTask,
   ownerActionSteps,
+  type ReminderFor,
   settleSteps,
   stepsReminded,
 } from "./goalWaits.ts";
@@ -255,6 +256,8 @@ export class PersonalProjectRepository extends Context.Service<
     readonly ownerAction: (input: {
       readonly projectId: PersonalProjectId;
       readonly action: PersonalProjectOwnerAction;
+      /** The waiting step the owner acted on; once another holds the goal, Done and Snooze change nothing. */
+      readonly stepLabel?: string | undefined;
     }) => Effect.Effect<PersonalProject, PersonalTasksError>;
     /**
      * Brings an open goal up to date with its linked tasks (goalWaits.settleSteps):
@@ -264,10 +267,15 @@ export class PersonalProjectRepository extends Context.Service<
     readonly settle: (
       projectId: PersonalProjectId,
     ) => Effect.Effect<PersonalProject | null, PersonalTasksError>;
-    /** Records that the waiting step's one reminder went out. */
+    /**
+     * Records that the waiting step's one reminder goes out, when that wait is
+     * still as the sweep read it; false (nothing written) when the goal changed
+     * meanwhile, so the reminder is not sent.
+     */
     readonly markReminded: (
       projectId: PersonalProjectId,
-    ) => Effect.Effect<void, PersonalTasksError>;
+      decided: ReminderFor,
+    ) => Effect.Effect<boolean, PersonalTasksError>;
   }
 >()("t3/personal/projects/PersonalProjectRepository") {}
 
@@ -555,13 +563,27 @@ const make = Effect.gen(function* () {
 
   const ownerAction: PersonalProjectRepository["Service"]["ownerAction"] = (input) =>
     rewriteOpen(input.projectId, { owner: true, touch: true }, (record, now) => {
-      const outcome = ownerActionSteps(record.project.steps, input.action, now);
-      return outcome._tag === "Refused"
-        ? Effect.fail(fail(outcome.message))
-        : Effect.succeed({ steps: outcome.steps, close: outcome.close });
+      const outcome = ownerActionSteps(record.project.steps, input.action, now, input.stepLabel);
+      switch (outcome._tag) {
+        case "Refused":
+          return Effect.fail(fail(outcome.message));
+        case "Unchanged":
+          return Effect.succeed(null);
+        case "Changed":
+          return Effect.succeed({ steps: outcome.steps, close: outcome.close });
+      }
     }).pipe(
+      // Unchanged (the step the owner acted on no longer holds the goal): the goal as it is.
       Effect.flatMap((project) =>
-        project === null ? Effect.fail(fail("That goal did not change.")) : Effect.succeed(project),
+        project !== null
+          ? Effect.succeed(project)
+          : get(input.projectId).pipe(
+              Effect.flatMap((current) =>
+                current === null
+                  ? Effect.fail(fail("That goal is gone."))
+                  : Effect.succeed(current),
+              ),
+            ),
       ),
     );
 
@@ -572,14 +594,17 @@ const make = Effect.gen(function* () {
     `.pipe(Effect.mapError(sqlFailure("read")));
 
   const settle: PersonalProjectRepository["Service"]["settle"] = (projectId) =>
-    rewriteOpen(projectId, { owner: false, touch: true }, (record) =>
-      linkedTasks(projectId).pipe(Effect.map((tasks) => settleSteps(record.project.steps, tasks))),
+    rewriteOpen(projectId, { owner: false, touch: true }, (record, now) =>
+      linkedTasks(projectId).pipe(
+        Effect.map((tasks) => settleSteps(record.project.steps, tasks, now)),
+      ),
     );
 
-  const markReminded: PersonalProjectRepository["Service"]["markReminded"] = (projectId) =>
-    rewriteOpen(projectId, { owner: false, touch: false }, (record, now) =>
-      Effect.succeed({ steps: stepsReminded(record.project.steps, now), close: null }),
-    ).pipe(Effect.asVoid);
+  const markReminded: PersonalProjectRepository["Service"]["markReminded"] = (projectId, decided) =>
+    rewriteOpen(projectId, { owner: false, touch: false }, (record, now) => {
+      const steps = stepsReminded(record.project.steps, decided, now);
+      return Effect.succeed(steps === null ? null : { steps, close: null });
+    }).pipe(Effect.map((project) => project !== null));
 
   return {
     update,

@@ -26,11 +26,14 @@ import { Field, PrimaryButton, TextButton } from "./SettingsUi";
 export function ApiKeysScreen({
   native,
   startNew = false,
+  onStartedNew,
   onBack,
 }: {
   readonly native: NativePersonal;
   /** Opens with an empty new-key form, as "Use secure form" from a chat does. */
   readonly startNew?: boolean;
+  /** Called once the form opened for `startNew`, so the next request opens it again. */
+  readonly onStartedNew?: () => void;
   readonly onBack: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -46,6 +49,16 @@ export function ApiKeysScreen({
     reportFailure: false,
   });
   const [adding, setAdding] = useState(startNew);
+  // This screen can stay mounted under a chat, so "Use secure form" reaches it
+  // again: each request opens the form, then the route's request is cleared.
+  const [startNewSeen, setStartNewSeen] = useState(startNew);
+  if (startNew !== startNewSeen) {
+    setStartNewSeen(startNew);
+    if (startNew) setAdding(true);
+  }
+  useEffect(() => {
+    if (startNew) onStartedNew?.();
+  }, [startNew, onStartedNew]);
   const [name, setName] = useState("");
   const [label, setLabel] = useState("");
   const [value, setValue, clearValue] = useSecretDraft();

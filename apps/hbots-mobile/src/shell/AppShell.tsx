@@ -643,6 +643,7 @@ function Shell({ props }: { readonly props: AppShellProps }) {
               <PasswordsScreen
                 native={props.native}
                 startNew={route.params?.startNew === true}
+                onStartedNew={() => navigation.setParams({ startNew: false })}
                 onBack={() => navigation.goBack()}
               />
             )}
@@ -652,6 +653,7 @@ function Shell({ props }: { readonly props: AppShellProps }) {
               <ApiKeysScreen
                 native={props.native}
                 startNew={route.params?.startNew === true}
+                onStartedNew={() => navigation.setParams({ startNew: false })}
                 onBack={() => navigation.goBack()}
               />
             )}

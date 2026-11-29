@@ -523,7 +523,11 @@ describe("PersonalProjectRepository goal waits", () => {
         name: "Waiting goal",
         steps: WAITING,
       });
-      yield* projects.markReminded(goal.projectId);
+      const decided = {
+        stepLabel: "Test on your phone",
+        waitingSince: goal.steps[1]!.waitingSince!,
+      };
+      expect(yield* projects.markReminded(goal.projectId, decided)).toBe(true);
       const reminded = yield* projects.get(goal.projectId);
       expect(reminded?.steps[1]?.remindedAt).toBeDefined();
 
@@ -548,6 +552,33 @@ describe("PersonalProjectRepository goal waits", () => {
         .ownerAction({ projectId: goal.projectId, action: "snooze" })
         .pipe(Effect.flip);
       expect(refused.message).toBe("Nothing in this goal waits on you.");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a repeated Done for the same step changes nothing more", () =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      const goal = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "Repeated done",
+        steps: WAITING,
+      });
+      const input = {
+        projectId: goal.projectId,
+        action: "done" as const,
+        stepLabel: "Test on your phone",
+      };
+      const first = yield* projects.ownerAction(input);
+      expect(first.steps.map((step) => step.state)).toEqual(["done", "done", "todo"]);
+      const historyAfterFirst = yield* projects.history(goal.projectId);
+      // The retry of a tap that already went through: the goal as it is, Ship untouched.
+      const again = yield* projects.ownerAction(input);
+      expect(again.state.kind).toBe("open");
+      expect(again.steps).toEqual(first.steps);
+      expect(yield* projects.history(goal.projectId)).toEqual(historyAfterFirst);
+      const snoozeLate = yield* projects.ownerAction({ ...input, action: "snooze" });
+      expect(snoozeLate.steps).toEqual(first.steps);
     }).pipe(Effect.provide(layer)),
   );
 
@@ -589,12 +620,44 @@ describe("PersonalProjectRepository goal waits", () => {
       });
       const before = (yield* storedRow(goal.projectId)).updatedAt;
       yield* TestClock.adjust("5 hours");
-      yield* projects.markReminded(goal.projectId);
+      const decided = {
+        stepLabel: "Test on your phone",
+        waitingSince: goal.steps[1]!.waitingSince!,
+      };
+      expect(yield* projects.markReminded(goal.projectId, decided)).toBe(true);
       const after = yield* storedRow(goal.projectId);
       expect(after.updatedAt).toBe(before);
       expect(JSON.parse(after.stepsJson)[1].remindedAt).toBe(
         DateTime.formatIso(yield* DateTime.now),
       );
+      // One reminder per wait: a second record is refused.
+      expect(yield* projects.markReminded(goal.projectId, decided)).toBe(false);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a Snooze tapped after the sweep decided a reminder wins: nothing is recorded", () =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      const goal = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "Snooze race",
+        steps: WAITING,
+      });
+      yield* TestClock.adjust("5 hours");
+      // The sweep read the goal and decided to remind; the owner snoozes before it writes.
+      const decided = {
+        stepLabel: "Test on your phone",
+        waitingSince: goal.steps[1]!.waitingSince!,
+      };
+      const snoozed = yield* projects.ownerAction({ projectId: goal.projectId, action: "snooze" });
+      expect(yield* projects.markReminded(goal.projectId, decided)).toBe(false);
+      const stored = yield* projects.get(goal.projectId);
+      expect(stored?.steps[1]?.remindedAt).toBeUndefined();
+      expect(stored?.steps[1]?.snoozedUntil).toEqual(snoozed.steps[1]?.snoozedUntil);
+      // Done meanwhile: the wait is over, so there is nothing to remind about.
+      yield* projects.ownerAction({ projectId: goal.projectId, action: "done" });
+      expect(yield* projects.markReminded(goal.projectId, decided)).toBe(false);
     }).pipe(Effect.provide(layer)),
   );
 

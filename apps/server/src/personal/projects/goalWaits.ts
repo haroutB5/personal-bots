@@ -39,36 +39,71 @@ const plain = (step: PersonalProjectStep): PersonalProjectStep => ({
 export const waitingStepIndex = personalProjectWaitingStepIndex;
 
 /**
- * The lead's new steps with what the server keeps on them: a step still
- * waiting on the owner keeps when the wait began, the snooze and the reminder
- * (matched by label); a step that starts waiting begins now; a step done or no
- * longer waiting loses them. A step the server tied to a task keeps the tie.
+ * Keeps the wait's start, snooze and reminder on the one step that holds the
+ * goal on the owner, and on no other. That step's wait begins now when it has
+ * none yet: a step flagged ahead of time starts waiting when it becomes the
+ * current one, so its reminder counts from then, not from when it was flagged.
+ */
+export function withWaitClock(
+  steps: ReadonlyArray<PersonalProjectStep>,
+  now: DateTime.Utc,
+): ReadonlyArray<PersonalProjectStep> {
+  const index = waitingStepIndex(steps);
+  let changed = false;
+  const next = steps.map((step, at) => {
+    if (at === index) {
+      if (step.waitingSince !== undefined) return step;
+      changed = true;
+      return { ...step, waitingSince: now };
+    }
+    if (
+      step.waitingSince === undefined &&
+      step.snoozedUntil === undefined &&
+      step.remindedAt === undefined
+    ) {
+      return step;
+    }
+    changed = true;
+    const { waitingSince: _since, snoozedUntil: _snoozed, remindedAt: _reminded, ...rest } = step;
+    return rest;
+  });
+  return changed ? next : steps;
+}
+
+/**
+ * The lead's new steps with what the server keeps on them: while the same step
+ * (matched by label) holds the goal on the owner, it keeps when the wait began,
+ * the snooze and the reminder; a step that newly holds it begins waiting now;
+ * every other step carries only its flag. A step the server tied to a task
+ * keeps the tie.
  */
 export function carryStepWaits(
   before: ReadonlyArray<PersonalProjectStep>,
   after: ReadonlyArray<PersonalProjectStep>,
   now: DateTime.Utc,
 ): ReadonlyArray<PersonalProjectStep> {
-  return after.map((step) => {
+  const held = before[waitingStepIndex(before)];
+  const next = after.map((step): PersonalProjectStep => {
     const previous = before.find((entry) => entry.label === step.label);
     const taskId = step.taskId ?? previous?.taskId;
-    const base: PersonalProjectStep = {
+    return {
       label: step.label,
       state: step.state,
       ...(taskId === undefined ? {} : { taskId }),
+      ...(waits(step) ? { waitsOnOwner: true } : {}),
     };
-    if (!waits(step)) return base;
-    if (previous !== undefined && waits(previous) && previous.waitingSince !== undefined) {
-      return {
-        ...base,
-        waitsOnOwner: true,
-        waitingSince: previous.waitingSince,
-        ...(previous.snoozedUntil === undefined ? {} : { snoozedUntil: previous.snoozedUntil }),
-        ...(previous.remindedAt === undefined ? {} : { remindedAt: previous.remindedAt }),
-      };
-    }
-    return { ...base, waitsOnOwner: true, waitingSince: now };
   });
+  const index = waitingStepIndex(next);
+  const current = next[index];
+  if (current !== undefined && held?.waitingSince !== undefined && held.label === current.label) {
+    next[index] = {
+      ...current,
+      waitingSince: held.waitingSince,
+      ...(held.snoozedUntil === undefined ? {} : { snoozedUntil: held.snoozedUntil }),
+      ...(held.remindedAt === undefined ? {} : { remindedAt: held.remindedAt }),
+    };
+  }
+  return withWaitClock(next, now);
 }
 
 export type OwnerActionOutcome =
@@ -77,16 +112,24 @@ export type OwnerActionOutcome =
       readonly steps: ReadonlyArray<PersonalProjectStep>;
       readonly close: "done" | "dropped" | null;
     }
+  | { readonly _tag: "Unchanged" }
   | { readonly _tag: "Refused"; readonly message: string };
 
-/** What the owner's Done, Snooze 1 day or Drop does to an open goal's steps. */
+/**
+ * What the owner's Done, Snooze 1 day or Drop does to an open goal's steps.
+ * `stepLabel` is the waiting step the owner saw: when another step (or none)
+ * holds the goal now, Done and Snooze leave it unchanged, so a repeated tap
+ * never finishes the next step or closes the goal.
+ */
 export function ownerActionSteps(
   steps: ReadonlyArray<PersonalProjectStep>,
   action: PersonalProjectOwnerAction,
   now: DateTime.Utc,
+  stepLabel?: string,
 ): OwnerActionOutcome {
   if (action === "drop") return { _tag: "Changed", steps, close: "dropped" };
   const index = waitingStepIndex(steps);
+  if (stepLabel !== undefined && steps[index]?.label !== stepLabel) return { _tag: "Unchanged" };
   if (action === "snooze") {
     if (index === -1) return { _tag: "Refused", message: "Nothing in this goal waits on you." };
     const step = steps[index]!;
@@ -99,7 +142,8 @@ export function ownerActionSteps(
     return { _tag: "Changed", steps: steps.with(index, snoozed), close: null };
   }
   if (index === -1) return { _tag: "Changed", steps, close: "done" };
-  const next = steps.with(index, { ...plain(steps[index]!), state: "done" });
+  // The next step may wait on the owner too: its wait begins now.
+  const next = withWaitClock(steps.with(index, { ...plain(steps[index]!), state: "done" }), now);
   return {
     _tag: "Changed",
     steps: next,
@@ -125,6 +169,7 @@ const FINISHED_FOR_GOOD = new Set(["completed", "failed", "cancelled"]);
 export function settleSteps(
   steps: ReadonlyArray<PersonalProjectStep>,
   tasks: ReadonlyArray<LinkedTask>,
+  now: DateTime.Utc,
 ): {
   readonly steps: ReadonlyArray<PersonalProjectStep>;
   readonly close: "done" | null;
@@ -146,7 +191,7 @@ export function settleSteps(
     tasks.length > 0 &&
     tasks.every((task) => FINISHED_FOR_GOOD.has(task.status));
   if (!changed && !finished) return null;
-  return { steps: next, close: finished ? "done" : null };
+  return { steps: changed ? withWaitClock(next, now) : next, close: finished ? "done" : null };
 }
 
 /**
@@ -169,11 +214,35 @@ export function reminderDueMs(
     : Math.max(due, DateTime.toEpochMillis(step.snoozedUntil));
 }
 
-/** The steps with the waiting step's reminder recorded as sent at `now`. */
+/** The wait a reminder was decided for, as the sweep read it. */
+export interface ReminderFor {
+  readonly stepLabel: string;
+  readonly waitingSince: DateTime.Utc;
+}
+
+/**
+ * The steps with the waiting step's reminder recorded as sent at `now`, or
+ * null when the goal changed after the reminder was decided: another step
+ * holds it, the wait began again, it was reminded already, or the owner
+ * snoozed it. Read inside the write, so a Snooze tapped at that moment wins.
+ */
 export function stepsReminded(
   steps: ReadonlyArray<PersonalProjectStep>,
+  decided: ReminderFor,
   now: DateTime.Utc,
-): ReadonlyArray<PersonalProjectStep> {
+): ReadonlyArray<PersonalProjectStep> | null {
   const index = waitingStepIndex(steps);
-  return index === -1 ? steps : steps.with(index, { ...steps[index]!, remindedAt: now });
+  const step = steps[index];
+  if (
+    step === undefined ||
+    step.label !== decided.stepLabel ||
+    step.waitingSince === undefined ||
+    DateTime.toEpochMillis(step.waitingSince) !== DateTime.toEpochMillis(decided.waitingSince) ||
+    step.remindedAt !== undefined ||
+    (step.snoozedUntil !== undefined &&
+      DateTime.toEpochMillis(step.snoozedUntil) > DateTime.toEpochMillis(now))
+  ) {
+    return null;
+  }
+  return steps.with(index, { ...step, remindedAt: now });
 }

@@ -107,9 +107,14 @@ export function newestLaptopHealth(
 export interface LaptopHealthLines {
   readonly title: string;
   readonly detail: string;
-  /** Changes when the problems do: a hidden banner comes back for a new problem. */
+  /**
+   * Changes when the problems do: a hidden banner comes back for a new
+   * problem, not for a count or size in the same one changing.
+   */
   readonly key: string;
 }
+
+const NUMBERS = /\d+(?:[.,]\d+)*/g;
 
 /** The laptop banner's words, or null when nothing is failing. */
 export function laptopHealthLines(
@@ -124,7 +129,9 @@ export function laptopHealthLines(
       rest.length === 0
         ? first.summary
         : `${first.summary} Also: ${rest.map((problem) => problem.label.toLowerCase()).join(", ")}.`,
-    key: health.failing.map((problem) => `${problem.id}:${problem.summary}`).join("|"),
+    key: health.failing
+      .map((problem) => `${problem.id}:${problem.summary.replace(NUMBERS, "#")}`)
+      .join("|"),
   };
 }
 

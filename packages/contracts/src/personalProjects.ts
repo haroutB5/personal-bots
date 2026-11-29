@@ -133,5 +133,11 @@ export type PersonalProjectOwnerAction = typeof PersonalProjectOwnerAction.Type;
 export const PersonalProjectOwnerActionInput = Schema.Struct({
   projectId: PersonalProjectId,
   action: PersonalProjectOwnerAction,
+  /**
+   * The waiting step the owner acted on. Done or Snooze changes nothing once
+   * another step holds the goal (a repeat of a tap that already went through,
+   * or one from another device), so a retry never finishes the next step.
+   */
+  stepLabel: Schema.optional(Schema.String),
 });
 export type PersonalProjectOwnerActionInput = typeof PersonalProjectOwnerActionInput.Type;

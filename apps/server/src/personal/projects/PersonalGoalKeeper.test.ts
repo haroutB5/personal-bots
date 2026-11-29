@@ -87,13 +87,15 @@ const depsFor = (
         ? Effect.fail(new PersonalTasksError({ message: "database is locked" }))
         : Effect.succeed(null);
     }),
-  markReminded: (projectId) =>
+  markReminded: (projectId, decided) =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
       const current = world.goals.get(projectId);
-      if (current === undefined) return;
-      const steps = stepsReminded(current.steps, now) as PersonalProject["steps"];
-      world.goals.set(projectId, { ...current, steps });
+      if (current === undefined) return false;
+      const steps = stepsReminded(current.steps, decided, now);
+      if (steps === null) return false;
+      world.goals.set(projectId, { ...current, steps: steps as PersonalProject["steps"] });
+      return true;
     }),
   notify: (input) =>
     Effect.sync(() => {
@@ -221,6 +223,36 @@ describe("PersonalGoalKeeper", () => {
       );
       yield* keeper.sweep;
       expect(world.notified).toEqual([]);
+    }),
+  );
+
+  it.effect("a reminder the goal no longer wants when it is recorded is not sent", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DAY_MS);
+      const open = goal("g1", waitingFor(9, DAY_MS));
+      const world = newWorld([open]);
+      const keeper = yield* makeWith(
+        depsFor(world, {
+          // The owner taps Snooze between the sweep's read and its write.
+          markReminded: (projectId, decided) =>
+            Effect.sync(() => {
+              const current = world.goals.get(projectId)!;
+              const snoozedUntil = DateTime.makeUnsafe(DAY_MS + 24 * HOUR);
+              const [first, ...rest] = current.steps;
+              const steps: PersonalProject["steps"] = [
+                first,
+                ...rest.map((entry) =>
+                  entry.waitsOnOwner === true ? { ...entry, snoozedUntil } : entry,
+                ),
+              ];
+              world.goals.set(projectId, { ...current, steps });
+              return stepsReminded(steps, decided, DateTime.makeUnsafe(DAY_MS)) !== null;
+            }),
+        }),
+      );
+      yield* keeper.sweep;
+      expect(world.notified).toEqual([]);
+      expect(world.goals.get("g1")?.steps[1]?.remindedAt).toBeUndefined();
     }),
   );
 

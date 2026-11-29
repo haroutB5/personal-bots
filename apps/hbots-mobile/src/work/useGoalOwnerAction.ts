@@ -3,28 +3,37 @@ import type { PersonalProjectId, PersonalProjectOwnerAction } from "@t3tools/con
 import { useCallback } from "react";
 
 import type { NativePersonal } from "../personal/nativePersonalClient";
-
-export const GOAL_OWNER_ACTION_FAILED = "Couldn't update the goal. Try again.";
+import { GOAL_OWNER_ACTION_FAILED, settleGoalOwnerAction } from "./goalOwnerRun";
 
 /**
- * Done, Snooze 1 day or Drop on a goal. Resolves to null once the server took
- * it (the goals list redraws), else the message to show.
+ * Done, Snooze 1 day or Drop on a goal, naming the waiting step the owner saw
+ * (so a repeat changes nothing). Resolves to null once the server took it
+ * (the goals list redraws), else the message to show, within 30 s.
  */
 export function useGoalOwnerAction(
   native: NativePersonal,
-): (projectId: string, action: PersonalProjectOwnerAction) => Promise<string | null> {
+): (
+  projectId: string,
+  action: PersonalProjectOwnerAction,
+  stepLabel: string | undefined,
+) => Promise<string | null> {
   const run = native.client.useAtomCommand(native.automation.personalProjectOwnerAction, {
     reportFailure: false,
   });
   const environmentId = native.environmentId;
   return useCallback(
-    async (projectId, action) => {
-      const outcome = await run({
-        environmentId,
-        input: { projectId: projectId as PersonalProjectId, action },
-      });
-      return commandFailureMessage(outcome, GOAL_OWNER_ACTION_FAILED);
-    },
+    (projectId, action, stepLabel) =>
+      settleGoalOwnerAction(
+        run({
+          environmentId,
+          input: {
+            projectId: projectId as PersonalProjectId,
+            action,
+            ...(stepLabel === undefined ? {} : { stepLabel }),
+          },
+        }),
+        (outcome) => commandFailureMessage(outcome, GOAL_OWNER_ACTION_FAILED),
+      ),
     [environmentId, run],
   );
 }

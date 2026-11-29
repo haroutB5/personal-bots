@@ -56,7 +56,10 @@ function fixture() {
     'import * as Push from "./PersonalPushService.ts";\nPush.push;\n',
   );
   NodeFS.mkdirSync(NodePath.join(repo, "scripts/personal/node"), { recursive: true });
-  NodeFS.copyFileSync(GATES_JSON, NodePath.join(repo, "scripts/personal/node/gates-linux.scoped.json"));
+  NodeFS.copyFileSync(
+    GATES_JSON,
+    NodePath.join(repo, "scripts/personal/node/gates-linux.scoped.json"),
+  );
   const base = commit(repo, "baseline");
   NodeFS.writeFileSync(
     NodePath.join(repo, "apps/server/src/personal/push/PersonalPushService.ts"),
@@ -141,7 +144,7 @@ NodeTest.test("every tracked path classifies", () => {
 });
 
 NodeTest.test(
-  "the 1.67.20 replay selects 26 server tests, 21 by imports and 5 by a literal mention",
+  "the 1.67.20 replay selects 30 server tests, 25 by imports and 5 by a literal mention",
   () => {
     const base = "d8a0c8f571267663ea5995d82240699ee6e557d9";
     const head = "a72547da6f6c7ecf7e1ee6a07aa68ac5430370aa";
@@ -153,13 +156,16 @@ NodeTest.test(
     const scope = planChecks(paths, { reader: gitReader(REPO, git(REPO, "rev-parse", "HEAD")) });
     const plan = planOf(scope, "server-tests");
     NodeAssert.equal(plan.mode, "selected");
-    // 21 by the import graph; reviewPrompts.ts names scripts/personal/app-version.txt,
+    // 25 by the import graph (since 1.67.70 the laptop health tests and the goal keeper's
+    // import PersonalPushService or quietHours, which the 1.67.20 diff changed: 21 before);
+    // reviewPrompts.ts names scripts/personal/app-version.txt,
     // so the two claudeCodeReview tests that import it ride along since D5; since N2
     // two tests that spawn or read a server entry (CodexManagedRuntime, PersonalBrowser)
     // are reached through the entry's own imports. 063_DropUnusedV1Projections.test.ts
     // names the release tools' lib folder to read dbcheck.mjs, so it is the fifth
     // literal mention.
-    NodeAssert.equal(plan.args.length, 26);
+    NodeAssert.equal(plan.args.length, 30);
+    NodeAssert.ok(plan.args.includes("src/personal/projects/PersonalGoalKeeper.test.ts"));
     NodeAssert.ok(
       plan.args.includes("src/persistence/Migrations/063_DropUnusedV1Projections.test.ts"),
     );

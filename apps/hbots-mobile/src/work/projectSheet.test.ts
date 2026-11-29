@@ -33,8 +33,8 @@ describe("the goal sheet body", () => {
   });
 
   it("closes only once the server took the move, and keeps a failure on its own goal", () => {
-    expect(source).toContain("if (message === null) onClose();");
-    expect(source).toContain("else setOwnerError({ projectId, message });");
+    expect(source).toContain("if (message !== null) setOwnerError({ projectId, message });");
+    expect(source).toContain("else if (shownProjectId.current === projectId) onClose();");
     expect(source).toContain("ownerError.projectId === card?.projectId");
   });
 

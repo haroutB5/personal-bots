@@ -38,7 +38,12 @@ import { quietWindowEnd } from "../claudeCodeReview/quietHours.ts";
 import * as PersonalPushService from "../push/PersonalPushService.ts";
 import { personalSchedulersOff } from "../schedulersSwitch.ts";
 import * as PersonalTaskService from "../tasks/PersonalTaskService.ts";
-import { goalRemindAfterMs, reminderDueMs, waitingStepIndex } from "./goalWaits.ts";
+import {
+  goalRemindAfterMs,
+  reminderDueMs,
+  waitingStepIndex,
+  type ReminderFor,
+} from "./goalWaits.ts";
 import * as PersonalProjectRepository from "./PersonalProjectRepository.ts";
 
 export const GOAL_SWEEP_INTERVAL = Duration.minutes(5);
@@ -53,7 +58,11 @@ export interface PersonalGoalKeeperDeps {
   readonly settle: (
     projectId: PersonalProjectId,
   ) => Effect.Effect<PersonalProject | null, PersonalTasksError>;
-  readonly markReminded: (projectId: PersonalProjectId) => Effect.Effect<void, PersonalTasksError>;
+  /** Records the reminder; false when the goal changed since the sweep read it (nothing sent). */
+  readonly markReminded: (
+    projectId: PersonalProjectId,
+    decided: ReminderFor,
+  ) => Effect.Effect<boolean, PersonalTasksError>;
   readonly notify: (input: {
     readonly project: PersonalProject;
     readonly stepLabel: string;
@@ -90,8 +99,13 @@ export const makeWith = (deps: PersonalGoalKeeperDeps): Effect.Effect<PersonalGo
         if (step === undefined || step.waitingSince === undefined) return;
         // A snooze makes the reminder after it a new one.
         const since = DateTime.formatIso(step.snoozedUntil ?? step.waitingSince);
-        // Recorded first: a failed write never repeats a reminder that went out.
-        yield* deps.markReminded(project.projectId);
+        // Recorded first: a failed write never repeats a reminder that went out, and
+        // a goal that changed since this sweep read it (a Snooze just tapped) is skipped.
+        const recorded = yield* deps.markReminded(project.projectId, {
+          stepLabel: step.label,
+          waitingSince: step.waitingSince,
+        });
+        if (!recorded) return;
         yield* deps.notify({ project, stepLabel: step.label, since });
       }).pipe(logFailure("goal reminder could not be sent", { projectId: project.projectId }));
 

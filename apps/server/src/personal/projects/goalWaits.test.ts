@@ -94,6 +94,52 @@ describe("carryStepWaits", () => {
     expect(carryStepWaits(before, [step("Test", "doing")], NOW)).toEqual([step("Test", "doing")]);
   });
 
+  it("a step flagged ahead of time starts waiting only when it holds the goal", () => {
+    const plan = [
+      step("Build", "doing"),
+      step("Test on your phone", "todo", { waitsOnOwner: true }),
+    ];
+    const flagged = carryStepWaits([], plan, NOW);
+    // Flagged, but the build holds the goal: no wait yet, so no reminder clock.
+    expect(flagged).toEqual(plan);
+    const later = at("2026-11-29T18:00:00.000Z");
+    const current = carryStepWaits(
+      flagged,
+      [step("Build", "done"), step("Test on your phone", "doing", { waitsOnOwner: true })],
+      later,
+    );
+    expect(current[1]).toEqual(
+      step("Test on your phone", "doing", { waitsOnOwner: true, waitingSince: later }),
+    );
+    expect(reminderDueMs(current, 4 * HOUR)).toBe(DateTime.toEpochMillis(later) + 4 * HOUR);
+  });
+
+  it("a step that stops holding the goal loses its wait, and starts afresh when it holds it again", () => {
+    const waiting = [
+      step("Test", "doing", {
+        waitsOnOwner: true,
+        waitingSince: NOW,
+        remindedAt: at("2026-11-29T14:00:00.000Z"),
+      }),
+      step("Fix", "todo"),
+    ];
+    const later = at("2026-11-29T16:00:00.000Z");
+    const parked = carryStepWaits(
+      waiting,
+      [step("Test", "todo", { waitsOnOwner: true }), step("Fix", "doing")],
+      later,
+    );
+    expect(parked).toEqual([step("Test", "todo", { waitsOnOwner: true }), step("Fix", "doing")]);
+    const again = at("2026-11-29T17:00:00.000Z");
+    expect(
+      carryStepWaits(
+        parked,
+        [step("Test", "doing", { waitsOnOwner: true }), step("Fix", "done")],
+        again,
+      )[0],
+    ).toEqual(step("Test", "doing", { waitsOnOwner: true, waitingSince: again }));
+  });
+
   it("a wait that ended and starts again begins anew", () => {
     const before = [step("Test", "done", { waitingSince: NOW })];
     const later = at("2026-11-29T12:00:00.000Z");
@@ -155,6 +201,34 @@ describe("ownerActionSteps", () => {
     expect(ownerActionSteps(last, "done", NOW)).toMatchObject({ close: "done" });
   });
 
+  it("done starts the wait of a next step that waits on you too", () => {
+    const two = [
+      step("Approve the design", "doing", { waitsOnOwner: true, waitingSince: NOW }),
+      step("Test on your phone", "todo", { waitsOnOwner: true }),
+    ];
+    const later = at("2026-11-29T12:00:00.000Z");
+    expect(ownerActionSteps(two, "done", later)).toEqual({
+      _tag: "Changed",
+      steps: [
+        step("Approve the design", "done"),
+        step("Test on your phone", "todo", { waitsOnOwner: true, waitingSince: later }),
+      ],
+      close: null,
+    });
+  });
+
+  it("done or snooze on a step that no longer holds the goal changes nothing", () => {
+    const label = "Test on your phone";
+    expect(ownerActionSteps(waiting, "done", NOW, label)).toMatchObject({ _tag: "Changed" });
+    const after = [step("Build", "done"), step(label, "done"), step("Ship", "doing")];
+    // A repeat of a Done that went through: Ship is not finished, the goal stays open.
+    expect(ownerActionSteps(after, "done", NOW, label)).toEqual({ _tag: "Unchanged" });
+    expect(ownerActionSteps(after, "snooze", NOW, label)).toEqual({ _tag: "Unchanged" });
+    const next = [step(label, "done"), step("Approve", "doing", { waitsOnOwner: true })];
+    expect(ownerActionSteps(next, "done", NOW, label)).toEqual({ _tag: "Unchanged" });
+    expect(ownerActionSteps(next, "drop", NOW, label)).toMatchObject({ close: "dropped" });
+  });
+
   it("done on a goal that waits on nobody closes it as done", () => {
     const steps = [step("Build", "doing")];
     expect(ownerActionSteps(steps, "done", NOW)).toEqual({ _tag: "Changed", steps, close: "done" });
@@ -166,52 +240,78 @@ describe("settleSteps", () => {
 
   it("ticks a step whose task completed and closes a server-made goal once all work is over", () => {
     expect(
-      settleSteps(auto, [
-        { taskId: "root", status: "completed" },
-        { taskId: "child", status: "completed" },
-      ]),
+      settleSteps(
+        auto,
+        [
+          { taskId: "root", status: "completed" },
+          { taskId: "child", status: "completed" },
+        ],
+        NOW,
+      ),
     ).toEqual({ steps: [step("Build the APK", "done", { taskId: "root" })], close: "done" });
   });
 
   it("keeps the goal open while a linked task can still move", () => {
     for (const status of ["running", "waiting_for_agent", "queued", "interrupted"]) {
       expect(
-        settleSteps(auto, [
-          { taskId: "root", status: "completed" },
-          { taskId: "child", status },
-        ]),
+        settleSteps(
+          auto,
+          [
+            { taskId: "root", status: "completed" },
+            { taskId: "child", status },
+          ],
+          NOW,
+        ),
       ).toEqual({ steps: [step("Build the APK", "done", { taskId: "root" })], close: null });
     }
   });
 
   it("a failed or cancelled helper does not hold a finished goal open", () => {
     expect(
-      settleSteps(auto, [
-        { taskId: "root", status: "completed" },
-        { taskId: "child", status: "failed" },
-        { taskId: "other", status: "cancelled" },
-      ]),
+      settleSteps(
+        auto,
+        [
+          { taskId: "root", status: "completed" },
+          { taskId: "child", status: "failed" },
+          { taskId: "other", status: "cancelled" },
+        ],
+        NOW,
+      ),
     ).toMatchObject({ close: "done" });
   });
 
   it("a step whose own task failed stays, and nothing changes", () => {
-    expect(settleSteps(auto, [{ taskId: "root", status: "failed" }])).toBeNull();
-    expect(settleSteps(auto, [])).toBeNull();
+    expect(settleSteps(auto, [{ taskId: "root", status: "failed" }], NOW)).toBeNull();
+    expect(settleSteps(auto, [], NOW)).toBeNull();
   });
 
   it("never closes a goal the lead planned, though it ticks the tied step", () => {
     const planned = [step("Build", "doing", { taskId: "root" }), step("Announce", "done")];
-    expect(settleSteps(planned, [{ taskId: "root", status: "completed" }])).toEqual({
+    expect(settleSteps(planned, [{ taskId: "root", status: "completed" }], NOW)).toEqual({
       steps: [step("Build", "done", { taskId: "root" }), step("Announce", "done")],
       close: null,
     });
     const allDone = [step("Build", "done"), step("Announce", "done")];
-    expect(settleSteps(allDone, [{ taskId: "root", status: "completed" }])).toBeNull();
+    expect(settleSteps(allDone, [{ taskId: "root", status: "completed" }], NOW)).toBeNull();
+  });
+
+  it("a completed task hands the goal to a step that waits on you, which starts waiting now", () => {
+    const planned = [
+      step("Build", "doing", { taskId: "root" }),
+      step("Test on your phone", "todo", { waitsOnOwner: true }),
+    ];
+    expect(settleSteps(planned, [{ taskId: "root", status: "completed" }], NOW)).toEqual({
+      steps: [
+        step("Build", "done", { taskId: "root" }),
+        step("Test on your phone", "todo", { waitsOnOwner: true, waitingSince: NOW }),
+      ],
+      close: null,
+    });
   });
 
   it("a finished goal with every step already done closes without changes to its steps", () => {
     const done = [step("Build the APK", "done", { taskId: "root" })];
-    expect(settleSteps(done, [{ taskId: "root", status: "completed" }])).toEqual({
+    expect(settleSteps(done, [{ taskId: "root", status: "completed" }], NOW)).toEqual({
       steps: done,
       close: "done",
     });
@@ -224,9 +324,9 @@ describe("reminderDueMs and stepsReminded", () => {
 
   it("is due the set time after the wait began, once", () => {
     expect(reminderDueMs(waiting, 4 * HOUR)).toBe(DateTime.toEpochMillis(since) + 4 * HOUR);
-    const reminded = stepsReminded(waiting, NOW);
-    expect(reminded[0]?.remindedAt).toEqual(NOW);
-    expect(reminderDueMs(reminded, 4 * HOUR)).toBeNull();
+    const reminded = stepsReminded(waiting, { stepLabel: "Test", waitingSince: since }, NOW);
+    expect(reminded?.[0]?.remindedAt).toEqual(NOW);
+    expect(reminderDueMs(reminded ?? [], 4 * HOUR)).toBeNull();
   });
 
   it("a snooze moves it to the snooze's end, never earlier", () => {
@@ -240,6 +340,28 @@ describe("reminderDueMs and stepsReminded", () => {
     expect(reminderDueMs(waiting, null)).toBeNull();
     expect(reminderDueMs([step("Test", "doing")], 4 * HOUR)).toBeNull();
     expect(reminderDueMs([step("Test", "doing", { waitsOnOwner: true })], 4 * HOUR)).toBeNull();
-    expect(stepsReminded([step("Test", "doing")], NOW)).toEqual([step("Test", "doing")]);
+  });
+
+  it("records nothing when the goal changed after the reminder was decided", () => {
+    const decided = { stepLabel: "Test", waitingSince: since };
+    // Nothing waits any more, or another step holds the goal.
+    expect(stepsReminded([step("Test", "doing")], decided, NOW)).toBeNull();
+    expect(
+      stepsReminded(
+        [step("Other", "doing", { waitsOnOwner: true, waitingSince: since })],
+        decided,
+        NOW,
+      ),
+    ).toBeNull();
+    // The wait began again.
+    expect(stepsReminded([{ ...waiting[0]!, waitingSince: NOW }], decided, NOW)).toBeNull();
+    // Already reminded.
+    expect(stepsReminded([{ ...waiting[0]!, remindedAt: NOW }], decided, NOW)).toBeNull();
+    // Snoozed just now: the snooze wins.
+    const snoozedUntil = DateTime.add(NOW, { milliseconds: GOAL_SNOOZE_MS });
+    expect(stepsReminded([{ ...waiting[0]!, snoozedUntil }], decided, NOW)).toBeNull();
+    // A snooze that has run out does not hold the reminder back.
+    const ended = [{ ...waiting[0]!, snoozedUntil: at("2026-11-29T09:00:00.000Z") }];
+    expect(stepsReminded(ended, decided, NOW)?.[0]?.remindedAt).toEqual(NOW);
   });
 });

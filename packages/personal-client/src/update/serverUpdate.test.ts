@@ -232,4 +232,27 @@ describe("the laptop health banner", () => {
     expect(laptopHealthLines(null)).toBeNull();
     expect(laptopHealthLines(undefined)).toBeNull();
   });
+
+  it("keeps a hidden banner hidden while only a number in the same problem changes", () => {
+    const space = (summary: string) =>
+      laptopHealthLines({
+        checkedAtMs: null,
+        failing: [{ id: "disk_space", label: "Disk space", summary }],
+      })?.key;
+    expect(space("Only 3.2 GB free (2% of 512 GB).")).toBe(
+      space("Only 1,9 GB free (1% of 512 GB)."),
+    );
+    expect(space("Only 3.2 GB free.")).not.toBe(space("The data drive is read-only."));
+    const crash = (summary: string) =>
+      laptopHealthLines({
+        checkedAtMs: null,
+        failing: [{ id: "crashes", label: "Crashes", summary }],
+      })?.key;
+    expect(crash("systemctl crashed 2 times in the last hour.")).toBe(
+      crash("systemctl crashed 5 times in the last hour."),
+    );
+    expect(crash("systemctl crashed 2 times in the last hour.")).not.toBe(
+      crash("node crashed 2 times in the last hour."),
+    );
+  });
 });
