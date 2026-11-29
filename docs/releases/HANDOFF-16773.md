@@ -228,37 +228,40 @@ Binary rollback to 1.67.72 (`cfac6bf9e9ff`). No schema change.
 
 ## Gate evidence
 
-<!-- gate-evidence:begin sha=e38e353c7a0ea26d0aa370767111c8b71886dfe8 release=e38e353c7a0e json-sha256=ad1e97bb7dd2d58dec02ba5f7cc04a3d795dfb487e1c52b4f8282a5110aae40c result=PASS -->
+<!-- gate-evidence:begin sha=caa5fe3ab29657c4f964342070a23ec395e6aa3c release=caa5fe3ab296 json-sha256=fe76d0babb707561388e338cbe2847d9df37d8f7e578c296e5a25dc2612fd8a6 result=PASS -->
 
-- server-tests: PASS, selected: server-tests inputs changed: apps/server/src/personal/perfFlags.ts, apps/server/src/personal/secretRedaction.test.ts, apps/server/src/personal/socketBusyPong.test.ts, apps/server/src/personal/socketFrames.integration.test.ts, ...; selected 392 test files
+- server-tests: PASS, selected: server-tests inputs changed: apps/server/integration/transferBudgetV2.integration.test.ts, apps/server/src/mcp/toolkits/personal/routineHandlers.test.ts, apps/server/src/mcp/toolkits/personal/tools.ts, apps/server/src/orchestration-v2/SettledTextOnly.test.ts, ...; selected 469 test files
 - server-tsc: PASS, exit 0
 - web-tests: PASS, exit 0
 - web-tsc: PASS, exit 0
-- e2e: PASS, selected: e2e inputs changed: apps/server/src/personal/perfFlags.ts, apps/server/src/personal/secretRedaction.test.ts, apps/server/src/personal/socketBusyPong.test.ts, apps/server/src/personal/socketFrames.integration.test.ts, ...; selected 12 journeys
+- e2e: PASS, exit 0
 - personal-client: PASS, exit 0
 - hbots-mobile: PASS, exit 0
 - hbots-mobile-kotlin: SKIPPED, skip: no changed path is an input of hbots-mobile-kotlin: apps/hbots-mobile/modules/_/android, apps/hbots-mobile/modules/_/expo-module.config.json, apps/hbots-mobile/plugins, apps/hbots-mobile/app.config.ts
 - parity: PASS, exit 0
 - release-tools: SKIPPED, skip: no changed path is an input of release-tools: scripts/personal/linux, scripts/personal/node, scripts/personal/migration-check.cjs, scripts/personal/sqlite-, scripts/personal/copy-externals.mjs, scripts/personal/idle-classification-, scripts/personal/dsh-runtime, scripts/personal/release-runner
+- not run by any gate: apps/server/integration/transferBudgetV2.integration.test.ts
+- not run by any gate: packages/client-runtime/src/state/threads-sync.test.ts
+- not run by any gate: scripts/personal/testing/fake-claude/cli.test.mjs
 
 <!-- gate-evidence:end -->
 
 <!-- gate-timing:begin -->
 
 ```
-gate timing: 962 s wall, 1350 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 7505 MB, swap growth 1825 MB, peak load 19.4
-  preflight            guards   start    0 s     10 s   1 job  PASS  |#
-  server-tests         selected start   10 s    696 s  12 jobs PASS  | ###########################################
-  server-tsc           whole    start    0 s     36 s   1 job  PASS  |##
-  web-tests            whole    start  644 s    106 s   1 job  PASS  |                                        #######
-  web-tsc              whole    start  410 s     30 s   1 job  PASS  |                          ##
-  e2e                  selected start   10 s    322 s   1 job  PASS  | ####################
-  personal-client      whole    start  332 s     58 s   1 job  PASS  |                     ####
-  hbots-mobile         whole    start  750 s     76 s   1 job  PASS  |                                               #####
+gate timing: 1148 s wall, 1729 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 10290 MB, swap growth 0 MB, peak load 26.1
+  preflight            guards   start    0 s     11 s   1 job  PASS  |#
+  server-tests         selected start   11 s    838 s  12 jobs PASS  | ############################################
+  server-tsc           whole    start    0 s     39 s   1 job  PASS  |##
+  web-tests            whole    start  694 s    148 s   1 job  PASS  |                                    ########
+  web-tsc              whole    start  425 s    164 s   1 job  PASS  |                      #########
+  e2e                  whole    start   11 s    346 s   1 job  PASS  | ##################
+  personal-client      whole    start  357 s     67 s   1 job  PASS  |                   ###
+  hbots-mobile         whole    start  842 s    101 s   1 job  PASS  |                                            #####
   hbots-mobile-kotlin  skip     start    0 s      0 s   0 jobs SKIP  |
-  parity               whole    start  440 s     16 s   1 job  PASS  |                           #
+  parity               whole    start  589 s     15 s   1 job  PASS  |                               #
   release-tools        skip     start    0 s      0 s   0 jobs SKIP  |
-  arm64 build (bg)     android  start  826 s    136 s   1 job  PASS  |                                                    ########
+  arm64 build (bg)     android  start  943 s    205 s   1 job  PASS  |                                                 ###########
 ```
 
 <!-- gate-timing:end -->
