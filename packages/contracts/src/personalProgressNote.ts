@@ -40,32 +40,62 @@ interface SecretPattern {
   readonly unless?: (match: string) => boolean;
 }
 
-/** Letters in humps: personalProgressNote is personal, Progress, Note; XMLHttp is XML, Http. */
-const humpCount = (letters: string) =>
-  (letters.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g) ?? []).length;
+const isUpper = (code: number) => code >= 65 && code <= 90;
+const isLower = (code: number) => code >= 97 && code <= 122;
+const isDigit = (code: number) => code >= 48 && code <= 57;
+
+/** Digits, a short hex id (a commit, a release, a uuid's group), or a compact time (20261129T190814Z). */
+const ID_WORD = /^(?:[0-9]+|[0-9a-f]{1,12}|[0-9]{8}T[0-9]{4,6}Z?)$/;
 
 /**
- * One word of a path part (between `-` and `_`) that reads as a name: up to three
- * characters (v8a, _wt), digits, a short hex id (a commit, a release, a uuid's group), a
- * compact time (20261129T190814Z), or letters with at most one short digit run (t3code,
- * S3Control, arm64) whose humps run three letters or so (hbots, personalProgressNote,
- * README). Random base64 breaks these: digits all through it, humps a letter or two apart.
+ * Whether `text[from, to)`, one word of a path part (between `-` and `_`), reads as a name:
+ * up to three characters (v8a, _wt), an id word, or letters with at most one digit run of up
+ * to four (t3code, S3Control, arm64) whose humps run three letters or so (hbots, Claude,
+ * personalProgressNote, XMLHttpRequest, README). A hump is what /[A-Z]+(?![a-z])|[A-Z]?[a-z]+/
+ * takes: personal, Progress, Note; XML, Http. Random base64 fails: digits all through it, and
+ * humps a letter or two apart. One pass, no allocation past the id test: the phone runs it on
+ * every path a work row or an approval card shows.
  */
-function isNameWord(word: string): boolean {
-  if (word.length <= 3 || /^(?:[0-9]+|[0-9a-f]{1,12}|[0-9]{8}T[0-9]{4,6}Z?)$/.test(word)) {
-    return true;
-  }
-  const runs = word.match(/[A-Za-z]+|[0-9]+/g) ?? [];
-  const digitRuns = runs.filter((run) => /^[0-9]/.test(run));
-  if (digitRuns.length > 1 || digitRuns.some((run) => run.length > 4)) return false;
+function isNameWord(text: string, from: number, to: number): boolean {
+  if (to - from <= 3 || ID_WORD.test(text.slice(from, to))) return true;
+  let digitRuns = 0;
   let letters = 0;
   let humps = 0;
-  for (const run of runs) {
-    if (/^[0-9]/.test(run)) continue;
-    const count = humpCount(run);
-    if (run.length >= 3 && count > 1 && run.length / count < 3) return false;
-    letters += run.length;
-    humps += count;
+  let at = from;
+  while (at < to) {
+    if (isDigit(text.charCodeAt(at))) {
+      const start = at;
+      while (at < to && isDigit(text.charCodeAt(at))) at += 1;
+      digitRuns += 1;
+      if (digitRuns > 1 || at - start > 4) return false;
+      continue;
+    }
+    const start = at;
+    let runHumps = 0;
+    while (at < to) {
+      const code = text.charCodeAt(at);
+      if (isLower(code)) {
+        runHumps += 1;
+        while (at < to && isLower(text.charCodeAt(at))) at += 1;
+      } else if (isUpper(code)) {
+        const capitals = at;
+        while (at < to && isUpper(text.charCodeAt(at))) at += 1;
+        // "XMLHttp": XML is a hump, H starts the next; "README" at the end is one hump.
+        if (at < to && isLower(text.charCodeAt(at))) {
+          runHumps += at - capitals >= 2 ? 2 : 1;
+          while (at < to && isLower(text.charCodeAt(at))) at += 1;
+        } else {
+          runHumps += 1;
+        }
+      } else {
+        break;
+      }
+    }
+    if (at === start) return false;
+    const length = at - start;
+    if (length >= 3 && runHumps > 1 && length / runHumps < 3) return false;
+    letters += length;
+    humps += runHumps;
   }
   return humps <= 1 || letters / humps >= 2.5;
 }
@@ -79,15 +109,38 @@ function isNameWord(word: string): boolean {
  * random base64 with a `/` and no `+` (5 shown in 100,000).
  */
 function isPlainPath(run: string): boolean {
-  if (/=|(?:^|[^/])\+/.test(run)) return false;
-  const parts = run.split("/").filter((part) => part !== "");
-  return (
-    parts.length >= 2 &&
-    parts.every((part) => {
-      const name = part.replace(/^\+/, "");
-      return name.length < 40 && name.split(/[-_]/).every(isNameWord);
-    })
-  );
+  let parts = 0;
+  let at = 0;
+  while (at < run.length) {
+    const code = run.charCodeAt(at);
+    if (code === 61) return false; // `=`
+    if (code === 47) {
+      at += 1; // `/`
+      continue;
+    }
+    // One part. A `+` after a `/` is a route file's (SvelteKit's +page); one anywhere else,
+    // the run's first character too, is base64.
+    if (code === 43 && at === 0) return false;
+    const start = code === 43 ? at + 1 : at;
+    let end = start;
+    while (end < run.length && run.charCodeAt(end) !== 47) {
+      const inner = run.charCodeAt(end);
+      if (inner === 43 || inner === 61) return false;
+      end += 1;
+    }
+    if (end - start >= 40) return false;
+    parts += 1;
+    let word = start;
+    for (let index = start; index <= end; index += 1) {
+      const inner = index < end ? run.charCodeAt(index) : 45;
+      if (inner === 45 || inner === 95) {
+        if (!isNameWord(run, word, index)) return false;
+        word = index + 1;
+      }
+    }
+    at = end;
+  }
+  return parts >= 2;
 }
 
 /** Where a command's words run on: up to the next `;`, `&`, `|` or line, 200 at most. */
