@@ -120,3 +120,57 @@ export function liveStatusLine(
       return null;
   }
 }
+
+/**
+ * The live line before a reply has any text: the bot is working on its answer and has said
+ * nothing yet (or is past its last in-between line).
+ */
+export const WRITING_REPLY_LINE = "Writing reply…";
+
+/** Turn items that are a tool step: a reply's final answer is the text after the last one. */
+export const REPLY_TOOL_STEP_TYPES: ReadonlyArray<string> = [
+  "command_execution",
+  "dynamic_tool",
+  "file_change",
+  "file_search",
+  "web_search",
+  "subagent",
+];
+
+/** Turn items that wait on the owner: the text before one shows with its card. */
+export const REPLY_OWNER_WAIT_TYPES: ReadonlyArray<string> = [
+  "approval_request",
+  "user_input_request",
+  "secret_request",
+  "link_request",
+];
+
+/** What the reply line reads, gathered from the live run (the server's query or the phone's projection). */
+export interface LiveReplyState {
+  /** The newest finished assistant text of the run, if any. */
+  readonly text: string | null;
+  /** A tool step after that text has finished, so the text no longer says what the bot is doing. */
+  readonly toolSettledAfterText: boolean;
+  /** The run's newest unfinished step, as for `liveStatusLine`. */
+  readonly step: LiveStatusStep | null;
+}
+
+/**
+ * The live line while replies arrive in one go ("Show replies as they're written" off): the
+ * bot's in-between line ("Let me check the logs…") takes the place of the bubble it would have
+ * been. A question or approval it waits on comes first; an in-between line holds until a tool
+ * after it finishes; then the step being run ("Running: build APK"); else "Writing reply…".
+ * Redacted and clipped like every live line.
+ */
+export function liveReplyLine(
+  state: LiveReplyState,
+  max: number = PERSONAL_LIVE_STATUS_MAX_CHARS,
+): string {
+  const step = state.step === null ? null : liveStatusLine(state.step, max);
+  if (step !== null && REPLY_OWNER_WAIT_TYPES.includes(state.step?.type ?? "")) return step;
+  if (!state.toolSettledAfterText) {
+    const said = liveStatusText(state.text, max);
+    if (said !== null) return said;
+  }
+  return step ?? WRITING_REPLY_LINE;
+}

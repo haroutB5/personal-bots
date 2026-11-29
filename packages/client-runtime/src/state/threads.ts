@@ -29,6 +29,7 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import { connectionProjectionPhase } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
+import * as ReplyDelivery from "../connection/replyDelivery.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
@@ -239,6 +240,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
   );
   const wakeups = yield* Effect.serviceOption(ConnectionWakeups.ConnectionWakeups);
+  const replyDelivery = yield* Effect.serviceOption(ReplyDelivery.ReplyDelivery);
   const environmentId = supervisor.target.environmentId;
   const candidate = resumeCache?.snapshot;
   const retained =
@@ -965,6 +967,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     onSome: (service) =>
       service.changes.pipe(Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup)),
   });
+  // A changed reply setting resubscribes, so the server starts or stops sending streaming text.
+  const replyDeliveryResubscriptions = Option.match(replyDelivery, {
+    onNone: () => Stream.never,
+    onSome: (service) => service.changes,
+  });
 
   // Only the first subscription after a warm live resume keeps the retained
   // status. A replacement session or foreground resubscribe on the same scope
@@ -1096,6 +1103,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         const sequence = yield* SubscriptionRef.get(lastSequence);
         const canResume = Option.isSome(current.data);
         const acceptBoundedSnapshot = yield* Ref.get(acceptsBoundedSocketSnapshots);
+        const settledTextOnly = Option.isSome(replyDelivery)
+          ? yield* replyDelivery.value.settledTextOnly
+          : false;
 
         return {
           threadId,
@@ -1110,6 +1120,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               }
             : {}),
           acceptDedupedBodies: true as const,
+          ...(settledTextOnly ? { settledTextOnly: true as const } : {}),
         };
       }),
       {
@@ -1131,7 +1142,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           if (!retryOverHttp) yield* setStreamError(formatThreadError(cause));
         }),
         retryExpectedFailureAfter: THREAD_SUBSCRIPTION_RETRY_DELAY,
-        resubscribe: Stream.merge(foregroundResubscriptions, Stream.fromQueue(resubscribes)),
+        resubscribe: Stream.merge(
+          Stream.merge(foregroundResubscriptions, Stream.fromQueue(resubscribes)),
+          replyDeliveryResubscriptions,
+        ),
       },
     ).pipe(
       Stream.runForEachArray((items) =>

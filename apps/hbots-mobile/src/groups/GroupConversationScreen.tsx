@@ -36,8 +36,14 @@ import {
 } from "@hbots/personal-client/conversation/groupModel";
 import { mergePersonalGroups } from "@hbots/personal-client/groups/personalGroups";
 import { groupRunWork } from "@hbots/personal-client/conversation/liveWork";
+import {
+  NO_BATCHED_REPLIES,
+  batchReplies,
+  shownMessages,
+} from "@hbots/personal-client/conversation/batchedReplies";
 
 import { useThreadDetailView, useThreadRef } from "../chat/chatEnvironment";
+import { useRepliesStreamed } from "../chat/replySetting";
 import { MessageList } from "../chat/MessageList";
 import { useChatCards } from "../chat/useChatCards";
 import { useNow } from "../chat/useNow";
@@ -129,16 +135,26 @@ export function GroupConversationScreen({
     groupExists: group !== null,
   });
 
+  // Replies in one go unless Settings > Chat > "Show replies as they're written" is on: a
+  // member's mirrored reply shows once written.
+  const repliesStreamed = useRepliesStreamed();
+  const batched = useMemo(
+    () =>
+      repliesStreamed || view.projection === null
+        ? NO_BATCHED_REPLIES
+        : batchReplies(view.projection),
+    [repliesStreamed, view.projection],
+  );
   const items = useMemo(
     () =>
       thread === null
         ? []
         : groupFeedItems({
-            messages: thread.messages,
+            messages: shownMessages(thread.messages, batched),
             proposedPlans: thread.proposedPlans,
             activities: thread.activities,
           }),
-    [thread],
+    [thread, batched],
   );
 
   const now = useNow();
@@ -164,8 +180,15 @@ export function GroupConversationScreen({
   const memberThreadId = live ? (round?.activeThreadId ?? null) : null;
   const memberView = useThreadDetailView(chat, useThreadRef(environmentId, memberThreadId));
   const work = useMemo(
-    () => groupRunWork({ roundLive: live, memberProjection: memberView.projection }),
-    [live, memberView.projection],
+    () =>
+      groupRunWork({
+        roundLive: live,
+        memberProjection: memberView.projection,
+        ...(repliesStreamed || memberView.projection === null
+          ? {}
+          : { said: batchReplies(memberView.projection).said }),
+      }),
+    [live, memberView.projection, repliesStreamed],
   );
 
   const loadEarlierCommand = native.client.useAtomCommand(chat.thread.loadEarlierHistory, {

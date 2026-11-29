@@ -128,19 +128,28 @@ export const makeTaskCore = () =>
      * every few seconds. In memory, like the stuck spells: a restart reads it again.
      */
     const liveByTask = new Map<string, string>();
+    /** Task -> its reply line (`liveReplyLine`), from the same check. */
+    const replyByTask = new Map<string, string>();
     /**
      * The task as clients see it: the stuck badge, and the live status line while it runs.
      * A task that is not running never carries a line, whatever the last check saw.
      */
     const forClient = (task: PersonalTask): PersonalTask => {
       const badged = withStuckBadge(task);
-      const text = badged.status === "running" ? liveByTask.get(task.taskId) : undefined;
-      if (text === undefined) {
-        if (badged.liveStatus === undefined) return badged;
-        const { liveStatus: _dropped, ...rest } = badged;
+      const running = badged.status === "running";
+      const text = running ? liveByTask.get(task.taskId) : undefined;
+      const reply = running ? replyByTask.get(task.taskId) : undefined;
+      if (text === undefined && reply === undefined) {
+        if (badged.liveStatus === undefined && badged.replyStatus === undefined) return badged;
+        const { liveStatus: _live, replyStatus: _reply, ...rest } = badged;
         return rest;
       }
-      return { ...badged, liveStatus: { text } };
+      const { liveStatus: _live, replyStatus: _reply, ...rest } = badged;
+      return {
+        ...rest,
+        ...(text === undefined ? {} : { liveStatus: { text } }),
+        ...(reply === undefined ? {} : { replyStatus: { text: reply } }),
+      };
     };
 
     const releaseThread = (threadId: string, nowMs: number) => {
@@ -687,6 +696,7 @@ export const makeTaskCore = () =>
       settledThreadAtMs,
       stuckByTask,
       liveByTask,
+      replyByTask,
       forClient,
       toPublic,
       upserts,

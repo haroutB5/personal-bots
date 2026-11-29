@@ -30,20 +30,24 @@ const MAX_STEP_TEXT_CHARS = 500;
 
 function cappedStepText(step: WorkStep): string {
   const label = workStepLabel(step);
-  if (label.length <= MAX_STEP_TEXT_CHARS) return label;
+  // A said line arrives capped (SAID_STEP_MAX_CHARS) and shows whole.
+  if (step.kind === "said" || label.length <= MAX_STEP_TEXT_CHARS) return label;
   return `${label.slice(0, MAX_STEP_TEXT_CHARS).trimEnd()}…`;
 }
 
 function StepRow({ step }: { readonly step: WorkStep }) {
+  // A line the bot said between steps is kept whole: it is not in the chat (replies in one go).
+  const said = step.kind === "said";
   return (
     <View style={styles.stepRow}>
       <View style={[styles.dot, { backgroundColor: statusColor(step.status) }]} />
       <Text
-        numberOfLines={2}
-        ellipsizeMode="tail"
+        {...(said ? {} : { numberOfLines: 2, ellipsizeMode: "tail" as const })}
+        selectable={said}
         style={[
           styles.stepText,
           step.kind === "thinking" && styles.thoughtText,
+          said && styles.saidText,
           step.status === "failed" && styles.failedText,
           step.status === "cancelled" && styles.cancelledText,
         ]}
@@ -181,6 +185,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   thoughtText: { color: tokens.textTertiary, fontStyle: "italic" },
+  saidText: { color: tokens.textSecondary },
   cancelledText: { color: tokens.textTertiary },
   moreDot: { backgroundColor: tokens.textTertiary },
   moreText: { color: tokens.textTertiary, fontStyle: "italic" },

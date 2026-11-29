@@ -168,6 +168,8 @@ interface Harness {
   readonly contextTokens: Map<string, number>;
   /** The step each chat's live run is in, as PersonalEngine.liveToolSteps reports it. */
   readonly liveSteps: Map<string, Omit<PersonalEngine.PersonalLiveToolStep, "threadId">>;
+  /** What each chat's live run has said, as PersonalEngine.liveReplyTexts reports it. */
+  readonly liveReplies: Map<string, Omit<PersonalEngine.PersonalLiveReplyText, "threadId">>;
   /** How often liveToolSteps was read. */
   liveStepReads: number;
   /** liveToolSteps fails while this is set (an unreadable engine). */
@@ -200,6 +202,7 @@ const makeHarness = (): Harness => ({
   activity: new Map(),
   contextTokens: new Map(),
   liveSteps: new Map(),
+  liveReplies: new Map(),
   liveStepReads: 0,
   liveStepsFail: false,
   queued: [],
@@ -534,6 +537,13 @@ const makeEngine = (harness: Harness) =>
       toolStepsSince: () => Effect.succeed([]),
       activitiesByIds: () => Effect.succeed([]),
       workingSnapshot: () => Effect.succeed([]),
+      liveReplyTexts: (threadIds) =>
+        Effect.sync(() =>
+          threadIds.flatMap((threadId) => {
+            const said = harness.liveReplies.get(threadId);
+            return said === undefined ? [] : [{ threadId, ...said }];
+          }),
+        ),
       liveToolSteps: (threadIds) =>
         Effect.suspend(() =>
           harness.liveStepsFail ? Effect.die(new Error("engine read failed")) : Effect.void,
@@ -2188,6 +2198,85 @@ it.effect(
       yield* liveStatusPass;
       expect(upserts).toHaveLength(sent);
       expect((yield* reload(task.taskId)).liveStatus).toBeUndefined();
+    }).pipe(Effect.provide(makeLayer(harness)));
+  },
+);
+
+it.effect(
+  "a running task's reply line: in-between text until a tool after it finishes, then its step, else Writing reply (1.67.73)",
+  () => {
+    const harness = makeHarness();
+    const fake = (...parts: ReadonlyArray<string>) => parts.join("");
+    const token = fake("gh", "p_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+    return Effect.gen(function* () {
+      yield* seedBots;
+      const task = yield* createRoot("reply-line");
+      const threadId = threadOf(task);
+      yield* beginTurn(harness, threadId);
+      const upserts = yield* collectUpserts(task.taskId);
+      const replayed = upserts.length;
+
+      // Live, nothing said yet: "Writing reply…", and the old field stays absent for old phones.
+      harness.liveReplies.set(threadId, { text: null, toolSettledAfterText: false });
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(replayed + 1);
+      expect(upserts.at(-1)!.replyStatus).toEqual({ text: "Writing reply…" });
+      expect(upserts.at(-1)!.liveStatus).toBeUndefined();
+
+      // An in-between line, redacted and clipped, wins over the step it introduces.
+      harness.liveReplies.set(threadId, {
+        text: `Let me check the logs with ${token} first.\n\nThen I will fix it.`,
+        toolSettledAfterText: false,
+      });
+      harness.liveSteps.set(threadId, {
+        type: "command_execution",
+        title: null,
+        description: "read the log",
+        toolName: null,
+      });
+      yield* liveStatusPass;
+      expect(upserts.at(-1)!.replyStatus).toEqual({
+        text: "Let me check the logs with [hidden] first.",
+      });
+      expect(upserts.at(-1)!.liveStatus).toEqual({ text: "Running: read the log" });
+      expect(JSON.stringify(upserts)).not.toContain(token);
+
+      // A tool after it finished: the line moves to the step being run.
+      harness.liveReplies.set(threadId, {
+        text: "Let me check the logs first.",
+        toolSettledAfterText: true,
+      });
+      harness.liveSteps.set(threadId, {
+        type: "command_execution",
+        title: null,
+        description: "build APK",
+        toolName: null,
+      });
+      yield* liveStatusPass;
+      expect(upserts.at(-1)!.replyStatus).toEqual({ text: "Running: build APK" });
+
+      // A question it waits on comes first, whatever it said.
+      harness.liveReplies.set(threadId, {
+        text: "One question first.",
+        toolSettledAfterText: false,
+      });
+      harness.liveSteps.set(threadId, {
+        type: "user_input_request",
+        title: null,
+        description: null,
+        toolName: null,
+      });
+      yield* liveStatusPass;
+      expect(upserts.at(-1)!.replyStatus).toEqual({ text: "Waiting for your answer" });
+
+      // Unchanged passes send nothing; the end of the turn takes both lines away.
+      const sent = upserts.length;
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(sent);
+      const turnId = harness.sessions.get(threadId)!.activeTurnId!;
+      yield* endTurn(harness, threadId, turnId, "Done.");
+      expect(upserts.at(-1)!.replyStatus).toBeUndefined();
+      expect(upserts.at(-1)!.liveStatus).toBeUndefined();
     }).pipe(Effect.provide(makeLayer(harness)));
   },
 );

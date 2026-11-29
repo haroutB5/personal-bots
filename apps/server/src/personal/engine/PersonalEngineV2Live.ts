@@ -47,6 +47,7 @@ import {
   type CreateThreadInput,
   type OrchestrationThreadShellV1Wire,
   type PersonalActivitySignal,
+  type PersonalLiveReplyText,
   type PersonalLiveToolStep,
   type PersonalActivityView,
   type PersonalAppendNoticeInput,
@@ -1094,6 +1095,69 @@ const make = Effect.gen(function* () {
     );
   };
 
+  // With liveToolSteps, every 5 s for running tasks: the newest finished assistant text of each
+  // live run, and whether a tool step finished after it (then the text is stale).
+  const liveReplyTexts = (
+    threadIds: ReadonlyArray<ThreadId>,
+  ): Effect.Effect<ReadonlyArray<PersonalLiveReplyText>, PersonalEngineError> => {
+    if (threadIds.length === 0) return Effect.succeed([]);
+    return sql<{
+      readonly threadId: ThreadId;
+      readonly text: unknown;
+      readonly messageText: unknown;
+      readonly toolSettledAfterText: unknown;
+    }>`
+      SELECT
+        live.thread_id AS "threadId",
+        substr(json_extract(said.payload_json, '$.text'), 1, 2000) AS "text",
+        (
+          SELECT substr(json_extract(message.payload_json, '$.text'), 1, 2000)
+          FROM orchestration_v2_projection_messages message
+          WHERE message.thread_id = live.thread_id
+            AND message.message_id = json_extract(said.payload_json, '$.messageId')
+        ) AS "messageText",
+        EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_turn_items tool
+          WHERE tool.thread_id = live.thread_id AND tool.run_id = live.run_id
+            AND tool.type IN ('command_execution', 'dynamic_tool', 'file_change', 'file_search',
+              'web_search', 'subagent')
+            AND tool.status IN ('completed', 'failed', 'cancelled', 'interrupted')
+            AND tool.ordinal > COALESCE(said.ordinal, -1)
+        ) AS "toolSettledAfterText"
+      FROM (
+        SELECT r.thread_id, r.run_id FROM orchestration_v2_projection_runs r
+        JOIN orchestration_v2_projection_threads t
+          ON t.thread_id = r.thread_id AND t.deleted_at IS NULL
+        WHERE ${sql.in("r.thread_id", threadIds)}
+          AND r.status IN ('running', 'starting')
+          AND r.ordinal = (
+            SELECT MAX(rr.ordinal) FROM orchestration_v2_projection_runs rr
+            WHERE rr.thread_id = r.thread_id
+          )
+      ) live
+      LEFT JOIN orchestration_v2_projection_turn_items said
+        ON said.turn_item_id = (
+          SELECT s.turn_item_id FROM orchestration_v2_projection_turn_items s
+          WHERE s.thread_id = live.thread_id AND s.run_id = live.run_id
+            AND s.type = 'assistant_message' AND s.status = 'completed'
+          ORDER BY s.ordinal DESC LIMIT 1
+        )
+    `.pipe(
+      Effect.map((rows) =>
+        rows.map((row) => {
+          const own = typeof row.text === "string" ? row.text : "";
+          const text = own.trim().length > 0 ? own : row.messageText;
+          return {
+            threadId: row.threadId,
+            text: typeof text === "string" && text.trim().length > 0 ? text : null,
+            toolSettledAfterText: Number(row.toolSettledAfterText) === 1,
+          };
+        }),
+      ),
+      Effect.mapError(engineError("liveReplyTexts")),
+    );
+  };
+
   const workingSnapshot = (
     threadIds: ReadonlyArray<ThreadId>,
   ): Effect.Effect<ReadonlyArray<PersonalWorkingRow>, PersonalEngineError> => {
@@ -1365,6 +1429,7 @@ const make = Effect.gen(function* () {
     toolStepsSince,
     activitiesByIds,
     liveToolSteps,
+    liveReplyTexts,
     workingSnapshot,
     liveTaskIds,
     activitySignals,

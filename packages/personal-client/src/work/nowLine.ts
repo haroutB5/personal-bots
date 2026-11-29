@@ -57,9 +57,18 @@ export function taskStuckLabel(
  * server that never sends it.
  */
 export function taskLiveStatusText(
-  task: Pick<PersonalTask, "status" | "liveStatus"> | undefined,
+  task: Pick<PersonalTask, "status" | "liveStatus" | "replyStatus"> | undefined,
+  options?: {
+    /**
+     * Replies arrive in one go on this phone: the row reads the reply line ("Let me check
+     * the logs…", "Writing reply…"), falling back to the step line from an older server.
+     */
+    readonly batched?: boolean;
+  },
 ): string | null {
   if (task === undefined || task.status !== "running") return null;
+  const reply = options?.batched === true ? (task.replyStatus?.text.trim() ?? "") : "";
+  if (reply.length > 0) return reply;
   const text = task.liveStatus?.text.trim() ?? "";
   return text.length > 0 ? text : null;
 }
@@ -108,11 +117,13 @@ export function taskLiveLine(input: {
   readonly task: PersonalTask;
   readonly helpers: TaskHelpers;
   readonly nowMs: number;
+  /** Replies arrive in one go ("Show replies as they're written" off). */
+  readonly batched?: boolean;
 }): string | null {
   if (input.task.status === "waiting_for_agent") {
     return waitingOnLine(input.helpers.names, input.helpers.sinceMs, input.nowMs);
   }
-  return taskLiveStatusText(input.task);
+  return taskLiveStatusText(input.task, { batched: input.batched === true });
 }
 
 export function taskNowLine(input: {
@@ -124,12 +135,14 @@ export function taskNowLine(input: {
   readonly waitingSinceMs?: number | null;
   readonly queuePosition: number | null;
   readonly nowMs: number;
+  /** Replies arrive in one go ("Show replies as they're written" off). */
+  readonly batched?: boolean;
 }): NowLine {
   const { task, title } = input;
   const span = formatSpan(input.nowMs - ms(task.startedAt ?? task.createdAt));
   switch (task.status) {
     case "running": {
-      const live = taskLiveStatusText(task);
+      const live = taskLiveStatusText(task, { batched: input.batched === true });
       const line =
         live !== null
           ? live
@@ -224,6 +237,8 @@ export function buildRunningView(input: {
   readonly chatTitles: ReadonlyMap<string, string>;
   readonly botName: (botId: string) => string;
   readonly nowMs: number;
+  /** Replies arrive in one go ("Show replies as they're written" off). */
+  readonly batched?: boolean;
 }): RunningView {
   const { tasks, nowMs } = input;
   const openProjectIds = new Set(
@@ -249,6 +264,7 @@ export function buildRunningView(input: {
           waitingSinceMs: helpers.sinceMs,
           queuePosition: queue.get(task.taskId) ?? null,
           nowMs,
+          batched: input.batched === true,
         });
         return [{ bar, now }];
       }),

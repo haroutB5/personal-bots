@@ -157,6 +157,12 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSectionDefinition> = [
         keywords: "commands work rows",
       },
       {
+        id: "chat.repliesStreamed",
+        title: "Show replies as they're written",
+        hint: "Off: a bot's reply arrives in one go when it is done, and what it is doing shows in the status line. On: replies appear paragraph by paragraph.",
+        keywords: "stream streaming paragraph reply replies typing live status data",
+      },
+      {
         id: "chat.routinesStrip",
         title: "Show routines in chats",
         hint: "The Routines strip under a chat, listing that bot's scheduled work.",

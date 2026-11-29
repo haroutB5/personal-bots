@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { PERSONAL_LIVE_STATUS_MAX_CHARS, liveStatusLine, liveStatusText } from "@t3tools/contracts";
+import {
+  PERSONAL_LIVE_STATUS_MAX_CHARS,
+  WRITING_REPLY_LINE,
+  liveReplyLine,
+  liveStatusLine,
+  liveStatusText,
+} from "@t3tools/contracts";
 
 import { liveStatusForStep } from "./tasks/taskLiveStatus.ts";
 
@@ -113,5 +119,50 @@ describe("liveStatusText redaction", () => {
     expect(shown(GITHUB)).toBe("Running a command");
     expect(liveStatusText(OPENAI)).toBeNull();
     expect(liveStatusText(undefined)).toBeNull();
+  });
+});
+
+describe("liveReplyLine (1.67.73 replies in one go)", () => {
+  const step = { type: "command_execution", description: "build APK" } as const;
+  it("reads Writing reply before anything is said or run", () => {
+    expect(liveReplyLine({ text: null, toolSettledAfterText: false, step: null })).toBe(
+      WRITING_REPLY_LINE,
+    );
+    expect(WRITING_REPLY_LINE).toBe("Writing reply…");
+  });
+  it("shows the in-between line, redacted and clipped, over the step it introduces", () => {
+    const fake = (...parts: ReadonlyArray<string>) => parts.join("");
+    const token = fake("gh", "p_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+    const line = liveReplyLine({
+      text: `**Let me check** the logs at https://user:${token}@ci.example.com/x with ${token}.\nMore.`,
+      toolSettledAfterText: false,
+      step,
+    });
+    expect(line).toBe("Let me check the logs at ci.example.com with [hidden].");
+    const long = liveReplyLine({ text: "word ".repeat(60), toolSettledAfterText: false, step });
+    expect(long.length).toBeLessThanOrEqual(PERSONAL_LIVE_STATUS_MAX_CHARS);
+    expect(long.endsWith("…")).toBe(true);
+  });
+  it("moves to the step once a tool after the text finished, else to Writing reply", () => {
+    expect(liveReplyLine({ text: "Let me check.", toolSettledAfterText: true, step })).toBe(
+      "Running: build APK",
+    );
+    expect(liveReplyLine({ text: "Let me check.", toolSettledAfterText: true, step: null })).toBe(
+      WRITING_REPLY_LINE,
+    );
+  });
+  it("puts a question or approval it waits on first", () => {
+    expect(
+      liveReplyLine({
+        text: "One thing first.",
+        toolSettledAfterText: false,
+        step: { type: "approval_request" },
+      }),
+    ).toBe("Waiting for your approval");
+  });
+  it("skips a line that is only a secret or blank", () => {
+    expect(liveReplyLine({ text: "   \n", toolSettledAfterText: false, step: null })).toBe(
+      WRITING_REPLY_LINE,
+    );
   });
 });

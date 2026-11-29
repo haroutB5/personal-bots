@@ -150,6 +150,7 @@ import {
   coalesceLiveUpdatedEvents,
   coalesceThreadLiveStream,
 } from "./orchestration-v2/ThreadLiveEventCoalescer.ts";
+import { isStreamingReplyText, keepSettledText } from "./orchestration-v2/SettledTextOnly.ts";
 import {
   buildBoundedThreadStreamSnapshot,
   decideThreadResume,
@@ -909,9 +910,12 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly acceptCompactTurnItems?: boolean;
     readonly acceptDedupedBodies?: boolean;
     readonly acceptCompactIds?: boolean;
+    readonly settledTextOnly?: boolean;
   }) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
+    // A phone that shows replies once written gets no streaming reply text (SettledTextOnly.ts).
+    const settledTextOnly = input.settledTextOnly === true;
     // Replay, snapshot, and live tail share one deduper: it must see every delivered record.
     const withLiveDedupe = <E, R>(stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>) =>
       dedupeBodies ? Stream.suspend(() => Stream.map(stream, makeLiveBodyDeduper())) : stream;
@@ -939,6 +943,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         })
         .pipe(
           Stream.map(threadStreamEventItem),
+          Stream.filter((item) => !settledTextOnly || !isStreamingReplyText(item)),
           coalesceThreadLiveStream,
           Stream.mapError(
             (cause) =>
@@ -1111,7 +1116,9 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       ) {
         return yield* snapshotThenLive();
       }
-      const replay = coalesceLiveUpdatedEvents(replayed);
+      const replay = coalesceLiveUpdatedEvents(
+        settledTextOnly ? keepSettledText(replayed) : replayed,
+      );
       const plan = decideThreadResume({
         afterSequence: input.afterSequence,
         highWater,

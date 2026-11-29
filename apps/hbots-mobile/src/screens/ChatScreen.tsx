@@ -47,6 +47,12 @@ import {
   runWork,
 } from "@hbots/personal-client/conversation/liveWork";
 import {
+  NO_BATCHED_REPLIES,
+  batchReplies,
+  replyLiveLine,
+  shownMessages,
+} from "@hbots/personal-client/conversation/batchedReplies";
+import {
   chatSettingsArchiveInput,
   chatSettingsSheet,
   quotedChatName,
@@ -73,6 +79,7 @@ import type { EnvironmentThreadShell } from "@hbots/personal-client/bots/threadS
 import type { ChatEnvironment } from "../chat/chatEnvironment";
 import type { FileOpenRequest } from "../chat/fileOpenRequest";
 import { useThreadDetailView, useThreadRef } from "../chat/chatEnvironment";
+import { useRepliesStreamed } from "../chat/replySetting";
 import { useBotShells } from "../personal/useBotShells";
 import { holdChat, takeChatTap } from "../personal/chatOpenIntent";
 import { takeChatOpenReport } from "../personal/chatOpenPerf";
@@ -287,17 +294,26 @@ export function ChatScreen({
   const archived = isChatArchived(link, shell);
 
   const showToolSteps = sharedPreferencesFromProfile(profile.data).showToolSteps;
+  // Replies in one go unless Settings > Chat > "Show replies as they're written" is on.
+  const repliesStreamed = useRepliesStreamed();
+  const batched = useMemo(
+    () =>
+      repliesStreamed || view.projection === null
+        ? NO_BATCHED_REPLIES
+        : batchReplies(view.projection),
+    [repliesStreamed, view.projection],
+  );
   const items = useMemo(
     () =>
       thread === null
         ? []
         : buildChatFeed({
-            messages: thread.messages,
+            messages: shownMessages(thread.messages, batched),
             proposedPlans: thread.proposedPlans,
             activities: thread.activities,
             showToolSteps,
           }),
-    [thread, showToolSteps],
+    [thread, showToolSteps, batched],
   );
   const callSession = useCallSession();
   const callView = useCallView();
@@ -386,12 +402,20 @@ export function ChatScreen({
   // Leaving a chat after sending is what arms the notification ask (SPEC 5e).
   useEffect(() => () => permissionCardStore.leftChat(), []);
   const work = useMemo(
-    () => (view.projection === null ? IDLE_RUN_WORK : runWork(view.projection)),
-    [view.projection],
+    () =>
+      view.projection === null
+        ? IDLE_RUN_WORK
+        : runWork(view.projection, repliesStreamed ? undefined : { said: batched.said }),
+    [view.projection, repliesStreamed, batched],
   );
   const liveStatus = useMemo(
-    () => (view.projection === null ? null : runLiveStatus(view.projection)),
-    [view.projection],
+    () =>
+      view.projection === null
+        ? null
+        : repliesStreamed
+          ? runLiveStatus(view.projection)
+          : replyLiveLine(view.projection),
+    [view.projection, repliesStreamed],
   );
   const providerWait = providerWaitState(thread?.session ?? null) !== null;
   const cachedBot = useMemo(
