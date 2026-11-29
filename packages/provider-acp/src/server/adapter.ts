@@ -232,6 +232,8 @@ export interface AcpAdapterV2RuntimeInput {
   readonly onOutgoingResponseFailure?: AcpSessionRuntime.AcpSessionRuntimeOptions["onOutgoingResponseFailure"];
   readonly onOutgoingResponse?: AcpSessionRuntime.AcpSessionRuntimeOptions["onOutgoingResponse"];
   readonly onIncomingRequest?: AcpSessionRuntime.AcpSessionRuntimeOptions["onIncomingRequest"];
+  /** A personal bot's session: it lists no pull request tools, so it gets no linking rules. */
+  readonly personalBot?: boolean;
 }
 
 export type AcpAdapterV2NativeLogging = Pick<
@@ -2783,6 +2785,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               : { processEnvironment: mcpContext.processEnvironment }),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
+            ...(input.personal?.personalBot === true ? { personalBot: true } : {}),
             clientCapabilities: {
               fs: {
                 readTextFile: flavor.clientFileSystem !== undefined,
@@ -8806,6 +8809,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
+            personalBot: mcpSession?.capabilities?.has("bots") === true,
           } satisfies T3AcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
@@ -8846,9 +8850,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             buildRuntimeInstructions({
               harness: flavor.runtimeHarness ?? driver,
               model: turnInput.modelSelection.model,
+              // A personal bot lists no pull request tools (McpToolExposure), so no linking rules.
               pullRequestLinking:
-                sessionSetup === null ||
-                flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
+                input.personal?.personalBot !== true &&
+                (sessionSetup === null ||
+                  flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !==
+                    true),
             }),
             input.systemInstructions,
           );

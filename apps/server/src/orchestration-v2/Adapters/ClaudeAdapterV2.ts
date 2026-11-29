@@ -221,7 +221,7 @@ import {
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
-  T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  t3OrchestrationInstructionsFor,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
   buildRuntimeInstructions,
@@ -1995,7 +1995,7 @@ function parseClaudeInteger(text: string): number {
 
 // Claude Code defers MCP tools behind ToolSearch, so the agent only finds
 // t3_background_wait when the system prompt says when to reach for it.
-const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
+export const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
 ### Background work you wait on
 
@@ -2210,10 +2210,14 @@ export function makeClaudeQueryOptions(input: {
       preset: "claude_code" as const,
       append: [
         withBotInstructions(
-          buildRuntimeInstructions({ harness: "Claude Code" }) +
+          // A personal bot lists no pull request tools, so it gets no linking rules.
+          buildRuntimeInstructions({
+            harness: "Claude Code",
+            pullRequestLinking: input.personal === undefined,
+          }) +
             (input.mcpServers === undefined
               ? ""
-              : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+              : t3OrchestrationInstructionsFor(input.personal !== undefined) +
                 CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
                 (deviceInstructions
                   ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`

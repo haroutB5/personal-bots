@@ -1,7 +1,7 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
-export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
+const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
   `## T3 Code orchestration
 
 Ordinary coding tasks need no T3 tools.
@@ -28,6 +28,37 @@ export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
 
 ${T3_CODE_ORCHESTRATION_SECTIONS.join("\n\n")}
 `;
+
+/**
+ * A personal bot's copy: the desktop sections name tools a bot never lists
+ * (t3_thread_*, task_status, schedule_task...). PersonalToolRegistrations.test.ts
+ * fails if this names a tool any kind of bot cannot list.
+ */
+const T3_CODE_PERSONAL_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
+  `## T3 Code orchestration
+
+Ordinary coding tasks need no T3 tools.
+
+- Subagents: use your native tool for a child on your own provider (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Work for another bot goes through \`delegate_task\` as the app rules say: it takes a bot, never a provider or model.
+- As a subagent or child, do the work yourself. Start no subagents unless your task says to.
+- T3 tools may load late. Try the name once before you call it absent.`,
+  `### Visuals
+
+- Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Asked for an image to post, send or use elsewhere: a \`.png\` file and its path, never \`html_render\`.`,
+];
+
+const T3_CODE_PERSONAL_ORCHESTRATION_INSTRUCTIONS = `
+
+${T3_CODE_PERSONAL_ORCHESTRATION_SECTIONS.join("\n\n")}
+`;
+
+/** The orchestration sections for this session: a personal bot's own, or the desktop ones. */
+export const t3OrchestrationSections = (personalBot: boolean): ReadonlyArray<string> =>
+  personalBot ? T3_CODE_PERSONAL_ORCHESTRATION_SECTIONS : T3_CODE_ORCHESTRATION_SECTIONS;
+
+/** The orchestration instructions for this session: a personal bot's own, or the desktop ones. */
+export const t3OrchestrationInstructionsFor = (personalBot: boolean): string =>
+  personalBot ? T3_CODE_PERSONAL_ORCHESTRATION_INSTRUCTIONS : T3_CODE_ORCHESTRATION_INSTRUCTIONS;
 
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
@@ -57,6 +88,8 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.
+const T3_CODE_ACP_PERSONAL_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback: if the T3 tools are absent and \`T3_ACP_MCP_NODE\` is present, call them through the terminal: \`ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" \${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call list_bots '{}'\` (\`T3_ACP_MCP_ENTRYPOINT\` is unset for a standalone executable), with any tool name and its JSON arguments.`;
+
 const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback: if the T3 tools are absent and \`T3_ACP_MCP_NODE\` is present, call them through the terminal: \`ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" \${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'\` (\`T3_ACP_MCP_ENTRYPOINT\` is unset for a standalone executable). Delegate with \`acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'\`.`;
 
 const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Default
@@ -71,6 +104,8 @@ export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
+  /** A personal bot's session gets the bot copy of the orchestration rules. */
+  readonly personalBot?: boolean;
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -84,7 +119,8 @@ export function t3AcpPromptWithInstructions(input: {
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
-    input.previousState.hasDeviceTools === input.state.hasDeviceTools
+    input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
+    (input.previousState.personalBot === true) === (input.state.personalBot === true)
   ) {
     return input.prompt;
   }
@@ -96,18 +132,20 @@ export function t3AcpPromptWithInstructions(input: {
       ? [
           T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
-          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+          t3OrchestrationInstructionsFor(input.state.personalBot === true).trim(),
+          input.state.personalBot === true
+            ? T3_CODE_ACP_PERSONAL_MCP_FALLBACK_INSTRUCTIONS
+            : T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
   ];
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
-const orchestrationInstructions = (hasDeviceTools: boolean) =>
+const orchestrationInstructions = (hasDeviceTools: boolean, personalBot = false) =>
   hasDeviceTools
-    ? `${T3_CODE_ORCHESTRATION_INSTRUCTIONS}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n`
-    : T3_CODE_ORCHESTRATION_INSTRUCTIONS;
+    ? `${t3OrchestrationInstructionsFor(personalBot)}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n`
+    : t3OrchestrationInstructionsFor(personalBot);
 
 function prependT3OrchestrationInstructions(prompt: string, instructions: string): string {
   return `<t3_code_orchestration_instructions>${instructions.trim()}</t3_code_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;
@@ -120,12 +158,14 @@ export function t3OrchestrationPrompt(input: {
   readonly hasDeviceTools: boolean;
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
+  /** A personal bot's session gets the bot copy of the orchestration rules. */
+  readonly personalBot?: boolean;
 }): string {
   if (!input.hasT3Mcp) return input.prompt;
   if (!input.orchestrationDelivered) {
     return prependT3OrchestrationInstructions(
       input.prompt,
-      orchestrationInstructions(input.hasDeviceTools),
+      orchestrationInstructions(input.hasDeviceTools, input.personalBot === true),
     );
   }
   return input.hasDeviceTools && !input.deviceInstructionsDelivered
@@ -136,6 +176,7 @@ export function t3OrchestrationPrompt(input: {
 export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
+  personalBot = false,
 ): string | undefined {
-  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools) : undefined;
+  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools, personalBot) : undefined;
 }
