@@ -9,7 +9,8 @@
 # then probe.py installs the APK, pairs, seeds a long chat at full speed and walks the journeys shaped.
 # It stops exactly what it started (cleanup.sh with this run's own state file, and the proxy's PID).
 # Result: <evidence dir>/3g-<stamp>/android3g.json, the proxy's logs (link-stats/frames/sent/deliveries.json) and
-# breakdown.md (each journey's bytes by request and by WebSocket RPC); exit 0 every journey ended, 1 one timed out, 2 setup failed.
+# breakdown.md (each journey's bytes by request and by WebSocket RPC); exit 0 every journey ended within budget.json,
+# 1 one timed out, 2 setup failed, 3 every journey ended but a median is over its budget.
 set -uo pipefail
 A3G=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CHECKOUT=$(git -C "$A3G" rev-parse --show-toplevel)
@@ -96,5 +97,12 @@ for dump in stats frames sent deliveries; do
 done
 [[ -f "$EV/android3g.json" ]] && node "$A3G/breakdown.mjs" "$EV" > "$EV/breakdown.md" 2>&1 && log "bytes by kind: $EV/breakdown.md"
 [[ -f "$EV/android3g.json" ]] && node "$A3G/check.mjs" --table "$EV/android3g.json" 2>&1 | tee -a "$EV/run.log"
-log "RESULT $([[ $rc -eq 0 ]] && echo PASS || { [[ $rc -eq 2 ]] && echo SETUP-FAIL || echo FAIL; }) evidence $EV"
+budget_rc=0
+if [[ -f "$EV/android3g.json" ]]; then
+  node "$A3G/check.mjs" --budget "$A3G/budget.json" "$EV/android3g.json" 2>&1 | tee -a "$EV/run.log"
+  budget_rc=${PIPESTATUS[0]}
+fi
+[[ $rc -eq 0 && $budget_rc -ne 0 ]] && rc=3
+case $rc in 0) verdict=PASS ;; 2) verdict=SETUP-FAIL ;; 3) verdict=OVER-BUDGET ;; *) verdict=FAIL ;; esac
+log "RESULT $verdict evidence $EV"
 exit "$rc"

@@ -1,0 +1,101 @@
+{
+  "about": "Ceilings on the medians of scripts/personal/perf/android3g/run.sh (phone-side slow 3G: 384 kbit/s each way, 400 ms round trip). Seeded from the 1.67.71 after runs (qa/hbots-16771/3g/after-phone/3g-20261129T095313Z) as p75 x (1 + headroom) + slack. Times: 20% + 0.1 s; bytes: 10% + 4 KB. Only --ratchet lowers them; raising one needs Harout's OK.",
+  "headroom": 0.2,
+  "budgets": {
+    "cold.usable_s": {
+      "max": 2.66,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "cold.live_s": {
+      "max": 4.16,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "cold.synced_s": {
+      "max": 6.36,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "cold.down_kb": {
+      "max": 24.9,
+      "headroom": 0.1,
+      "slack": 4
+    },
+    "cold.update_check_s": {
+      "max": 2.79,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "warm.usable_s": {
+      "max": 0.75,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "warm.live_s": {
+      "max": 1.13,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "warm.down_kb": {
+      "max": 18.19,
+      "headroom": 0.1,
+      "slack": 4
+    },
+    "chat_open.shown_s": {
+      "max": 0.81,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "chat_open.synced_s": {
+      "max": 0.6,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "chat_open.down_kb": {
+      "max": 12.36,
+      "headroom": 0.1,
+      "slack": 4
+    },
+    "send.echo_s": {
+      "max": 0.16,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "send.first_words_s": {
+      "max": 1.34,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "computer.tabs_s": {
+      "max": 1.26,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "computer.stats_live_s": {
+      "max": 2.34,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "computer.stream_kb_at_live": {
+      "max": 5.76,
+      "headroom": 0.1,
+      "slack": 4
+    },
+    "tasks.shown_s": {
+      "max": 1.26,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "stall.noticed_s": {
+      "max": 7.53,
+      "headroom": 0.2,
+      "slack": 0.1
+    },
+    "stall.back_s": {
+      "max": 3.11,
+      "headroom": 0.2,
+      "slack": 0.1
+    }
+  }
+}

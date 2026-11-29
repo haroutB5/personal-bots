@@ -33,7 +33,7 @@ export const METRICS = [
   ["chat_open", "down_kb", "Open the long chat: downloaded", "KB"],
   ["send", "echo_s", "Send: own message shown", "s"],
   ["send", "first_words_s", "Send: bot's first words shown", "s"],
-  ["computer", "tabs_s", "Computer tab: Live | Stats shown", "s"],
+  ["computer", "tabs_s", "Computer tab: Live and Stats tabs shown", "s"],
   ["computer", "stats_live_s", "Stats: status Live", "s"],
   ["computer", "stream_kb_at_live", "Stats: stream bytes until Live", "KB"],
   ["tasks", "shown_s", "Tasks tab: list shown", "s"],

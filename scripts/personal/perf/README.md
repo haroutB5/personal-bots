@@ -101,6 +101,29 @@ the bench is pessimistic for WebSocket-heavy journeys such as `reconnect`;
 compare runs with each other, not with a real phone. The relay is not
 measured: there is no isolated relay route for a throwaway server.
 
+## Android on slow 3G
+
+`android3g/run.sh` walks the phone's journeys (cold and warm open, a long
+chat, a send, the Computer tab and Stats, Tasks, a dead link and its return)
+on an x86_64 APK against a throwaway server of a staged release. The phone's
+own link is slowed by `android3g/phone3g.py`, the AVD's global `http_proxy`:
+384 kbit/s each way and a 400 ms round trip shared by every connection, TLS
+handshakes to the tunnel's edge included (`emu network speed umts` does not
+slow this AVD). One run holds one Android-lane heavy-job slot for about 5
+minutes and stops everything it started.
+
+```bash
+bash scripts/personal/perf/android3g/run.sh <x86_64.apk> <release sha12> <evidence dir> --runs 3
+node scripts/personal/perf/android3g/check.mjs --compare <before android3g.json> <after android3g.json>
+node scripts/personal/perf/android3g/check.mjs --budget scripts/personal/perf/android3g/budget.json <android3g.json> [--ratchet]
+```
+
+`run.sh` prints the medians and checks `android3g/budget.json` itself. The
+budget is a ceiling on each journey's median, seeded from the 1.67.71 runs
+(times p75 + 20% + 0.1 s, bytes p75 + 10% + 4 KB); 1.67.70 is over it on six
+lines (cold live and synced, the three download sizes, the dead link). Only
+`--ratchet` changes it, and only downward.
+
 ## Commands
 
 ```powershell
