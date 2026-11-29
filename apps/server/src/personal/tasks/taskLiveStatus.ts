@@ -13,12 +13,20 @@ import type { Changed } from "./taskShared.ts";
  */
 export const LIVE_STATUS_INTERVAL = "5 seconds";
 
+/**
+ * Failed engine reads in a row that keep the lines as they were: a blip of up to ~10 s. On the
+ * next failed read the lines clear, so a step that ended while the engine could not be read
+ * does not stay "Running" on the phone.
+ */
+export const LIVE_STATUS_KEPT_THROUGH_FAILED_READS = 2;
+
 /** The line for a chat's current step: the shared, redacting builder; never the command. */
 export const liveStatusForStep = (step: PersonalLiveToolStep | undefined): string | null =>
   step === undefined ? null : liveStatusLine(step);
 
 export const makeTaskLiveStatus = (core: TaskCore) => {
   const { engine, liveByTask, publish, repository } = core;
+  let failedReads = 0;
 
   /**
    * One pass, under the service lock so a task read here is never older than one another
@@ -44,9 +52,15 @@ export const makeTaskLiveStatus = (core: TaskCore) => {
                   ),
             ),
           );
-    // An unreadable engine says nothing new: every line stays as it is until the next pass.
-    if (steps === null) return;
-    const stepByThread = new Map(steps.map((step) => [step.threadId as string, step]));
+    // An unreadable engine says nothing new for a pass or two; after that a line it cannot
+    // confirm is cleared, as if the step had ended.
+    if (steps === null) {
+      failedReads += 1;
+      if (failedReads <= LIVE_STATUS_KEPT_THROUGH_FAILED_READS) return;
+    } else {
+      failedReads = 0;
+    }
+    const stepByThread = new Map((steps ?? []).map((step) => [step.threadId as string, step]));
     const next = new Map<string, string>();
     for (const attempt of attempts) {
       const line = liveStatusForStep(stepByThread.get(attempt.providerThreadId));
