@@ -23,9 +23,10 @@ while (($#)); do
 done
 [[ -n "$label" && $# -gt 0 && "$wait_seconds" =~ ^[0-9]+$ ]] || { echo 'Label and command required; wait must be seconds.' >&2; exit 2; }
 # Two lanes (Faster releases step 6, 22 Nov 2026). light: tests, typechecks, installs;
-# up to HEAVY_JOB_SLOTS at once. android: Gradle and the emulator; it also holds one
-# exclusive Android lock, so only one Gradle build or emulator runs at a time (Harout's
-# guard 4) while light jobs keep running beside it.
+# up to HEAVY_JOB_SLOTS at once. android: Gradle and the emulator; it also holds one of
+# two exclusive Android slots, so at most two of them run at once (two emulators, or an
+# emulator plus a Gradle build) while light jobs keep running beside them. Harout
+# approved two on 29 Nov 2026 ("Yes, allow two"); it was one at a time before (guard 4).
 [[ "$lane" == light || "$lane" == android ]] || { echo 'heavy-job: --lane must be light or android.' >&2; exit 2; }
 cd -- "$workdir"
 # Fail fast and plainly when the command cannot start, before taking a slot: otherwise
@@ -43,13 +44,26 @@ base=${HEAVY_JOB_BASE:-/home/harout/.personal-bots/run/omarchy-heavy}
 slots=${HEAVY_JOB_SLOTS:-4}
 min_free_gb=${HEAVY_JOB_MIN_FREE_GB:-6}
 main=$base.lock
-android_lock=$base-android.lock
+# Android slot 1 keeps the original file name, so holders from before the change stay valid.
+# Slot 2 is taken only while MemAvailable is at least HEAVY_JOB_ANDROID_MIN_FREE_GB
+# (an emulator is about 4 GB, a Gradle build 2-3 GB, on the 31 GB laptop).
+android_slots=${HEAVY_JOB_ANDROID_SLOTS:-2}
+android_min_free_gb=${HEAVY_JOB_ANDROID_MIN_FREE_GB:-8}
+android_lock1=$base-android.lock
+android_lock2=$base-android-2.lock
+android_lock=$android_lock1
 [[ "$base" == /* ]] || { echo 'HEAVY_JOB_BASE must be an absolute path.' >&2; exit 2; }
 [[ "$slots" =~ ^[1-8]$ && "$min_free_gb" =~ ^[0-9]+$ ]] || { echo 'HEAVY_JOB_SLOTS must be 1 to 8; HEAVY_JOB_MIN_FREE_GB a whole number.' >&2; exit 2; }
+[[ "$android_slots" =~ ^[1-2]$ && "$android_min_free_gb" =~ ^[0-9]+$ ]] || { echo 'HEAVY_JOB_ANDROID_SLOTS must be 1 or 2; HEAVY_JOB_ANDROID_MIN_FREE_GB a whole number.' >&2; exit 2; }
 slot_for() { echo "$base-$1.lock"; }
 # Slots 2 and up are taken only while MemAvailable is at least HEAVY_JOB_MIN_FREE_GB,
 # so extra jobs never starve hbots. 4 slots by default on the 31 GB laptop (Harout, 19 Nov).
-mem_free_gb() { awk '/^MemAvailable:/ {print int($2 / 1048576)}' /proc/meminfo; }
+# HEAVY_JOB_MEMFREE_OVERRIDE_GB is test-only: a whole number that replaces the MemAvailable
+# reading (both the light slots and Android slot 2), so tests never depend on the real RAM.
+mem_free_gb() {
+  if [[ ${HEAVY_JOB_MEMFREE_OVERRIDE_GB:-} =~ ^[0-9]+$ ]]; then echo "$HEAVY_JOB_MEMFREE_OVERRIDE_GB"; return; fi
+  awk '/^MemAvailable:/ {print int($2 / 1048576)}' /proc/meminfo
+}
 try_slots() {
   local i l
   for ((i = 1; i <= slots; i++)); do
@@ -76,22 +90,50 @@ done
 if [[ -e $main && ( -L $main || ! -O $main ) ]]; then
   echo 'Unsafe release-gate lock owner or symlink; ask the owner to provision it.' >&2; exit 2
 fi
-if [[ -e $android_lock && ( -L $android_lock || ! -O $android_lock ) ]]; then
-  echo 'Unsafe Android lane lock owner or symlink; ask the owner to provision it.' >&2; exit 2
-fi
-holds_android() { [[ -e /proc/$$/fd/7 && $(readlink /proc/$$/fd/7) == "$android_lock" ]]; }
-# The Android lane lock, waited for in the foreground. Fd 7 is inherited by the job.
+for l in "$android_lock1" "$android_lock2"; do
+  if [[ -e $l && ( -L $l || ! -O $l ) ]]; then
+    echo 'Unsafe Android lane lock owner or symlink; ask the owner to provision it.' >&2; exit 2
+  fi
+done
+# Fd 7 points at whichever Android slot file this process (or its parent job) holds.
+holds_android() {
+  local t
+  [[ -e /proc/$$/fd/7 ]] || return 1
+  t=$(readlink /proc/$$/fd/7)
+  [[ $t == "$android_lock1" || $t == "$android_lock2" ]]
+}
+# Try slot 1, then slot 2 (only while enough RAM is free). Fd 7 is inherited by the job.
+try_android() {
+  local n l
+  for ((n = 1; n <= android_slots; n++)); do
+    if ((n > 1)) && (($(mem_free_gb) < android_min_free_gb)); then return 1; fi
+    if ((n == 1)); then l=$android_lock1; else l=$android_lock2; fi
+    exec 7<>"$l"
+    if flock -n 7; then android_lock=$l; return 0; fi
+    exec 7>&-
+  done
+  return 1
+}
+# The Android lane, waited for in the foreground (polling: two files cannot share one flock wait).
 take_android() {
   [[ "$lane" == android ]] || return 0
   holds_android && return 0
-  exec 7<>"$android_lock"
-  while ! flock -n 7; do
-    printf 'heavy-job: waiting for the Android lane (one Gradle build or emulator at a time); holder: ' >&2
-    cat "$android_lock" >&2 2>/dev/null || echo >&2
+  local last=-100 remaining
+  until try_android; do
+    if ((SECONDS - last >= 15)); then
+      last=$SECONDS
+      if ((android_slots > 1)); then
+        printf 'heavy-job: waiting for the Android lane (2 slots; slot 2 needs %s GB free); holders:\n' "$android_min_free_gb" >&2
+      else
+        printf 'heavy-job: waiting for the Android lane (1 slot); holder:\n' >&2
+      fi
+      printf '  slot 1: ' >&2; cat "$android_lock1" >&2 2>/dev/null || echo >&2
+      if ((android_slots > 1)); then printf '  slot 2: ' >&2; cat "$android_lock2" >&2 2>/dev/null || echo >&2; fi
+    fi
     ((SECONDS < deadline)) || exit 75
     remaining=$((deadline - SECONDS))
-    ((remaining > 15)) && remaining=15
-    if flock -w "$remaining" 7; then break; fi
+    ((remaining > 2)) && remaining=2
+    sleep "$remaining"
   done
   printf 'pid=%s started=%s label=%s cwd=%s lane=android\n' "$$" "$(date -Is)" "${label//$'\n'/ }" "$PWD" > "$android_lock"
 }
