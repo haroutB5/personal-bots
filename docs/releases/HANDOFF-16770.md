@@ -2,7 +2,7 @@
 
 Based on 1.67.69 (trunk `7142b53d41`, live release `e2f8e3e7421b`). Branch `feat/hbots-1.67.70`, built in worktree `_wt/hbots-slot-2`. **No migration** (schema stays 165), so the release runner skips the backup (`--migration-before 165 --migration-after 165`). `packages/contracts`, `packages/shared`, `packages/personal-client`, `apps/hbots-mobile` and the `hbots-notify` Kotlin module changed, so this is a full release with the signed arm64 APK.
 
-Built by Opuser for Opusito on Harout's instruction (29 Nov 2026: "Do all of them. Make sure it's implemented perfectly with no bugs at all. Also make sure it is fully optimized to run smoothly and efficiently even with very slow internet 3g speeds."). Item 5 (the live one-line status) is deferred to a follow-up, as the brief allowed ("ship 1-4 plus 6 ... leave 5 for a follow-up rather than rushing it"). Design below.
+Built by Opuser for Opusito on Harout's instruction (29 Nov 2026: "Do all of them. Make sure it's implemented perfectly with no bugs at all. Also make sure it is fully optimized to run smoothly and efficiently even with very slow internet 3g speeds."). Item 5 (the live one-line status) is deferred to a follow-up, as the brief allowed ("ship 1-4 plus 6 ... leave 5 for a follow-up rather than rushing it"). Design below. Item 6 (the release-tools gate change) moves to 1.67.71, because it cannot ship in the same release as this one's QA fake fix (see What changed).
 
 ## What changed
 
@@ -12,7 +12,11 @@ Built by Opuser for Opusito on Harout's instruction (29 Nov 2026: "Do all of the
 - **F3, password guard in the composer (`6fa5024092`).** Before the chat or group composer sends, a phone-only check looks for a handed-over password ("the password is", "pass:", "pwd", "sudo password" followed by a token that reads as one) and keys in known formats (ghp_, github_pat_, sk-, AKIA, xox, JWT, AIza, glpat-, private keys, a password inside a link). A find asks "This looks like a password" with Use secure form, Remove it and Send anyway. Nothing is logged or sent. Not guarded yet: free-text answers in a QuestionCard and the share sheet.
 - **F4, goals (`cb560412fb`, parity `f1a27e6084`).** Every lead delegation that names no goal joins the lead's open goal of the task's name or makes a one-step goal tied to the request; a server-made goal closes itself once its request and linked tasks finish (`PersonalGoalKeeper`, on task endings and every 5 min). `update_project` steps take `waitsOnYou`; the phone shows "Waiting on you" (amber) instead of a growing "Overdue", and the server sends one reminder after 4 h (`T3CODE_PERSONAL_GOAL_REMIND_MINUTES`), never in quiet hours, as the new `goal` push kind. The goal sheet offers Done, Snooze 1 day and Drop goal (Drop asks first) via the new `personalProjects.ownerAction` RPC. The wait lives in the steps JSON: no migration. MCP tool list bytes 65,623 -> 65,620.
   - Fixes from review (`5805fddaa5`): a step flagged `waitsOnYou` ahead of time starts its wait (and its 4 h clock) only when it becomes the step holding the goal, through the lead's update, Done or a linked task completing. The reminder is recorded only if the wait is unchanged inside the same transaction (same step and start, not reminded, not snoozed), and the push goes out only when that write happened, so a Snooze tapped at that moment wins. `ownerAction` takes the optional `stepLabel` the owner saw: Done or Snooze for a step that no longer holds the goal changes nothing, so a doubled or retried tap never finishes the next step or closes the goal (old phones send none). On the phone the goal sheet takes the goal on the tap itself (a double tap sends once), gives the buttons back after 30 s with "No answer from the laptop yet", and a late success closes the sheet only while it still shows that goal. The laptop banner's Hide holds while only a number in the same problem changes. "Use secure form" reopens the form when Passwords or API keys is already open under the chat.
-- **Item 6 (`2371109398`).** Re-applies the release-tools gate change that 1.67.56 reverted (`ba228c6cd5`): the gate runs the fake Claude CLI's and the emulator skill's node tests again. This release's diff touches neither `scripts/personal/testing/fake-claude/` nor the verify-hbots-android skill.
+- **Item 6: not in this release after all (`2371109398`, reverted in `fce1691735`).**
+  - `2371109398` re-applied the release-tools gate change that 1.67.56 reverted (`ba228c6cd5`), so the gate would run the fake Claude CLI's and the emulator skill's node tests again. That change needs a release whose diff touches neither `scripts/personal/testing/fake-claude/` nor the verify-hbots-android skill.
+  - The QA fake fix below touches `fake-claude/`. With both in, the release-tools plan for this diff gained `cli.test.mjs`. The installed runner seals with the live `gateScope.mjs`, so `--prepare` refused: "gate release-tools args differ from the recomputed plan".
+  - `fce1691735` reverts it, so `gateScope.mjs` is again byte-identical to the installed runner's and to live. Item 6 ships on its own in 1.67.71.
+  - After the revert, the release-tools and fake CLI tests pass 337/337 (`qa/hbots-16770/reltools-after-revert.log`), but no gate in this release runs the fake CLI's 11 tests.
 - **Test lane only (`d712a0b056`).** `PullRequestSyncReactor.test.ts` moves to the isolated server lane (`scripts/personal/node/server-isolated-tests.txt`), like `ThreadFind.test.ts`: its "a finished sweep's links go" case counts live heap objects, and in the reused worker other files' leftovers moved the count (30, expected 0), which failed shard 3/4 of the gate. It passes 60/60 in its own worker; shard 3/4 then passes 2168 tests.
 - **QA fake only (`8e22216872`).** The fake Claude CLI (`scripts/personal/testing/fake-claude/cli.js`, used by the e2e journeys and the emulator QA) now reads the owner's text after the server's `User message:` label, which ends every context the server puts in front of a prompt (`ContextHandoffDelivery.ts` `withInlineContext`). It only knew the older handoff and memory shapes. Since F4 gives every lead delegation a goal, a lead's continuation turn starts with "Open projects", so the fake no longer saw `[Task continuation]` first and ran the quoted `MCPONCE delegate_task` again. Release QA flow 14 then found a second Planner task still "Working in background" after Interrupt. The 06:24 run on `d712a0b056ff` had passed only because its row check landed in the 2 s before the second task started. The app does not change; the new fake test fails on the old `cli.js`.
 - **Version:** `1.67.70` (`f0a4623298`).
@@ -33,7 +37,7 @@ Why it needs its own release: the Claude adapter keeps only a Bash call's raw co
 - F3: free-text answers in a QuestionCard and the share sheet are not guarded yet.
 - F4: because every lead delegation now has a goal, each task result that reaches the lead carries the existing "Project X: update its steps and estimate with update_project" line, plus "Add why it matters" while the goal has no why. A real lead may spend one `update_project` call per result.
 - `packages/shared/src/systemFailure.test.ts` (new, F2) is not run by any gate, as the gate evidence lists; it runs with `vp test` in `packages/shared` (7 tests, pass), and the server and client tests that use `systemFailure.ts` are gated.
-- QA driver, not the app: flow 11's `restart_row` (verify-hbots-android `drive.py`) stops once any part of the Restart laptop row is drawn, after a flinging 1000 px swipe. When the row lands on the bottom edge, the hold hint or the "Restarting" note under it is off-screen and the check misses it. This happened on 1.67.64 (`qa/hbots-16764`) and twice here: at 06:27 on the hint, and at 07:43 on the note. In the 07:43 dump, `restart-laptop-restarting` sits at y 2327 to 2355 under the gesture bar, and the server logged "would reboot". That is 4 failures in 29 recorded flow-11 runs. Follow-up: scroll the row to mid-screen before the checks. Not changed here, so the gates stay on this release's code.
+- QA driver, not the app: flow 11's `restart_row` (verify-hbots-android `drive.py`) stops once any part of the Restart laptop row is drawn, after a flinging 1000 px swipe. When the row lands on the bottom edge, the hold hint or the "Restarting" note under it is off-screen and the check misses it. This happened on 1.67.64 (`qa/hbots-16764`) and three times here: at 06:27 and 08:31 on the hint, and at 07:43 on the note. In the 07:43 dump, `restart-laptop-restarting` sits at y 2327 to 2355 under the gesture bar, and the server logged "would reboot". In the 08:31 dump, the hint sits at y 2271 to 2355. That is 5 failures in 32 recorded flow-11 runs. Follow-up: scroll the row to mid-screen before the checks. Not changed here, so the gates stay on this release's code.
 - QA tooling, not the app: on this AVD, `emu network speed umts` and `emu network delay umts` do not slow the emulator's traffic, though the console reports them on. An emulator "3G" timing taken that way measures full speed. This release's 3G pass used `dev-team/qa/hbots-16770/slow3g-proxy.py` instead (see 3G). Moving that proxy into the verify-hbots-android skill is a follow-up. The emulator's own clock also under-read a 5.9 s download as 1.66 s, so use the laptop's clock for timings.
 - Not from this release: `apps/server/src/provider/acp/AcpJsonRpcConnection.test.ts` ("retains the signal and sanitized stderr when ACP exits before initialize") failed once in shard 2 of the first gate run on `8e22216872c4`. Under load (peak 22) it got `AcpTransportError` instead of `AcpProcessExitedError`: the child exits while the runtime writes `initialize`. It passes 5/5 alone (`qa/hbots-16770/acp-x5.log`), it passed in the `d712a0b056ff` gates, and this release does not touch `provider/acp`. The gates were re-run in full with no retry.
 - Not from this release: `packages/contracts/src/personalV1Wire.test.ts` fails on the base too (`OrchestrationThreadShell` gained `usageLimit` in `7851cb7672`, so the vendored v1 schema no longer matches its golden file). No gate runs the contracts tests, and this release does not touch those files.
@@ -50,24 +54,32 @@ A task that goes quiet for 20 minutes is marked Maybe stuck in Work, and its lea
   - F3: `secretGuard` corpus 111/111 (24 handed-over passwords, 13 key formats, 66 false-alarm cases including reset emails, code, URLs, commit hashes and a bare `1qaz2wsx`), `secretPrompt` 7/7, `hbots-mobile` 2,001/2,001.
   - F4: server bots, push and projects 293 plus budget, ws and auth 20; client work and automation 99; mobile work and sheets 105; Kotlin `hbots-notify` 134. Follow-up: server 396, mobile 155, `personal-client` 13, release-tools `gate-scope` 42.
   - `tsc` clean for server, mobile and client on every commit.
-- **Stage:** release `8e22216872c4` staged (`externals=copied`, not activated). Log `dev-team/qa/hbots-16770/stage.log`. It was staged after the QA-fake fix; the first stage of the rebased branch was `d712a0b056ff`.
-- **Gates:** full (untiered) on `8e22216872c4`: preflight and all 10 gates PASS, scoped against trunk `7142b53d41` (Kotlin and release-tools selected by scope, the other 8 whole), in 1,394 s wall. Totals:
+- **Stage:** release `fce1691735f5` staged (`externals=copied`, not activated) in 25 s. Log `dev-team/qa/hbots-16770/stage.log`.
+  - It differs from `8e22216872c4` only in `gateScope.mjs`, its planner fixture and this handoff. `8e22216872c4` is where the first gates, the 14-flow runs 4 and 5, and the emulator proofs ran.
+  - Earlier stages: `d712a0b056ff` (the rebased branch) and `8e22216872c4` (after the QA fake fix). Log `stage-8e22216872.log`.
+- **Gates:** full (untiered) on `fce1691735f5`: preflight and all 10 gates PASS, scoped against trunk `7142b53d41` (Kotlin and release-tools selected by scope, the other 8 whole), in 1,207 s wall, peak load 25. Totals:
   - server tests: 9,494 passed and 21 skipped, over 4 shards and the isolated lane;
   - web 3,066; `personal-client` 1,029; `hbots-mobile` 2,100 in 196 files;
-  - release-tools 607 passed and 4 known-gap todo, of 611 (the fake CLI's 11 tests now selected);
+  - release-tools 587 passed and 4 known-gap todo, of 591 (with item 6 reverted, the fake CLI's tests are not selected);
   - e2e 12 of 12 journeys; Kotlin `hbots-notify` unit tests.
-    Log `dev-team/qa/hbots-16770/gates.log`, evidence `~/.personal-bots/releases/8e22216872c4/gate-evidence.json`. Two runs before it:
-  - The first run on `8e22216872c4` failed one server test outside this release (`AcpJsonRpcConnection.test.ts`, see Known) and stopped the arm64 build. Log `gates-8e22216872-run1.log`.
-  - The full gates on `d712a0b056ff`, the same code without the fake fix, all passed. Log `gates-d712a0b056.log`.
-- **Release APK (arm64):** built inside the gates: `hbots-1.67.70-arm64-release.apk`, versionCode 1067070, versionName 1.67.70, signed with the hbots release certificate (CN=hbots, O=haroutB5, SHA-256 `bf2aaabe…3af76f`), 50,162,035 bytes, sha256 `88e8b2a85cf4202ce8caf3747c9a47303a12e379909ee0921221fff16676618b`.
+    Log `dev-team/qa/hbots-16770/gates.log`, evidence `~/.personal-bots/releases/fce1691735f5/gate-evidence.json`. Runs before it:
+  - `d712a0b056ff`, before the fake fix: all passed. Log `gates-d712a0b056.log`.
+  - `8e22216872c4`, first run: one server test outside this release failed (`AcpJsonRpcConnection.test.ts`, see Known), which stopped the arm64 build. Log `gates-8e22216872-run1.log`.
+  - `8e22216872c4`, second run: all passed (release-tools 607 of 611 with the fake CLI's tests). Its seal was refused at `--prepare` (item 6, see What changed). Log `gates-8e22216872-run2.log`.
+- **Release APK (arm64):** built inside the gates as `hbots-1.67.70-arm64-release.apk`:
+  - versionCode 1067070, versionName 1.67.70;
+  - signed with the hbots release certificate (CN=hbots, O=haroutB5, SHA-256 `bf2aaabe…3af76f`);
+  - 50,162,035 bytes, sha256 `d1b80679436bf279551ee84257c17b4558c83b48e199e86f353c5379ba379651`.
 - **Not run by any gate:** `packages/shared/src/systemFailure.test.ts` passes 7/7 on the rebased tree (`vp test` in `packages/shared`).
-- **Emulator, 14 flows:** all 14 passed on staged `8e22216872c4` with the x86_64 build of that commit, in 317 s (265 s of flows). Evidence `dev-team/qa/hbots-16770/emulator/hbots-16770-release-qa-5-20261129T074938Z`. In its fake CLI log, flow 14 delegated once, although Assistant's continuation started with "Open projects". Runs before it:
+- **Emulator, 14 flows:** all 14 passed on the staged release `fce1691735f5`, in 318 s (262 s of flows). It used the x86_64 build of `8e22216872c4`, which has the same app code. Evidence `dev-team/qa/hbots-16770/emulator/hbots-16770-release-qa-7-20261129T083608Z`. In its fake CLI log, flow 14 delegated once, although Assistant's continuation started with "Open projects". Runs before it:
   - `d712a0b056ff`, 06:24: 13 of 14. Flow 11's hold hint was off-screen (driver, see Known).
   - 06:43: queued behind the armed 1.67.69 release and stopped without a result.
   - `d712a0b056ff`, 07:01: 13 of 14. In flow 14 the fake CLI delegated a second time (fixed in `8e22216872`, see What changed).
   - `8e22216872c4`, 07:41: 13 of 14. Flow 14 passed. Flow 11's "Restarting" note was off-screen (driver, see Known).
+  - `8e22216872c4`, 07:49: 14 of 14. Evidence `hbots-16770-release-qa-5-20261129T074938Z`.
+  - `fce1691735f5`, 08:29: 13 of 14. Flow 11's hold hint was drawn at y 2271–2355, on the bottom edge (driver, see Known). Evidence `hbots-16770-release-qa-6-20261129T082929Z`.
 - **Emulator proofs** (360x785 dp at 480 dpi, dark mode). Setup:
-  - staged `8e22216872c4` with the x86_64 QA build of that commit;
+  - staged `8e22216872c4` with the x86_64 QA build of that commit (the same app and server code as the release `fce1691735f5`);
   - a throwaway server with a fake `systemctl`: a degraded manager and one failed unit, `hbots-backup.service`;
   - the stuck threshold at 0.5 min instead of 20 (`T3CODE_PERSONAL_STUCK_TASK_MINUTES=0.5`).
 
@@ -135,7 +147,7 @@ Binary rollback to 1.67.69 (`e2f8e3e7421b`). No schema change. Every new field i
 
 ## Gate evidence
 
-<!-- gate-evidence:begin sha=8e22216872c43fb03704f3ca8a6f84377f3187ad release=8e22216872c4 json-sha256=8eae2c25bc032fe74e65e300559c04de3ea8775514ec828c8142d7ca3e0165ef result=PASS -->
+<!-- gate-evidence:begin sha=fce1691735f59a78b10a2446a11233012b6f3ce6 release=fce1691735f5 json-sha256=85fc5e7a98f58197afaf7e2d5ceb1ffbb5840b325d91c3bbfb763a10e0c4c512 result=PASS -->
 
 - server-tests: PASS, exit 0
 - server-tsc: PASS, exit 0
@@ -146,27 +158,28 @@ Binary rollback to 1.67.69 (`e2f8e3e7421b`). No schema change. Every new field i
 - hbots-mobile: PASS, exit 0
 - hbots-mobile-kotlin: PASS, selected: hbots-mobile-kotlin inputs changed: apps/hbots-mobile/modules/hbots-notify/android/src/main/java/expo/modules/hbotsnotify/NotificationPlanner.kt, apps/hbots-mobile/modules/hbots-notify/android/src/main/java/expo/modules/hbotsnotify/PushIngest.kt, apps/hbots-mobile/modules/hbots-notify/android/src/main/java/expo/modules/hbotsnotify/PushKind.kt, apps/hbots-mobile/modules/hbots-notify/android/src/test/java/expo/modules/hbotsnotify/NotificationPlannerTest.kt, ...; selected 1 Gradle tasks
 - parity: PASS, exit 0
-- release-tools: PASS, selected: release-tools inputs changed: scripts/personal/linux/hbots-release/lib/gateScope.mjs, scripts/personal/linux/hbots-release/tests/fixtures/planner-replay.json, scripts/personal/linux/hbots-release/tests/gate-scope.test.mjs, scripts/personal/node/server-isolated-tests.txt, ...; selected 29 test files
+- release-tools: PASS, selected: release-tools inputs changed: scripts/personal/linux/hbots-release/tests/gate-scope.test.mjs, scripts/personal/node/server-isolated-tests.txt; selected 27 test files
 - not run by any gate: packages/shared/src/systemFailure.test.ts
+- not run by any gate: scripts/personal/testing/fake-claude/cli.test.mjs
 
 <!-- gate-evidence:end -->
 
 <!-- gate-timing:begin -->
 
 ```
-gate timing: 1394 s wall, 3018 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 8953 MB, swap growth 95 MB, peak load 29.3
+gate timing: 1207 s wall, 2569 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 11507 MB, swap growth 0 MB, peak load 25
   preflight            guards   start    0 s      9 s   1 job  PASS  |#
-  server-tests         whole    start   32 s   1104 s   4 jobs PASS  | ################################################
-  server-tsc           whole    start    0 s     32 s   1 job  PASS  |#
-  web-tests            whole    start 1136 s    102 s   1 job  PASS  |                                                 ####
-  web-tsc              whole    start  709 s     23 s   1 job  PASS  |                               #
-  e2e                  whole    start    9 s    322 s   1 job  PASS  |##############
-  personal-client      whole    start  656 s     53 s   1 job  PASS  |                            ##
-  hbots-mobile         whole    start 1040 s     95 s   1 job  PASS  |                                             ####
-  hbots-mobile-kotlin  selected start    9 s    629 s   1 job  PASS  |###########################
-  parity               whole    start  638 s     18 s   1 job  PASS  |                           #
-  release-tools        selected start  638 s    632 s   1 job  PASS  |                           ###########################
-  arm64 build (bg)     android  start 1136 s    258 s   1 job  PASS  |                                                 ###########
+  server-tests         whole    start   29 s    883 s   4 jobs PASS  | ############################################
+  server-tsc           whole    start    0 s     28 s   1 job  PASS  |#
+  web-tests            whole    start  990 s    146 s   1 job  PASS  |                                                 #######
+  web-tsc              whole    start  501 s     23 s   1 job  PASS  |                         #
+  e2e                  whole    start    9 s    304 s   1 job  PASS  |###############
+  personal-client      whole    start  445 s     56 s   1 job  PASS  |                      ###
+  hbots-mobile         whole    start  911 s     79 s   1 job  PASS  |                                             ####
+  hbots-mobile-kotlin  selected start    9 s    419 s   1 job  PASS  |#####################
+  parity               whole    start  428 s     17 s   1 job  PASS  |                     #
+  release-tools        selected start  428 s    606 s   1 job  PASS  |                     ##############################
+  arm64 build (bg)     android  start  990 s    217 s   1 job  PASS  |                                                 ###########
 ```
 
 <!-- gate-timing:end -->
