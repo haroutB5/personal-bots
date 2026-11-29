@@ -132,6 +132,56 @@ export function isDroppableInput(input: RemoteDesktopInput): boolean {
   return input._tag === "Pointer" && input.action === "move";
 }
 
+/** The queue an input waits in on its way to the PC, for its backlog cap. */
+export type RemoteInputLane = "move" | "scroll" | "press" | "release" | "keys" | "text";
+
+export function remoteInputLane(input: RemoteDesktopInput): RemoteInputLane {
+  switch (input._tag) {
+    case "Pointer":
+      return input.action === "move" ? "move" : input.action === "up" ? "release" : "press";
+    case "Scroll":
+      return "scroll";
+    case "Keys":
+      return "keys";
+    case "Text":
+      return "text";
+  }
+}
+
+/**
+ * The most inputs of each kind that may wait on the PC at once (a slow or
+ * stuck PC, or a phone flushing a queue after a bad link). Past it a move or
+ * a scroll is dropped (a newer one follows) and anything else is refused, so
+ * nothing queues without bound. Releases get the most room: a refused
+ * release would leave a button held until control is handed back. Moves are
+ * counted against everything waiting, so they give way to clicks and keys.
+ */
+export const REMOTE_INPUT_BACKLOG: Readonly<Record<RemoteInputLane, number>> = {
+  move: 6,
+  scroll: 8,
+  press: 16,
+  release: 24,
+  keys: 32,
+  text: 4,
+};
+
+export type RemoteBacklogVerdict = "send" | "drop" | "refuse";
+
+/**
+ * Whether an input may join the queue: `waiting` is how many inputs of its
+ * lane this socket has in flight, `pending` how many the PC has in all.
+ */
+export function remoteBacklogVerdict(
+  lane: RemoteInputLane,
+  waiting: number,
+  pending: number,
+): RemoteBacklogVerdict {
+  const cap = REMOTE_INPUT_BACKLOG[lane];
+  const full = lane === "move" ? pending >= cap : waiting >= cap;
+  if (!full) return "send";
+  return lane === "move" || lane === "scroll" ? "drop" : "refuse";
+}
+
 /**
  * Per-socket token bucket: a burst of `capacity` inputs, refilled at
  * `perSecond`. A finger dragging at 30 moves a second fits; a script

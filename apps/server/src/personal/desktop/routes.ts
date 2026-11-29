@@ -14,6 +14,7 @@
 // @effect-diagnostics globalDate:off - refusal throttling uses a plain millisecond clock.
 // @effect-diagnostics globalTimers:off - focus checks follow callback-based input a beat later.
 import {
+  AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
   PERSONAL_DESKTOP_STREAM_PATH,
   PersonalDesktopViewInput,
@@ -38,7 +39,10 @@ import {
   isRemoteDesktopInput,
   movesFocus,
   REMOTE_INPUT_RATE,
+  remoteBacklogVerdict,
+  remoteInputLane,
   type RemoteFocus,
+  type RemoteInputLane,
 } from "./desktopRemote.ts";
 import {
   PersonalDesktop,
@@ -50,8 +54,26 @@ import {
 const decodeInput = Schema.decodeUnknownOption(Schema.fromJsonString(PersonalDesktopViewInput));
 const encodeMessage = Schema.encodeSync(Schema.fromJsonString(PersonalDesktopViewMessage));
 
-/** Plain moves past this many queued inputs are dropped (a newer one follows). */
-const MAX_MOVE_BACKLOG = 6;
+/** Said when a session that is not the owner's phone asks for Control. */
+export const CONTROL_OWNER_ONLY_DETAIL = "Only the owner's phone can take control of the PC.";
+/** Said when an input finds its queue to the PC full. */
+export const INPUT_BACKLOG_DETAIL = "The PC is behind on inputs, so that one was skipped.";
+
+/** The subject MCP client tokens carry (EnvironmentAuth's and the reboot route's). */
+const MCP_CLIENT_SUBJECT = "mcp-client";
+
+/**
+ * Whether a session may take remote control: the owner's own sign-in only.
+ * Watching needs operate scope, which an owner-approved MCP client can hold;
+ * driving the mouse and keyboard needs `environment:maintain`, which only the
+ * owner's pairing grants and MCP clients never get (the reboot route's rule).
+ */
+export const sessionMayControlDesktop = (session: {
+  readonly subject: string;
+  readonly scopes: ReadonlyArray<string>;
+}): boolean =>
+  session.subject !== MCP_CLIENT_SUBJECT && session.scopes.includes(AuthEnvironmentMaintainScope);
+
 /** At most one refusal message per this long, so a flood never crowds out frames. */
 const REFUSAL_SPACING_MS = 1_000;
 /**
@@ -64,6 +86,8 @@ export const FOCUS_CHECK_MS = { first: 60, again: 300 } as const;
 export interface DesktopSocketHandlerOptions {
   readonly viewer: LiveViewer;
   readonly desktop: Pick<PersonalDesktopShape, "takeControl">;
+  /** The socket's session is the owner's (see {@link sessionMayControlDesktop}); otherwise Control is refused. */
+  readonly canControl: boolean;
   readonly send: (message: PersonalDesktopViewMessage) => void;
   readonly now?: () => number;
   readonly focusCheckMs?: { readonly first: number; readonly again: number };
@@ -101,6 +125,8 @@ export function makeDesktopSocketHandler(
   let focusTimer: ReturnType<typeof setTimeout> | undefined;
   let regionsTimer: ReturnType<typeof setTimeout> | undefined;
   let regionsKey: string | null = null;
+  /** Inputs of each kind sent to the PC and not answered yet. */
+  const inFlight = new Map<RemoteInputLane, number>();
 
   // Poll the cheap snapshot, not UIA. Sends only changes, including an empty map
   // as soon as the foreground window changes. Runs even on an unchanged frame.
@@ -176,6 +202,10 @@ export function makeDesktopSocketHandler(
   };
 
   const takeControl = () => {
+    if (!options.canControl) {
+      send({ _tag: "Control", on: false, detail: CONTROL_OWNER_ONLY_DETAIL });
+      return;
+    }
     if (taking) {
       // A repeat of the take in flight waits for its answer. After a Cancel that take
       // ends without one, so this request starts a new take once it settles.
@@ -287,7 +317,13 @@ export function makeDesktopSocketHandler(
         return;
       }
       const droppable = isDroppableInput(message);
-      if (droppable && current.pending() >= MAX_MOVE_BACKLOG) return;
+      const lane = remoteInputLane(message);
+      const backlog = remoteBacklogVerdict(lane, inFlight.get(lane) ?? 0, current.pending());
+      if (backlog === "drop") return;
+      if (backlog === "refuse") {
+        refuse(INPUT_BACKLOG_DETAIL);
+        return;
+      }
       if (!limiter.take()) {
         if (!droppable) refuse("Too many inputs at once; that one was skipped.");
         return;
@@ -296,22 +332,27 @@ export function makeDesktopSocketHandler(
         ++focusGeneration;
         clearTimeout(focusTimer);
       }
-      current.input(message).then(
-        () => {
-          viewer.nudge();
-          if (movesFocus(message)) {
-            checkFocus(current, message._tag === "Scroll" ? undefined : message.seq);
-          }
-        },
-        (error: unknown) => {
-          if (closed || droppable) return;
-          refuse(
-            error instanceof PersonalDesktopActionError
-              ? error.reason
-              : "The PC didn't take that input.",
-          );
-        },
-      );
+      inFlight.set(lane, (inFlight.get(lane) ?? 0) + 1);
+      const settled = () => inFlight.set(lane, Math.max(0, (inFlight.get(lane) ?? 1) - 1));
+      current
+        .input(message)
+        .finally(settled)
+        .then(
+          () => {
+            viewer.nudge();
+            if (movesFocus(message)) {
+              checkFocus(current, message._tag === "Scroll" ? undefined : message.seq);
+            }
+          },
+          (error: unknown) => {
+            if (closed || droppable) return;
+            refuse(
+              error instanceof PersonalDesktopActionError
+                ? error.reason
+                : "The PC didn't take that input.",
+            );
+          },
+        );
     },
     close: () => {
       closed = true;
@@ -324,7 +365,7 @@ export function makeDesktopSocketHandler(
   };
 }
 
-const serveDesktopStream = (desktop: PersonalDesktop["Service"]) =>
+const serveDesktopStream = (desktop: PersonalDesktop["Service"], canControl: boolean) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const socket = yield* request.upgrade;
@@ -357,7 +398,12 @@ const serveDesktopStream = (desktop: PersonalDesktop["Service"]) =>
           );
           return;
         }
-        const handler = makeDesktopSocketHandler({ viewer, desktop, send: sendMessage });
+        const handler = makeDesktopSocketHandler({
+          viewer,
+          desktop,
+          canControl,
+          send: sendMessage,
+        });
         // Whatever ends the socket hands back any control it held.
         yield* Effect.addFinalizer(() => Effect.sync(() => handler.close()));
         const outbound = Stream.fromQueue(outbox).pipe(Stream.runForEach(write));
@@ -392,7 +438,7 @@ export const personalDesktopStreamRouteLayer = HttpRouter.add(
     return yield* serveUntilSessionRevoked({
       sessionId: session.sessionId,
       until: sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint),
-      serve: serveDesktopStream(desktop),
+      serve: serveDesktopStream(desktop, sessionMayControlDesktop(session)),
     });
   }).pipe(Effect.catchTags(personalRouteAuthResponses)),
 );

@@ -2,9 +2,12 @@
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthPhoneClientScopes,
   AuthSessionId,
+  mcpClientScopes,
   type AuthEnvironmentScope,
   type PersonalDesktopViewMessage,
 } from "@t3tools/contracts";
@@ -23,8 +26,14 @@ import {
   type RemoteControlOptions,
   type RemoteControlSession,
 } from "./PersonalDesktop.ts";
-import type { RemoteFocus } from "./desktopRemote.ts";
-import { makeDesktopSocketHandler, personalDesktopStreamRouteLayer } from "./routes.ts";
+import { REMOTE_INPUT_BACKLOG, type RemoteFocus } from "./desktopRemote.ts";
+import {
+  CONTROL_OWNER_ONLY_DETAIL,
+  INPUT_BACKLOG_DETAIL,
+  makeDesktopSocketHandler,
+  personalDesktopStreamRouteLayer,
+  sessionMayControlDesktop,
+} from "./routes.ts";
 
 const disposers: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -72,6 +81,31 @@ const fixture = (auth: "missing" | ReadonlyArray<AuthEnvironmentScope>) => {
 
 const STREAM_URL = "http://t3.test/api/personal/desktop/stream";
 
+describe("who may take control of the PC", () => {
+  it("is the owner's own sign-in, never an MCP client or a session without maintain", () => {
+    expect(sessionMayControlDesktop({ subject: "owner", scopes: AuthPhoneClientScopes })).toBe(
+      true,
+    );
+    for (const access of ["read-only", "auto", "full-access"] as const) {
+      expect(sessionMayControlDesktop({ subject: "owner", scopes: mcpClientScopes(access) })).toBe(
+        false,
+      );
+    }
+    expect(sessionMayControlDesktop({ subject: "mcp-client", scopes: AuthPhoneClientScopes })).toBe(
+      false,
+    );
+    expect(
+      sessionMayControlDesktop({
+        subject: "owner",
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      }),
+    ).toBe(false);
+    expect(
+      sessionMayControlDesktop({ subject: "owner", scopes: [AuthEnvironmentMaintainScope] }),
+    ).toBe(true);
+  });
+});
+
 describe("personal desktop live view route", () => {
   it("rejects an unauthenticated upgrade before any capture starts", async () => {
     const { handler, calls } = fixture("missing");
@@ -105,6 +139,8 @@ function socketFixture(
     onSend?: (message: PersonalDesktopViewMessage) => void;
     /** Each take waits for the next of these, so a test can act while it is on its way. */
     takeGates?: Array<Promise<void>>;
+    /** The socket's session is the owner's (default yes). */
+    canControl?: boolean;
   } = {},
 ) {
   const seen: string[] = [];
@@ -115,6 +151,7 @@ function socketFixture(
   let controlOptions: RemoteControlOptions | null = null;
   let active = false;
   let pending = 0;
+  let takes = 0;
   const viewer: LiveViewer = {
     ack: () => seen.push("ack"),
     setViewport: (width, height) => seen.push(`viewport ${width}x${height}`),
@@ -145,8 +182,10 @@ function socketFixture(
   };
   const handler = makeDesktopSocketHandler({
     viewer,
+    canControl: options.canControl ?? true,
     desktop: {
       takeControl: (takeOptions) => {
+        takes++;
         controlOptions = takeOptions;
         const gate = options.takeGates?.shift() ?? Promise.resolve();
         return Effect.promise(() => gate).pipe(
@@ -187,6 +226,7 @@ function socketFixture(
     setPending: (value: number) => {
       pending = value;
     },
+    takes: () => takes,
     endFromServer: (detail: string) => {
       active = false;
       controlOptions?.onEnded("idle", detail);
@@ -333,10 +373,13 @@ describe("personal desktop live view socket", () => {
     const socket = socketFixture();
     socket.handler.handle(json({ _tag: "Control", on: true }));
     await socket.flush();
-    for (let index = 0; index < 100; index++) {
-      socket.handler.handle(json({ _tag: "Pointer", action: "click", ...point }));
+    // Batches the PC answers at once, so only the rate limit (not a full queue) cuts in.
+    for (let batch = 0; batch < 10; batch++) {
+      for (let index = 0; index < 10; index++) {
+        socket.handler.handle(json({ _tag: "Pointer", action: "click", ...point }));
+      }
+      await socket.flush();
     }
-    await socket.flush();
     expect(socket.inputs).toHaveLength(60);
     expect(socket.sent.filter((message) => message._tag === "InputRefused")).toEqual([
       { _tag: "InputRefused", detail: "Too many inputs at once; that one was skipped." },
@@ -349,6 +392,72 @@ describe("personal desktop live view socket", () => {
     await socket.flush();
     expect(socket.inputs).toHaveLength(61);
     expect((socket.inputs.at(-1) as { action: string }).action).toBe("up");
+  });
+
+  it("refuses Control to a session that is not the owner's, and its inputs do nothing", async () => {
+    const socket = socketFixture({ canControl: false });
+    socket.handler.handle(json({ _tag: "Control", on: true }));
+    await socket.flush();
+    expect(socket.takes()).toBe(0);
+    expect(socket.sent).toEqual([
+      { _tag: "Control", on: false, detail: CONTROL_OWNER_ONLY_DETAIL },
+    ]);
+    socket.setClock(5_000);
+    socket.handler.handle(json({ _tag: "Pointer", action: "click", ...point }));
+    socket.handler.handle(json({ _tag: "Keys", keys: "win" }));
+    await socket.flush();
+    expect(socket.inputs).toEqual([]);
+    expect(socket.sent.at(-1)).toEqual({
+      _tag: "InputRefused",
+      detail: "You're not controlling the PC. Turn on Control first.",
+    });
+    // Watching still works.
+    socket.handler.handle(json({ _tag: "Ack" }));
+    expect(socket.seen).toEqual(["ack"]);
+    socket.handler.close();
+  });
+
+  it("caps the queue for every input kind while the PC is slow to answer", async () => {
+    const socket = socketFixture();
+    socket.handler.handle(json({ _tag: "Control", on: true }));
+    await socket.flush();
+    const waiting: Array<() => void> = [];
+    socket.session.input = (input: unknown) => {
+      socket.inputs.push(input);
+      return new Promise<void>((resolve) => waiting.push(resolve));
+    };
+    const refusals = () =>
+      socket.sent.filter((message) => message._tag === "InputRefused").map((m) => m.detail);
+    // Text: a few at most, then refused (not silently lost).
+    for (let index = 0; index < REMOTE_INPUT_BACKLOG.text + 2; index++) {
+      socket.handler.handle(json({ _tag: "Text", text: `word ${index}` }));
+    }
+    expect(socket.inputs).toHaveLength(REMOTE_INPUT_BACKLOG.text);
+    expect(refusals()).toEqual([INPUT_BACKLOG_DETAIL]);
+    // Scrolls fill their own lane, then are dropped without a word.
+    socket.setClock(2_000);
+    for (let index = 0; index < REMOTE_INPUT_BACKLOG.scroll + 3; index++) {
+      socket.handler.handle(json({ _tag: "Scroll", deltaX: 0, deltaY: 120, ...point }));
+    }
+    expect(socket.inputs).toHaveLength(REMOTE_INPUT_BACKLOG.text + REMOTE_INPUT_BACKLOG.scroll);
+    expect(refusals()).toEqual([INPUT_BACKLOG_DETAIL]);
+    // Presses past their cap are refused; releases still go through.
+    socket.setClock(4_000);
+    for (let index = 0; index < REMOTE_INPUT_BACKLOG.press + 1; index++) {
+      socket.handler.handle(json({ _tag: "Pointer", action: "down", ...point }));
+    }
+    expect(refusals()).toEqual([INPUT_BACKLOG_DETAIL, INPUT_BACKLOG_DETAIL]);
+    socket.handler.handle(json({ _tag: "Pointer", action: "up", ...point }));
+    expect((socket.inputs.at(-1) as { action: string }).action).toBe("up");
+    const sentSoFar = socket.inputs.length;
+    // Once the PC answers, that lane has room again.
+    for (const resolve of waiting.splice(0)) resolve();
+    await socket.flush();
+    socket.setClock(6_000);
+    socket.handler.handle(json({ _tag: "Text", text: "again" }));
+    expect(socket.inputs).toHaveLength(sentSoFar + 1);
+    for (const resolve of waiting.splice(0)) resolve();
+    socket.handler.close();
   });
 
   it("passes on why an input was refused", async () => {

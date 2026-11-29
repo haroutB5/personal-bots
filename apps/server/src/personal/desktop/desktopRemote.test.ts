@@ -9,6 +9,9 @@ import {
   isDroppableInput,
   movesFocus,
   planRemoteInput,
+  REMOTE_INPUT_BACKLOG,
+  remoteBacklogVerdict,
+  remoteInputLane,
   type RemoteDesktopInput,
 } from "./desktopRemote.ts";
 
@@ -149,6 +152,47 @@ describe("planRemoteInput", () => {
       { _tag: "Text", text: "a" },
     ];
     expect(inputs.map(isDroppableInput)).toEqual([true, false, false, false]);
+  });
+});
+
+describe("remote input backlog", () => {
+  const at = { x: 1, y: 1, ...frame };
+  it("puts each input kind in its own lane", () => {
+    const inputs: RemoteDesktopInput[] = [
+      { _tag: "Pointer", action: "move", seq: 1, ...at },
+      { _tag: "Pointer", action: "down", seq: 2, ...at },
+      { _tag: "Pointer", action: "click", seq: 3, ...at },
+      { _tag: "Pointer", action: "up", seq: 4, ...at },
+      { _tag: "Scroll", deltaX: 0, deltaY: 120, ...at },
+      { _tag: "Keys", keys: "enter", seq: 5 },
+      { _tag: "Text", text: "hi", seq: 6 },
+    ];
+    expect(inputs.map(remoteInputLane)).toEqual([
+      "move",
+      "press",
+      "press",
+      "release",
+      "scroll",
+      "keys",
+      "text",
+    ]);
+  });
+
+  it("caps every lane: moves and scrolls are dropped past it, the rest refused", () => {
+    for (const lane of ["scroll", "press", "release", "keys", "text"] as const) {
+      const cap = REMOTE_INPUT_BACKLOG[lane];
+      expect(remoteBacklogVerdict(lane, cap - 1, 0)).toBe("send");
+      expect(remoteBacklogVerdict(lane, cap, 0)).toBe(lane === "scroll" ? "drop" : "refuse");
+      // Other lanes waiting on the PC do not count against this one.
+      expect(remoteBacklogVerdict(lane, 0, 500)).toBe("send");
+    }
+    // A move gives way to everything the PC has waiting, of any kind.
+    expect(remoteBacklogVerdict("move", 0, REMOTE_INPUT_BACKLOG.move - 1)).toBe("send");
+    expect(remoteBacklogVerdict("move", 0, REMOTE_INPUT_BACKLOG.move)).toBe("drop");
+  });
+
+  it("leaves releases more room than presses, so a held button can always be let go", () => {
+    expect(REMOTE_INPUT_BACKLOG.release).toBeGreaterThan(REMOTE_INPUT_BACKLOG.press);
   });
 });
 
