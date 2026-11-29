@@ -35,6 +35,21 @@ describe("ComputerLiveView keyboard wiring", () => {
     expect(tag).toContain('softEnterPasses("submit")');
   });
 
+  it("renders the desktop dock above the stage while the keyboard is open, below it otherwise", () => {
+    const column = SOURCE.slice(
+      SOURCE.indexOf("<View style={fullScreen ? styles.desktopColumn : null}>"),
+    );
+    const order = [
+      '{dockPlace === "above" ? dock : null}',
+      "{stage}",
+      '{dockPlace === "below" ? dock : null}',
+    ];
+    const at = order.map((part) => column.indexOf(part));
+    expect(at.every((index) => index >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(SOURCE).toContain("desktopDockPlace({ interactive, keyboardOpen })");
+  });
+
   it("gives the hidden text field a ref so the app can focus it", () => {
     expect(openingTag(SOURCE, "TextInput")).toContain("ref={fieldRef}");
   });

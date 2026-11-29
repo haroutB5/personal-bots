@@ -28,6 +28,7 @@ import {
   headerPillLabel,
   isTicketFresh,
   LIVE_VIEW_TICKET_TTL_MS,
+  desktopDockPlace,
   liveKeyboardStep,
   liveViewMode,
   liveViewPasswordOpen,
@@ -669,6 +670,18 @@ describe("takeControlView", () => {
         urlError: null,
       }),
     ).toEqual({ kind: "waiting", message: "Starting Brave on the laptop." });
+  });
+});
+
+describe("desktopDockPlace", () => {
+  it("has no dock while watching", () => {
+    expect(desktopDockPlace({ interactive: false, keyboardOpen: false })).toBe("none");
+    expect(desktopDockPlace({ interactive: false, keyboardOpen: true })).toBe("none");
+  });
+
+  it("keeps the dock under the stage until the phone keyboard opens, then above it", () => {
+    expect(desktopDockPlace({ interactive: true, keyboardOpen: false })).toBe("below");
+    expect(desktopDockPlace({ interactive: true, keyboardOpen: true })).toBe("above");
   });
 });
 

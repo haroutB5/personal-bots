@@ -30,6 +30,7 @@ import {
 import { SheetAction, SheetShell } from "../sheets/SheetShell";
 import { tokens } from "../shell/tokens";
 import {
+  desktopDockPlace,
   liveKeyboardStep,
   liveViewPasswordOpen,
   mapFramePoint,
@@ -907,88 +908,93 @@ export function ComputerLiveView({
 
   if (mode === "browser") return stage;
 
+  const dockPlace = desktopDockPlace({ interactive, keyboardOpen });
+  const dock =
+    dockPlace === "none" ? null : (
+      <View style={[styles.keyBar, dockPlace === "above" ? styles.keyBarAbove : null]}>
+        <View style={styles.keyRow}>
+          <DockButton
+            label={keyboardOpen ? "Hide keyboard" : "Show keyboard"}
+            active={keyboardOpen && field !== "password"}
+            onPress={() => {
+              if (field === "password") togglePasswordLock();
+              else stepKeyboard({ kind: "toggle" });
+            }}
+          >
+            <IconKeyboard
+              size={18}
+              color={keyboardOpen && field !== "password" ? tokens.primaryText : tokens.text}
+            />
+          </DockButton>
+          <DockButton
+            label={field === "password" ? "Leave password mode" : "Type a password (hidden)"}
+            active={field === "password"}
+            onPress={togglePasswordLock}
+          >
+            <IconLock size={17} color={field === "password" ? tokens.primaryText : tokens.text} />
+          </DockButton>
+          <DockButton label="Escape" onPress={() => pressDesktopKey("esc")}>
+            <Text style={styles.dockText}>Esc</Text>
+          </DockButton>
+          <DockButton label="Tab" onPress={() => pressDesktopKey("tab")}>
+            <Text style={styles.dockText}>Tab</Text>
+          </DockButton>
+          <DockButton label="Enter" onPress={() => pressDesktopKey("enter")}>
+            <Text style={styles.dockText}>Enter</Text>
+          </DockButton>
+          <DockButton label="More keys" onPress={() => setDesktopKeysOpen(true)}>
+            <Text style={styles.dockText}>More</Text>
+          </DockButton>
+        </View>
+        <View style={styles.keyRow}>
+          {MODIFIER_ORDER.map((modifier) => {
+            const label =
+              modifier === "ctrl"
+                ? "Ctrl"
+                : modifier === "alt"
+                  ? "Alt"
+                  : modifier === "shift"
+                    ? "Shift"
+                    : superLabel;
+            const armed = sticky.has(modifier);
+            return (
+              <DockButton
+                key={modifier}
+                label={`${label}, for the next key or tap`}
+                active={armed}
+                compact
+                onPress={() => toggleModifier(modifier)}
+              >
+                <Text
+                  style={[styles.keyText, armed ? styles.keyTextActive : null]}
+                  numberOfLines={1}
+                >
+                  {label}
+                </Text>
+              </DockButton>
+            );
+          })}
+          <DockButton label="Left arrow" compact onPress={() => pressDesktopKey("left")}>
+            <IconArrowLeft size={16} color={tokens.text} />
+          </DockButton>
+          <DockButton label="Up arrow" compact onPress={() => pressDesktopKey("up")}>
+            <IconArrowUp size={16} color={tokens.text} />
+          </DockButton>
+          <DockButton label="Down arrow" compact onPress={() => pressDesktopKey("down")}>
+            <IconArrowDown size={16} color={tokens.text} />
+          </DockButton>
+          <DockButton label="Right arrow" compact onPress={() => pressDesktopKey("right")}>
+            <IconArrowRight size={16} color={tokens.text} />
+          </DockButton>
+        </View>
+      </View>
+    );
+
   return (
     <View style={fullScreen ? styles.desktopColumn : null}>
+      {dockPlace === "above" ? dock : null}
       {stage}
-      {interactive ? (
-        <View style={styles.keyBar}>
-          <View style={styles.keyRow}>
-            <DockButton
-              label={keyboardOpen ? "Hide keyboard" : "Show keyboard"}
-              active={keyboardOpen && field !== "password"}
-              onPress={() => {
-                if (field === "password") togglePasswordLock();
-                else stepKeyboard({ kind: "toggle" });
-              }}
-            >
-              <IconKeyboard
-                size={18}
-                color={keyboardOpen && field !== "password" ? tokens.primaryText : tokens.text}
-              />
-            </DockButton>
-            <DockButton
-              label={field === "password" ? "Leave password mode" : "Type a password (hidden)"}
-              active={field === "password"}
-              onPress={togglePasswordLock}
-            >
-              <IconLock size={17} color={field === "password" ? tokens.primaryText : tokens.text} />
-            </DockButton>
-            <DockButton label="Escape" onPress={() => pressDesktopKey("esc")}>
-              <Text style={styles.dockText}>Esc</Text>
-            </DockButton>
-            <DockButton label="Tab" onPress={() => pressDesktopKey("tab")}>
-              <Text style={styles.dockText}>Tab</Text>
-            </DockButton>
-            <DockButton label="Enter" onPress={() => pressDesktopKey("enter")}>
-              <Text style={styles.dockText}>Enter</Text>
-            </DockButton>
-            <DockButton label="More keys" onPress={() => setDesktopKeysOpen(true)}>
-              <Text style={styles.dockText}>More</Text>
-            </DockButton>
-          </View>
-          <View style={styles.keyRow}>
-            {MODIFIER_ORDER.map((modifier) => {
-              const label =
-                modifier === "ctrl"
-                  ? "Ctrl"
-                  : modifier === "alt"
-                    ? "Alt"
-                    : modifier === "shift"
-                      ? "Shift"
-                      : superLabel;
-              const armed = sticky.has(modifier);
-              return (
-                <DockButton
-                  key={modifier}
-                  label={`${label}, for the next key or tap`}
-                  active={armed}
-                  compact
-                  onPress={() => toggleModifier(modifier)}
-                >
-                  <Text
-                    style={[styles.keyText, armed ? styles.keyTextActive : null]}
-                    numberOfLines={1}
-                  >
-                    {label}
-                  </Text>
-                </DockButton>
-              );
-            })}
-            <DockButton label="Left arrow" compact onPress={() => pressDesktopKey("left")}>
-              <IconArrowLeft size={16} color={tokens.text} />
-            </DockButton>
-            <DockButton label="Up arrow" compact onPress={() => pressDesktopKey("up")}>
-              <IconArrowUp size={16} color={tokens.text} />
-            </DockButton>
-            <DockButton label="Down arrow" compact onPress={() => pressDesktopKey("down")}>
-              <IconArrowDown size={16} color={tokens.text} />
-            </DockButton>
-            <DockButton label="Right arrow" compact onPress={() => pressDesktopKey("right")}>
-              <IconArrowRight size={16} color={tokens.text} />
-            </DockButton>
-          </View>
-        </View>
-      ) : null}
+      {dockPlace === "below" ? dock : null}
       <SheetShell
         visible={desktopKeysOpen}
         title="Desktop keys"
@@ -1116,6 +1122,11 @@ const styles = StyleSheet.create({
     backgroundColor: tokens.surface,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: tokens.border,
+  },
+  keyBarAbove: {
+    borderTopWidth: 0,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: tokens.border,
   },
   keyRow: { flexDirection: "row", gap: 4 },
   keyText: { color: tokens.text, fontSize: 12, fontWeight: "600" },

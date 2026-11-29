@@ -497,6 +497,20 @@ export function desktopBarView(input: {
   }
 }
 
+/**
+ * Where the desktop's key dock goes. Android draws the app, and full screen's Modal, edge
+ * to edge, so the phone keyboard covers the bottom of the screen instead of shrinking it.
+ * While the keyboard is up the dock sits above the stage, where Esc, Enter and the
+ * modifiers stay in reach; otherwise it sits below.
+ */
+export function desktopDockPlace(input: {
+  readonly interactive: boolean;
+  readonly keyboardOpen: boolean;
+}): "none" | "above" | "below" {
+  if (!input.interactive) return "none";
+  return input.keyboardOpen ? "above" : "below";
+}
+
 export type LiveKeyboardEvent =
   | { readonly kind: "focusReport"; readonly editable: boolean; readonly field?: string }
   | { readonly kind: "toggle" }
