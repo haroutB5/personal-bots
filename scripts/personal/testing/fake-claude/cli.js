@@ -40,8 +40,9 @@
 //     pieces. A key saved as an environment variable (PB_SECRET_<NAME>) must come out masked; a brokered
 //     key is not in the process, so the shell prints nothing.
 //   MCPONCE <name> <one-line json>  as MCPTOOL, but not repeated when its own task resumes after a delegated result.
-//   MCPPROBE <label>  lists the bot's MCP tools and calls the harmless read-only ones (PROBE_CALLS), writing
-//     <pidDir>/probe-<label>.json; answers "MCPPROBE <label> listed N called M refused K" (1.67.74 tool check).
+//   MCPPROBE <label> [+desktop]  lists the bot's MCP tools and calls the harmless read-only ones (PROBE_CALLS;
+//     the computer_* ones only with +desktop), writing <pidDir>/probe-<label>.json; answers
+//     "MCPPROBE <label> listed N called M refused K" (1.67.74 tool check).
 //   WHATWORD  answers "The codeword was <word>." from an earlier prompt of THIS provider session that said
 //     "the codeword is <word>" (the fake keeps each session's prompts in <pidDir>/sessions), else "I have no
 //     codeword in this session." Proves a turn ran in the session an earlier talk happened in (1.66.12).
@@ -389,7 +390,7 @@ const probeText = (result) =>
         .map((part) => part.text)
         .join("\n"),
   ).slice(0, 400);
-async function mcpProbe(label) {
+async function mcpProbe(label, desktop) {
   const session = await mcpSession();
   const listed = await session.post({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
   const tools = listed?.result?.tools ?? [];
@@ -397,6 +398,7 @@ async function mcpProbe(label) {
   let id = 10;
   for (const [name, toolArgs] of Object.entries(PROBE_CALLS)) {
     if (!tools.some((tool) => tool.name === name)) continue;
+    if (name.startsWith("computer_") && !desktop) continue;
     const result = await session.post({
       jsonrpc: "2.0",
       id: id++,
@@ -912,10 +914,10 @@ Text after the placeholder.
   }
   // MCPPROBE <label> lists this session's tools and calls PROBE_CALLS, writing probe-<label>.json in
   // the pid dir (scripts/personal/e2e/toolCheck.mjs reads it for every kind of bot).
-  const probe = /MCPPROBE ([a-z0-9-]+)/.exec(ownerText);
+  const probe = /MCPPROBE ([a-z0-9-]+)( \+desktop)?/.exec(ownerText);
   if (probe && !/MCP(?:TOOL|ONCE) /.test(ownerText)) {
     try {
-      const report = await mcpProbe(probe[1]);
+      const report = await mcpProbe(probe[1], probe[2] !== undefined);
       const refused = report.calls.filter((call) => call.outcome === "refused").length;
       const reply = `MCPPROBE ${probe[1]} listed ${report.listed.length} called ${report.calls.length} refused ${refused}`;
       assistant(reply);

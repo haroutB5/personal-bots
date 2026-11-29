@@ -368,10 +368,19 @@ NodeTest.test("LATEQ<n> answers nothing at first, then asks a choices question",
   NodeAssert.match(reply, /```choices\nShip it\nHold it\n```/);
 });
 
+NodeTest.test("MCPPROBE leaves the desktop alone unless asked for +desktop", async () => {
+  const text = await prompt("MCPPROBE plain");
+  NodeAssert.equal(text, "MCPPROBE plain listed 3 called 1 refused 0");
+  NodeAssert.deepEqual(
+    calls.map((call) => call.name),
+    ["list_bots"],
+  );
+});
+
 NodeTest.test(
   "MCPPROBE calls only its harmless read-only tools and reports no image data",
   async () => {
-    const text = await prompt("MCPPROBE member");
+    const text = await prompt("MCPPROBE member +desktop");
     NodeAssert.equal(text, "MCPPROBE member listed 3 called 2 refused 0");
     NodeAssert.deepEqual(
       calls.map((call) => call.name),

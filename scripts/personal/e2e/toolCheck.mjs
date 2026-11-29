@@ -67,6 +67,8 @@ const NEVER = [
 ];
 const NOT_A_TOOL = /No such tool|Unknown tool|not found: tool/i;
 
+// Chat and group names must be new on the server, so a rerun gets its own.
+const run = Date.now().toString(36).slice(-5);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const lines = [];
 const note = (line) => {
@@ -75,6 +77,10 @@ const note = (line) => {
   lines.push(stamped);
 };
 const reportFile = (label) => NodePath.join(pidDir, `probe-${label}.json`);
+// A report from an earlier run on the same server would pass for this one.
+for (const label of ["lead", "member", "group", "task", "routine"]) {
+  NodeFS.rmSync(reportFile(label), { force: true });
+}
 async function waitForReport(label, timeoutMs) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
@@ -118,7 +124,8 @@ function check(kind, report) {
   if (!required("request_secret").includes("name")) {
     problems.push("request_secret is not the bots version (no name)");
   }
-  if ((kind === "lead") !== listed.has("update_project")) {
+  // The routine is the Assistant's, so it runs with the lead's tools.
+  if ((kind === "lead" || kind === "routine") !== listed.has("update_project")) {
     problems.push(
       `update_project ${listed.has("update_project") ? "listed" : "missing"} for ${kind}`,
     );
@@ -141,24 +148,32 @@ try {
   page.setDefaultTimeout(30_000);
 
   note("lead: Assistant's chat");
-  await newChatOnBotScreen(page, origin, "Assistant", "Tool check lead");
-  await say(page, "MCPPROBE lead", /MCPPROBE lead (listed|failed)/);
+  await newChatOnBotScreen(page, origin, "Assistant", `Tool check lead ${run}`);
+  // Only the lead looks at the real desktop (screenshot, cursor position, then computer_release).
+  await say(page, "MCPPROBE lead +desktop", /MCPPROBE lead (listed|failed)/);
   reports.lead = await waitForReport("lead", 10_000);
 
   note("routine: an event routine from the Assistant, fired by its webhook");
   const routineText = await say(
     page,
     `MCPTOOL create_routine ${JSON.stringify({
-      title: "Tool check routine",
+      title: `Tool check routine ${run}`,
       prompt: "MCPPROBE routine",
       frequency: "event",
       eventLabel: "tool check",
     })}`,
     /MCPTOOL create_routine (ok|refused)/,
   );
-  const hook = /\/api\/personal\/hooks\/([A-Za-z0-9_-]{8,})/.exec(routineText)?.[1];
-  if (hook) {
-    const response = await fetch(`${origin}/api/personal/hooks/${hook}`, {
+  // The hook URL is a credential: it lives in <root>/personal/routine-hooks/<file>, never in chat.
+  const hookEnv = /"hookEnvPath":"(routine-[a-z0-9]+\.env)"/.exec(routineText)?.[1];
+  const hookFile =
+    hookEnv && NodePath.join(NodePath.dirname(pidDir), "personal", "routine-hooks", hookEnv);
+  const hookUrl =
+    hookFile && NodeFS.existsSync(hookFile)
+      ? /^HBOTS_HOOK_URL=(.+)$/m.exec(NodeFS.readFileSync(hookFile, "utf8"))?.[1]?.trim()
+      : undefined;
+  if (hookUrl) {
+    const response = await fetch(hookUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ check: "tool" }),
@@ -166,12 +181,12 @@ try {
     note(`routine: webhook answered ${response.status}`);
     reports.routine = await waitForReport("routine", 120_000);
   } else {
-    note(`routine: no webhook in the create_routine answer: ${routineText.slice(-600)}`);
+    note(`routine: no hook env file in the create_routine answer: ${routineText.slice(-600)}`);
     reports.routine = null;
   }
 
   note("member: Researcher's chat");
-  await newChatOnBotScreen(page, origin, "Researcher", "Tool check member");
+  await newChatOnBotScreen(page, origin, "Researcher", `Tool check member ${run}`);
   await say(page, "MCPPROBE member", /MCPPROBE member (listed|failed)/);
   reports.member = await waitForReport("member", 10_000);
 
@@ -181,7 +196,7 @@ try {
     `MCPTOOL delegate_task ${JSON.stringify({
       targetBot: "Developer",
       objective: "MCPPROBE task",
-      title: "Tool check task",
+      title: `Tool check task ${run}`,
     })}`,
     /MCPTOOL delegate_task (ok|refused)/,
   );
@@ -189,7 +204,7 @@ try {
 
   note("group: a group chat with the Developer and the Researcher");
   await page.goto(`${origin}/bots/groups/new`, { waitUntil: "load" });
-  await page.getByPlaceholder("e.g. Launch crew").fill("Tool check group");
+  await page.getByPlaceholder("e.g. Launch crew").fill(`Tool check group ${run}`);
   for (const bot of ["Developer", "Researcher"]) {
     await page.locator("label").filter({ hasText: bot }).locator('input[type="checkbox"]').check();
   }
