@@ -45,6 +45,20 @@ export function StatusDot({ tone }: { readonly tone: StatusTone }) {
   );
 }
 
+/**
+ * The amber "Maybe stuck · 25 min" badge: the server has seen no new output
+ * from a running task for longer than its stuck threshold.
+ */
+export function StuckPill({ label, testID }: { readonly label: string; readonly testID?: string }) {
+  return (
+    <View style={styles.stuckPill} testID={testID}>
+      <Text style={styles.stuckText} numberOfLines={1} maxFontSizeMultiplier={1.3}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
 export function Card({
   children,
   style,
@@ -165,6 +179,21 @@ const styles = StyleSheet.create({
   dotLive: { backgroundColor: tokens.working },
   dotReview: { backgroundColor: tokens.needs },
   dotError: { backgroundColor: tokens.error },
+  stuckPill: {
+    flexShrink: 0,
+    backgroundColor: tokens.reviewBg,
+    borderColor: tokens.reviewBorder,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 1,
+  },
+  stuckText: {
+    color: tokens.reviewText,
+    fontSize: 12,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
   card: {
     backgroundColor: tokens.surface,
     borderRadius: 16,

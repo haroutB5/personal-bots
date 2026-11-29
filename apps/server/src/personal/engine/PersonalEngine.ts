@@ -114,6 +114,25 @@ export interface PersonalWorkingRow {
   readonly toolAt: string | null;
 }
 
+/**
+ * What the stuck check reads for a running chat: when it last showed output,
+ * and whether it is quiet for a reason that is not being stuck.
+ */
+export interface PersonalActivitySignal {
+  readonly threadId: ThreadId;
+  /**
+   * Newest of: the chat's latest turn items' updates, its latest run's
+   * request, start and end, the output files of background commands it still
+   * tracks, and the same for background subagents' own chats. Null when
+   * nothing could be read.
+   */
+  readonly lastOutputAt: string | null;
+  /** The turn waits on an approval or an answer from the owner. */
+  readonly waitingOnOwner: boolean;
+  /** The turn is blocked on another chat (a blocking delegate or thread wait). */
+  readonly waitingOnChat: boolean;
+}
+
 export type PersonalThreadEvent =
   | {
       readonly _tag: "TurnStartRequested";
@@ -430,6 +449,10 @@ export interface PersonalEngineShape {
   readonly liveTaskIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<string>, PersonalEngineError>;
+  /** The stuck check's view of each named chat; chats that are gone are left out. */
+  readonly activitySignals: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyArray<PersonalActivitySignal>, PersonalEngineError>;
   readonly shellSnapshot: (input: {
     readonly unsettledOnly: boolean;
   }) => Effect.Effect<ReadonlyArray<OrchestrationThreadShellV1Wire>, PersonalEngineError>;

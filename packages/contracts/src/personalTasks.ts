@@ -88,6 +88,12 @@ export const PersonalTask = Schema.Struct({
   detailOmitted: Schema.optional(Schema.Boolean),
   /** The lead's project this task belongs to. Absent from servers before projects. */
   projectId: Schema.optional(Schema.NullOr(PersonalProjectId)),
+  /**
+   * Set while a running task has shown no new output for longer than the
+   * server's stuck threshold: ISO time the quiet spell began. Absent from
+   * servers before stuck alerts, and whenever the task is making progress.
+   */
+  maybeStuckSince: Schema.optional(Schema.String),
 });
 export type PersonalTask = typeof PersonalTask.Type;
 

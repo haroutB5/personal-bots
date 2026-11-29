@@ -448,6 +448,27 @@ export function groupRoundPushPayload(input: {
   };
 }
 
+/**
+ * "Builder may be stuck": a running task has shown no output past the stuck
+ * threshold and no delegating lead could hear the alert. The body names the
+ * task by title only (hidden previews replace it), and the tag keeps one
+ * notification per task on the lock screen however many alerts follow.
+ */
+export function stuckTaskPushPayload(
+  task: Pick<PersonalTask, "taskId" | "title">,
+  bot: PushBotIdentity,
+  minutes: number,
+): PersonalPushPayload {
+  const text = PersonalTaskService.stuckPushText({ botName: bot.name, title: task.title, minutes });
+  return {
+    title: text.title,
+    body: text.body,
+    url: `/tasks/${task.taskId}`,
+    tag: `task-stuck-${task.taskId}`,
+    ...avatarFields(bot),
+  };
+}
+
 /** "Claude Code 2.1.264 is failing for your bots", linking to the Settings provider row. */
 export function providerBrokenPushPayload(input: {
   readonly instanceId: string;
@@ -1951,6 +1972,39 @@ export const make = Effect.gen(function* () {
       : Effect.void;
   };
 
+  // A task that may be stuck is a problem the owner can act on, so it rides
+  // the "hit a problem" preference and ignores quiet hours, like a failure.
+  // One event per task, attempt and alert, so a replay dedupes in the outbox.
+  const notifyTaskStuck = (alert: PersonalTaskService.PersonalTaskStuckAlert) =>
+    Effect.gen(function* () {
+      const preferences = yield* readPreferences;
+      if (!preferences[PREFERENCE_FOR.task_failed]) return;
+      const { task } = alert;
+      const eventId = `task-stuck:${task.taskId}:${alert.attempt}:${alert.alert}`;
+      const bot = yield* botRepository.getBotById({ botId: task.botId });
+      yield* deliver(eventId, stuckTaskPushPayload(task, botIdentity(bot), alert.minutes), {
+        bot,
+        phone:
+          task.threadId === null
+            ? undefined
+            : {
+                kind: "failure",
+                botId: task.botId,
+                threadId: task.threadId,
+                requestId: null,
+              },
+      });
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("personal notifications could not queue a stuck alert", {
+              taskId: alert.task.taskId,
+              cause: Cause.pretty(cause),
+            }),
+      ),
+    );
+
   // A broken provider stops every bot on it, so it rides the "hit a problem"
   // preference. One event per instance and version: a re-check that fails
   // again for the same version dedupes in the outbox.
@@ -2016,6 +2070,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       if (Option.isSome(tasks)) {
         yield* forkParked(Stream.runForEach(tasks.value.changes, notifyTask));
+        yield* forkParked(Stream.runForEach(tasks.value.stuckAlerts, notifyTaskStuck));
       }
       if (Option.isSome(engine)) {
         const events = engine.value.events;

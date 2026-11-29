@@ -43,6 +43,7 @@ import { makeTaskLifecycle } from "./taskLifecycle.ts";
 import { makeTaskQueries } from "./taskQueries.ts";
 import { makeTaskSettling } from "./taskSettling.ts";
 import { makeTaskSteering } from "./taskSteering.ts";
+import { makeTaskStuck, type PersonalTaskStuckAlert } from "./taskStuck.ts";
 import { makeTaskWaiting } from "./taskWaiting.ts";
 import { SWEEP_INTERVAL, type WorkItem } from "./taskShared.ts";
 import { personalSchedulersOff } from "../schedulersSwitch.ts";
@@ -103,10 +104,15 @@ export {
   composeTaskReplies,
   statedWaitCapNote,
   toTaskSummary,
-  waitNoticeMinutes,
-  waitNoticeText,
 } from "./taskResultPolicy.ts";
 export { FRESH_SESSION_NOTE, reopenNote } from "./taskTurnPolicy.ts";
+export type { PersonalTaskStuckAlert } from "./taskStuck.ts";
+export {
+  PERSONAL_TASK_STUCK_DEFAULT_MINUTES,
+  PERSONAL_TASK_STUCK_MAX_ALERTS,
+  PERSONAL_TASK_STUCK_MINUTES_ENV,
+  stuckPushText,
+} from "./taskStuckPolicy.ts";
 
 export interface PersonalTaskCreateOptions extends PersonalTaskCreateInput {
   readonly source?: PersonalTaskSource;
@@ -319,6 +325,11 @@ export class PersonalTaskService extends Context.Service<
     ) => Effect.Effect<PersonalTaskListResult, PersonalTasksError>;
     /** Live task changes only, no replay (reactors: memory summaries, push). */
     readonly changes: Stream.Stream<PersonalTask>;
+    /**
+     * Stuck alerts no delegating lead could hear (no lead, or one that is not
+     * running or waiting on its children); the push service tells the owner.
+     */
+    readonly stuckAlerts: Stream.Stream<PersonalTaskStuckAlert>;
     /** Starts the dispatcher: domain-event watch plus the lease/backoff sweep. */
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
     /** Feeds one orchestration event to the dispatcher (the start() stream uses this). */
@@ -412,6 +423,7 @@ export const make = Effect.gen(function* () {
 
   const settling = makeTaskSettling(core, dispatch);
   const { observeSession, resumeWaiting, settle, sweepOnce } = settling;
+  const { checkStuck, stuckAlerts } = yield* makeTaskStuck(core, settling);
 
   const processItem = (item: WorkItem) =>
     lock
@@ -421,7 +433,26 @@ export const make = Effect.gen(function* () {
             case "pump":
               break;
             case "sweep":
-              if (!schedulersOff) yield* sweepOnce();
+              if (schedulersOff) return;
+              yield* sweepOnce();
+              // After the sweep settled what ended, so a finished task is never
+              // reported; a lead woken by an alert starts in this same step.
+              if (
+                yield* checkStuck().pipe(
+                  Effect.catchCause((cause) =>
+                    Cause.hasInterruptsOnly(cause)
+                      ? Effect.failCause(cause)
+                      : Effect.as(
+                          Effect.logWarning("personal tasks stuck check failed", {
+                            cause: Cause.pretty(cause),
+                          }),
+                          false,
+                        ),
+                  ),
+                )
+              ) {
+                yield* pump();
+              }
               return;
             case "session":
               yield* observeSession(item.threadId, item.session);
@@ -567,6 +598,7 @@ export const make = Effect.gen(function* () {
     history,
     related,
     changes,
+    stuckAlerts,
     start,
     ingestDomainEvent,
     sweep: worker.enqueue({ type: "sweep" }),

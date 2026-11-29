@@ -1030,6 +1030,23 @@ it.effect("a notification with no bot behind it carries no avatar at all", () =>
   }).pipe(Effect.provide(makeLayer(harness)));
 });
 
+it("a stuck task's notification names the bot and the task, and opens the task", () => {
+  expect(
+    PersonalPushService.stuckTaskPushPayload(
+      { taskId: "task-1" as never, title: "Build the APK" },
+      { name: "Builder", avatar: { shape: "blob", color: "#1A73E8" } },
+      25,
+    ),
+  ).toEqual({
+    title: "Builder may be stuck",
+    body: '"Build the APK" has shown no new output for 25 min.',
+    url: "/tasks/task-1",
+    tag: "task-stuck-task-1",
+    avatarShape: "blob",
+    avatarColor: "#1A73E8",
+  });
+});
+
 /** Collects what the in-app stream hands one connection. */
 const listenInApp = (connectionId: string) =>
   Effect.gen(function* () {

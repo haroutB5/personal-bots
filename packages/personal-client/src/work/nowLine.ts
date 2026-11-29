@@ -15,6 +15,8 @@ import {
 export interface NowLine {
   readonly label: string;
   readonly line: string;
+  /** Set when the label is the "Maybe stuck" badge, which the row draws as a warning pill. */
+  readonly stuck?: true;
 }
 
 const ms = DateTime.toEpochMillis;
@@ -31,6 +33,23 @@ const waitingOn = (names: ReadonlyArray<string>): string => {
   const shown = names.slice(0, 2).join(", ");
   return names.length <= 2 ? `Waiting on ${shown}` : `Waiting on ${shown} +${names.length - 2}`;
 };
+
+/**
+ * The badge a running task wears while the server reports it quiet past its
+ * stuck threshold, as "Maybe stuck · 25 min". Null when it is making
+ * progress, has stopped running, or comes from a server that never sends it.
+ */
+export function taskStuckLabel(
+  task: Pick<PersonalTask, "status" | "maybeStuckSince"> | undefined,
+  nowMs: number,
+): string | null {
+  if (task === undefined || task.status !== "running" || task.maybeStuckSince === undefined) {
+    return null;
+  }
+  const since = Date.parse(task.maybeStuckSince);
+  if (!Number.isFinite(since)) return null;
+  return `Maybe stuck · ${formatSpan(nowMs - since)}`;
+}
 
 export function taskNowLine(input: {
   readonly task: PersonalTask;
@@ -50,7 +69,10 @@ export function taskNowLine(input: {
           : task.result?.waitingOnBackgroundSince !== undefined
             ? "Waiting on background work"
             : title;
-      return { label: `Working · ${span}`, line };
+      const stuck = taskStuckLabel(task, input.nowMs);
+      return stuck === null
+        ? { label: `Working · ${span}`, line }
+        : { label: stuck, line, stuck: true };
     }
     case "waiting_for_agent":
       return { label: `Waiting · ${span}`, line: waitingOn(input.childBotNames) };

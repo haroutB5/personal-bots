@@ -8,6 +8,9 @@ import {
   type ModelSelection,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -607,6 +610,122 @@ describe("PersonalEngineV2 reads", () => {
       }),
     );
   });
+
+  it.effect(
+    "activitySignals reads each chat's newest output, its background files and its waits",
+    () => {
+      const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "activity-signals-"));
+      const previous = process.env.CLAUDE_CODE_TMPDIR;
+      process.env.CLAUDE_CODE_TMPDIR = tmp;
+      const tasks = NodePath.join(tmp, `claude-${process.getuid?.() ?? 0}`, "-proj", "s1", "tasks");
+      NodeFS.mkdirSync(tasks, { recursive: true });
+      const output = NodePath.join(tasks, "bg-1.output");
+      NodeFS.writeFileSync(output, "still printing\n");
+      const printedAt = Date.parse("2026-11-06T11:50:00.000Z") / 1000;
+      NodeFS.utimesSync(output, printedAt, printedAt);
+      const shells = new Map<string, OrchestrationV2ThreadShell>([
+        [
+          "thread-1",
+          {
+            ...shellFor("thread-1"),
+            pendingRuntimeRequest: { id: "req-1", kind: "approval", createdAt: AT, blocking: true },
+            pendingBackgroundTasks: [{ kind: "command", taskId: "bg-1" }],
+          } as unknown as OrchestrationV2ThreadShell,
+        ],
+        [
+          "thread-2",
+          {
+            ...shellFor("thread-2"),
+            latestRunRequestedAt: DateTime.makeUnsafe("2026-11-06T08:00:00.000Z"),
+            blockedOnThreadWait: true,
+            pendingRuntimeRequest: {
+              id: "req-2",
+              kind: "user_input",
+              createdAt: AT,
+              blocking: false,
+            },
+            pendingBackgroundTasks: [
+              { kind: "subagent", taskId: "sub-1", childThreadId: ThreadId.make("thread-5") },
+            ],
+          } as unknown as OrchestrationV2ThreadShell,
+        ],
+        [
+          "thread-3",
+          { ...shellFor("thread-3"), deletedAt: AT } as unknown as OrchestrationV2ThreadShell,
+        ],
+      ]);
+      return withEngine(shells, (engine) =>
+        Effect.gen(function* () {
+          // Thirty items: only the newest 25 by ordinal are read, so an old
+          // item rewritten later (ordinal 2) does not count as new output.
+          for (let ordinal = 1; ordinal <= 30; ordinal += 1) {
+            yield* insertItem({
+              id: `t1-${ordinal}`,
+              threadId: "thread-1",
+              ordinal,
+              type: "command_execution",
+              at:
+                ordinal === 2
+                  ? "2026-11-06T13:00:00.000Z"
+                  : ordinal === 30
+                    ? "2026-11-06T10:30:00.000Z"
+                    : "2026-11-06T10:00:00.000Z",
+              payload: { title: "Step" },
+            });
+          }
+          yield* insertItem({
+            id: "t5-1",
+            threadId: "thread-5",
+            ordinal: 1,
+            type: "reasoning",
+            at: "2026-11-06T11:45:00.000Z",
+            payload: { text: "subagent thinking" },
+          });
+          yield* insertItem({
+            id: "t2-1",
+            threadId: "thread-2",
+            ordinal: 1,
+            type: "command_execution",
+            at: "2026-11-06T09:00:00.000Z",
+            payload: { title: "Step" },
+          });
+
+          const rows = yield* engine.activitySignals([
+            ThreadId.make("thread-1"),
+            ThreadId.make("thread-2"),
+            ThreadId.make("thread-3"),
+            ThreadId.make("thread-4"),
+            ThreadId.make("thread-1"),
+          ]);
+          expect(rows).toEqual([
+            {
+              threadId: "thread-1",
+              // The background command's file, newer than any turn item.
+              lastOutputAt: "2026-11-06T11:50:00.000Z",
+              waitingOnOwner: true,
+              waitingOnChat: false,
+            },
+            {
+              threadId: "thread-2",
+              // The background subagent's own chat.
+              lastOutputAt: "2026-11-06T11:45:00.000Z",
+              waitingOnOwner: false,
+              waitingOnChat: true,
+            },
+          ]);
+          expect(yield* engine.activitySignals([])).toEqual([]);
+        }),
+      ).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.CLAUDE_CODE_TMPDIR;
+            else process.env.CLAUDE_CODE_TMPDIR = previous;
+            NodeFS.rmSync(tmp, { recursive: true, force: true });
+          }),
+        ),
+      );
+    },
+  );
 
   it.effect("workingSnapshot reads the live reasoning and tool step", () => {
     const shells = new Map<string, OrchestrationV2ThreadShell>();

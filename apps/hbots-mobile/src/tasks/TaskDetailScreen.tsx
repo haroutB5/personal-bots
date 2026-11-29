@@ -8,6 +8,7 @@ import {
   taskStatusTone,
   workRecordIsEmpty,
 } from "@hbots/personal-client/conversation/taskPresentation";
+import { taskStuckLabel } from "@hbots/personal-client/work/nowLine";
 import {
   PersonalTaskId,
   type PersonalBot,
@@ -32,6 +33,7 @@ import {
   SectionLabel,
   SmallBotAvatar,
   StatusDot,
+  StuckPill,
   TaskButton,
 } from "./TaskUi";
 
@@ -161,6 +163,16 @@ function RelatedTask({
   );
 }
 
+/** Re-renders once a minute, so a "Maybe stuck · N min" badge keeps counting. */
+function useMinuteNow(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+
 function when(value: DateTime.Utc | null): string {
   return value === null ? "" : formatLocalDateTime(DateTime.toEpochMillis(value));
 }
@@ -208,6 +220,8 @@ export function TaskDetailScreen({
           DateTime.toEpochMillis(fullTask.updatedAt) >= DateTime.toEpochMillis(task.updatedAt)
         ? fullTask.result
         : task.result;
+  const now = useMinuteNow();
+  const stuckLabel = taskStuckLabel(task, now);
   const updatedAt = task === undefined ? null : DateTime.toEpochMillis(task.updatedAt);
   const refreshDetail = detail.refresh;
   useEffect(() => {
@@ -277,6 +291,9 @@ export function TaskDetailScreen({
                   {taskStatusLabel(task.status)}
                   {task.source === "routine" ? " · from a routine" : ""}
                 </Text>
+                {stuckLabel === null ? null : (
+                  <StuckPill label={stuckLabel} testID="task-detail-stuck" />
+                )}
               </View>
               <View style={styles.divider}>
                 <DetailRow label="Created">{when(task.createdAt)}</DetailRow>

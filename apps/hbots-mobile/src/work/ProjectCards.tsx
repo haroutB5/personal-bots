@@ -14,7 +14,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { tokens } from "../shell/tokens";
 import { projectCardSubtitle } from "../tasks/tasksModel";
-import { SmallBotAvatar } from "../tasks/TaskUi";
+import { SmallBotAvatar, StuckPill } from "../tasks/TaskUi";
 
 const NO_ROWS: ReadonlyArray<GoalNowRow> = [];
 
@@ -129,13 +129,17 @@ export function GoalRow({
           <Text style={styles.rowBot} numberOfLines={1} maxFontSizeMultiplier={1.3}>
             {name}
           </Text>
-          <Text
-            style={[styles.rowLabel, row.bar.tone === "working" ? styles.rowLabelWorking : null]}
-            numberOfLines={1}
-            maxFontSizeMultiplier={1.3}
-          >
-            {row.now.label}
-          </Text>
+          {row.now.stuck === true ? (
+            <StuckPill label={row.now.label} testID={`work-goal-row-stuck-${row.bar.id}`} />
+          ) : (
+            <Text
+              style={[styles.rowLabel, row.bar.tone === "working" ? styles.rowLabelWorking : null]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.3}
+            >
+              {row.now.label}
+            </Text>
+          )}
         </View>
         <Text style={styles.rowLine} numberOfLines={1} maxFontSizeMultiplier={1.3}>
           {row.now.line}

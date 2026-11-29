@@ -26,6 +26,7 @@ import * as PersonalModelFallback from "../PersonalModelFallbackService.ts";
 import * as PersonalBotService from "../PersonalBotService.ts";
 import { secretRedactor } from "../secrets/secretRedaction.ts";
 import * as PersonalTaskRepository from "./PersonalTaskRepository.ts";
+import type { StuckState } from "./taskStuckPolicy.ts";
 import {
   makeSensitiveExposureStore,
   rootExposureKey,
@@ -101,6 +102,27 @@ export const makeTaskCore = () =>
      * for the parked one (QA's FIX on a0fdc17af83b).
      */
     const helpParkedAttempts = new Map<string, string>();
+    /**
+     * Task -> its running attempt's quiet spell (see taskStuckPolicy.ts). In
+     * memory: a restart closes running attempts by their expired leases, and
+     * a fresh attempt starts a fresh spell anyway.
+     */
+    const stuckByTask = new Map<string, { readonly state: StuckState; readonly stuck: boolean }>();
+    /**
+     * The task as clients see it: a running task whose quiet spell passed the
+     * threshold carries `maybeStuckSince`, anything else never does. Applied
+     * where tasks leave the service (feed, list, get, related), so every view
+     * agrees with the latest check.
+     */
+    const withStuckBadge = (task: PersonalTask): PersonalTask => {
+      const entry = stuckByTask.get(task.taskId);
+      if (entry === undefined || !entry.stuck || task.status !== "running") {
+        if (task.maybeStuckSince === undefined) return task;
+        const { maybeStuckSince: _dropped, ...rest } = task;
+        return rest;
+      }
+      return { ...task, maybeStuckSince: new Date(entry.state.quietSinceMs).toISOString() };
+    };
 
     const releaseThread = (threadId: string, nowMs: number) => {
       activeThreadIds.delete(threadId);
@@ -644,8 +666,10 @@ export const makeTaskCore = () =>
       resumingThreadIds,
       returnToParent,
       settledThreadAtMs,
+      stuckByTask,
       toPublic,
       upserts,
+      withStuckBadge,
       workRecordTainted,
       workStore,
       writeTask,

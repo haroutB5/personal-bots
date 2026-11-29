@@ -8,6 +8,7 @@
  *
  * @module personal/engine/PersonalEngineV2Live
  */
+import * as NodePath from "node:path";
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -36,11 +37,14 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { MAX_CONTINUATION_CHAIN } from "../../orchestration-v2/RestartContinuation.ts";
 import { PersonalProviderSessions } from "./PersonalProviderSessions.ts";
+import { claudeTaskOutputRoot } from "../../orchestration-v2/Adapters/ClaudeTaskOutputTail.ts";
+import { makeBackgroundOutputProbe } from "./backgroundOutputProbe.ts";
 import {
   PersonalEngine,
   type CreateProjectInput,
   type CreateThreadInput,
   type OrchestrationThreadShellV1Wire,
+  type PersonalActivitySignal,
   type PersonalActivityView,
   type PersonalAppendNoticeInput,
   type PersonalCompleteNoticeInput,
@@ -1120,6 +1124,79 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => []),
     );
 
+  // Claude Code's temp root as a server-started session sees it (the server's
+  // own environment; a provider instance that overrides TMPDIR is the rare
+  // case, and a miss only falls back to turn activity).
+  const backgroundOutput = makeBackgroundOutputProbe(
+    claudeTaskOutputRoot(process.env, NodePath, null, process.platform),
+  );
+
+  /** The newest update among the chat's latest turn items: the bounded tail by ordinal, never the whole chat. */
+  const latestItemUpdateMs = (threadId: ThreadId) =>
+    sql<{ readonly at: string | null }>`
+      SELECT MAX(recent.updated_at) AS "at" FROM (
+        SELECT i.updated_at FROM orchestration_v2_projection_turn_items i
+        WHERE i.thread_id = ${threadId}
+        ORDER BY i.ordinal DESC LIMIT 25
+      ) recent
+    `.pipe(
+      Effect.map((rows) => {
+        const at = rows[0]?.at ?? null;
+        const ms = at === null ? Number.NaN : Date.parse(at);
+        return Number.isFinite(ms) ? ms : null;
+      }),
+    );
+
+  const activitySignals = (
+    threadIds: ReadonlyArray<ThreadId>,
+  ): Effect.Effect<ReadonlyArray<PersonalActivitySignal>, PersonalEngineError> =>
+    Effect.forEach(
+      [...new Set(threadIds)],
+      (threadId) =>
+        Effect.gen(function* () {
+          const shell = yield* readShell(threadId);
+          if (shell === null || shell.deletedAt !== null) return [];
+          const times: Array<number> = [];
+          const add = (ms: number | null | undefined) => {
+            if (ms !== null && ms !== undefined && Number.isFinite(ms)) times.push(ms);
+          };
+          const addDate = (at: DateTime.Utc | null | undefined) =>
+            add(at === null || at === undefined ? null : DateTime.toEpochMillis(at));
+          add(yield* latestItemUpdateMs(threadId));
+          addDate(shell.latestRunRequestedAt);
+          addDate(shell.latestRunStartedAt);
+          addDate(shell.latestRunCompletedAt);
+          const background = shell.pendingBackgroundTasks ?? [];
+          // A background subagent with a chat of its own works there.
+          for (const task of background) {
+            if (task.kind === "subagent" && task.childThreadId !== undefined) {
+              add(yield* latestItemUpdateMs(task.childThreadId));
+            }
+          }
+          if (background.length > 0) {
+            add(
+              yield* Effect.promise(() =>
+                backgroundOutput.newestOutputMs(background.map((task) => task.taskId)),
+              ),
+            );
+          }
+          const newest = times.length === 0 ? null : Math.max(...times);
+          const request = shell.pendingRuntimeRequest;
+          return [
+            {
+              threadId,
+              lastOutputAt: newest === null ? null : new Date(newest).toISOString(),
+              waitingOnOwner: request !== null && request.blocking !== false,
+              waitingOnChat: shell.blockedOnThreadWait === true,
+            } satisfies PersonalActivitySignal,
+          ];
+        }),
+      { concurrency: 1 },
+    ).pipe(
+      Effect.map((rows) => rows.flat()),
+      Effect.mapError(engineError("activitySignals")),
+    );
+
   const toV1Shells = (shells: ReadonlyArray<Parameters<typeof toV1ThreadShell>[0]>) =>
     Effect.gen(function* () {
       if (shells.length === 0) return [];
@@ -1204,6 +1281,7 @@ const make = Effect.gen(function* () {
     activitiesByIds,
     workingSnapshot,
     liveTaskIds,
+    activitySignals,
     shellSnapshot,
     threadShells,
     // Each subscriber keeps its own state: a shared one let the first reader of a

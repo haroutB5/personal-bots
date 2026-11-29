@@ -34,8 +34,6 @@ import {
   composeTaskReplies,
   statedWaitCapNote,
   toTaskSummary,
-  waitNoticeMinutes,
-  waitNoticeText,
   withNote,
   withoutWaitingMarker,
 } from "./taskResultPolicy.ts";
@@ -332,20 +330,11 @@ describe("result policy", () => {
     expect(withNote("a", "n")).toBe("a\n\nn");
   });
 
-  it("names the runaway cap in the note and the notice's minutes in its text", () => {
+  it("names the runaway cap in the note", () => {
     expect(backgroundCapNote(1)).toContain("a background command");
     expect(backgroundCapNote(3)).toContain("3 background commands");
     expect(backgroundCapNote(1)).toContain("8 hours");
     expect(statedWaitCapNote()).toContain("8 hours");
-    expect(
-      waitNoticeText({
-        title: "Swipe tabs",
-        taskId: "t1",
-        minutes: waitNoticeMinutes(),
-        stated: true,
-      }),
-    ).toContain("waiting on work its own reply says it is still waiting for");
-    expect(waitNoticeMinutes()).toBe(20);
   });
 
   it("drops the waiting mark only", () => {

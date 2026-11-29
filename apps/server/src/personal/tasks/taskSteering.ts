@@ -4,7 +4,12 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
-import { PersonalTaskId, type PersonalBotId, type PersonalTask } from "@t3tools/contracts";
+import {
+  PersonalTaskId,
+  type MessageId,
+  type PersonalBotId,
+  type PersonalTask,
+} from "@t3tools/contracts";
 import { botModelSelectionForThread } from "../botModelSelection.ts";
 import { personalTaskSteerMessageId } from "../personalThreadTitles.ts";
 import { uninterruptibleWrite } from "../uninterruptibleWrite.ts";
@@ -16,15 +21,79 @@ import type { TaskCore } from "./taskCore.ts";
 import type { TaskSettling } from "./taskSettling.ts";
 import type { PersonalTaskService } from "./PersonalTaskService.ts";
 
+/**
+ * Sends `text` into the running turn of `task`'s active attempt: a steer when
+ * the run takes one, else queued behind the starting or waiting run (so
+ * stop_task can still cancel it by its message id). A task waiting on
+ * background work it left running is between turns but still running, so a
+ * turn started now is its turn. Null when the task has no turn to join (just
+ * starting or just finishing). The caller holds the service lock and records
+ * the delivered note.
+ */
+export const makeRunningTurnDelivery = (core: TaskCore, settling: TaskSettling) => {
+  const { botRepository, engine, fail, repository } = core;
+  const { waitingOnBackground } = settling;
+  return Effect.fn("PersonalTaskService.deliverToRunningTurn")(function* (
+    task: PersonalTask,
+    input: { readonly messageId: MessageId; readonly text: string },
+  ) {
+    const attempt = (yield* repository.listActiveAttempts()).find(
+      (entry) => entry.taskId === task.taskId,
+    );
+    const shell =
+      attempt === undefined
+        ? Option.none()
+        : yield* engine
+            .getThread(attempt.providerThreadId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+    const thread = Option.getOrUndefined(shell);
+    if (
+      attempt === undefined ||
+      (!sessionIsBusy(thread?.session) && !waitingOnBackground(attempt))
+    ) {
+      return null;
+    }
+    // The selection the task's turn runs with. A different one restarts
+    // a Claude session, which would end the very turn this steers, so a
+    // bot edited mid-task keeps its running selection until its next turn.
+    const botSelection = yield* botModelSelectionForThread(
+      botRepository,
+      attempt.providerThreadId,
+      thread?.modelSelection,
+    );
+    const modelSelection =
+      thread?.modelSelection !== undefined &&
+      botSelection !== undefined &&
+      !Equal.equals(botSelection, thread.modelSelection)
+        ? thread.modelSelection
+        : botSelection;
+    // Into the running turn. A run that is starting or waiting refuses a
+    // steer, so its update queues behind the run and stop_task cancels
+    // it by the steer message id.
+    const joinsTurn = yield* engine
+      .canSteer(attempt.providerThreadId)
+      .pipe(Effect.orElseSucceed(() => true));
+    yield* engine
+      .send({
+        threadId: attempt.providerThreadId,
+        messageId: input.messageId,
+        text: input.text,
+        attachments: [],
+        mode: joinsTurn ? "steer" : "queue",
+        ...(modelSelection !== undefined ? { modelSelection } : {}),
+      })
+      .pipe(Effect.mapError((cause) => fail("Could not deliver the update.", cause)));
+    return joinsTurn ? ("steered" as const) : ("queued" as const);
+  });
+};
+
 export const makeTaskSteering = (
   core: TaskCore,
   settling: TaskSettling,
   glue: { readonly worker: { readonly enqueue: (item: WorkItem) => Effect.Effect<void> } },
 ) => {
   const {
-    botRepository,
     carryExposureFromSteerer,
-    engine,
     fail,
     lock,
     publish,
@@ -35,7 +104,7 @@ export const makeTaskSteering = (
     toPublic,
     writeTask,
   } = core;
-  const { waitingOnBackground } = settling;
+  const deliverToRunningTurn = makeRunningTurnDelivery(core, settling);
   const { worker } = glue;
 
   /** Whether a bot is live, read on the writing connection (see requireLiveBotInTransaction). */
@@ -196,22 +265,11 @@ export const makeTaskSteering = (
               yield* recordWorkSteer(task, text);
               return { outcome: "queued" as const, task, text };
             }
-            const attempt = (yield* repository.listActiveAttempts()).find(
-              (entry) => entry.taskId === task.taskId,
-            );
-            const shell =
-              attempt === undefined
-                ? Option.none()
-                : yield* engine
-                    .getThread(attempt.providerThreadId)
-                    .pipe(Effect.orElseSucceed(() => Option.none()));
-            const thread = Option.getOrUndefined(shell);
-            // A task waiting on background work it left running is between
-            // turns but still running: a turn started now is its turn.
-            if (
-              attempt === undefined ||
-              (!sessionIsBusy(thread?.session) && !waitingOnBackground(attempt))
-            ) {
+            const delivered = yield* deliverToRunningTurn(task, {
+              messageId: personalTaskSteerMessageId(steerId),
+              text,
+            });
+            if (delivered === null) {
               // Its turn is starting or just ended. A turn started now would run
               // outside the task, and a note could wait for a turn that never
               // comes, so say so rather than guess.
@@ -219,36 +277,6 @@ export const makeTaskSteering = (
                 "That task is between turns (just starting or just finishing). Check it with get_task and try again in a moment.",
               );
             }
-            // The selection the task's turn runs with. A different one restarts
-            // a Claude session, which would end the very turn this steers, so a
-            // bot edited mid-task keeps its running selection until its next turn.
-            const botSelection = yield* botModelSelectionForThread(
-              botRepository,
-              attempt.providerThreadId,
-              thread?.modelSelection,
-            );
-            const modelSelection =
-              thread?.modelSelection !== undefined &&
-              botSelection !== undefined &&
-              !Equal.equals(botSelection, thread.modelSelection)
-                ? thread.modelSelection
-                : botSelection;
-            // Into the running turn. A run that is starting or waiting refuses a
-            // steer, so its update queues behind the run and stop_task cancels
-            // it by the steer message id.
-            const joinsTurn = yield* engine
-              .canSteer(attempt.providerThreadId)
-              .pipe(Effect.orElseSucceed(() => true));
-            yield* engine
-              .send({
-                threadId: attempt.providerThreadId,
-                messageId: personalTaskSteerMessageId(steerId),
-                text,
-                attachments: [],
-                mode: joinsTurn ? "steer" : "queue",
-                ...(modelSelection !== undefined ? { modelSelection } : {}),
-              })
-              .pipe(Effect.mapError((cause) => fail("Could not deliver the update.", cause)));
             yield* repository.insertResumeNote({
               noteId,
               taskId: task.taskId,
@@ -258,7 +286,7 @@ export const makeTaskSteering = (
               deliveredAt: now,
             });
             yield* recordWorkSteer(task, text);
-            return { outcome: joinsTurn ? ("steered" as const) : ("queued" as const), task, text };
+            return { outcome: delivered, task, text };
           }),
         ),
       )

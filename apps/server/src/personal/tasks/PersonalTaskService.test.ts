@@ -149,6 +149,19 @@ interface Harness {
   readonly statuses: Map<string, PersonalThreadStatus>;
   /** Native background work alive per chat, as PersonalEngine.liveTaskIds reports it. */
   readonly background: Map<string, Set<string>>;
+  /**
+   * What PersonalEngine.activitySignals reports beyond the default (the chat's
+   * newest message or session change): a later output time, such as a gate
+   * still printing, and the owner and chat waits.
+   */
+  readonly activity: Map<
+    string,
+    {
+      readonly lastOutputAt?: string;
+      readonly waitingOnOwner?: boolean;
+      readonly waitingOnChat?: boolean;
+    }
+  >;
   /** The provider's last context-size report per chat. */
   readonly contextTokens: Map<string, number>;
   /**
@@ -176,6 +189,7 @@ const makeHarness = (): Harness => ({
   projects: new Map(),
   statuses: new Map(),
   background: new Map(),
+  activity: new Map(),
   contextTokens: new Map(),
   queued: [],
   steered: [],
@@ -510,6 +524,29 @@ const makeEngine = (harness: Harness) =>
       activitiesByIds: () => Effect.succeed([]),
       workingSnapshot: () => Effect.succeed([]),
       liveTaskIds: (threadId) => Effect.sync(() => [...(harness.background.get(threadId) ?? [])]),
+      activitySignals: (threadIds) =>
+        Effect.sync(() =>
+          threadIds.flatMap((threadId) => {
+            const session = harness.sessions.get(threadId);
+            const rows = rowsFor(threadId);
+            if (session === undefined && rows.length === 0) return [];
+            const extra = harness.activity.get(threadId) ?? {};
+            const times = [
+              ...(session === undefined ? [] : [atMillis(session.updatedAt)]),
+              ...rows.map((row) => atMillis(row.updatedAt)),
+              ...(extra.lastOutputAt === undefined ? [] : [atMillis(extra.lastOutputAt)]),
+            ].filter((ms) => Number.isFinite(ms));
+            return [
+              {
+                threadId,
+                lastOutputAt:
+                  times.length === 0 ? null : new Date(Math.max(...times)).toISOString(),
+                waitingOnOwner: extra.waitingOnOwner === true,
+                waitingOnChat: extra.waitingOnChat === true,
+              },
+            ];
+          }),
+        ),
       shellSnapshot: () => Effect.succeed([]),
       threadShells: () => Effect.succeed([]),
       events: Stream.never,
@@ -3786,58 +3823,356 @@ it.effect(
   },
 );
 
-it.effect("a wait is told to the delegating lead once, and neither task is closed", () => {
+/** Collects the stuck alerts no lead could hear, as the push service receives them. */
+const collectStuckAlerts = Effect.gen(function* () {
+  const service = yield* PersonalTaskService.PersonalTaskService;
+  const alerts: Array<PersonalTaskService.PersonalTaskStuckAlert> = [];
+  yield* Effect.forkChild(
+    Stream.runForEach(service.stuckAlerts, (alert) =>
+      Effect.sync(() => {
+        alerts.push(alert);
+      }),
+    ),
+  );
+  yield* Effect.yieldNow;
+  yield* Effect.yieldNow;
+  return alerts;
+});
+
+/** A sweep, then a moment for the alert subscriber to run. */
+const sweepAndListen = Effect.gen(function* () {
+  yield* sweepNow;
+  yield* Effect.yieldNow;
+  yield* Effect.yieldNow;
+});
+
+/** A delegated child waiting on background work, under a lead parked on its children. */
+const delegatedBackgroundChild = (harness: Harness, key: string) =>
+  Effect.gen(function* () {
+    const service = yield* PersonalTaskService.PersonalTaskService;
+    const parent = yield* createRoot(`${key}-parent`);
+    const parentThread = threadOf(parent);
+    const parentTurn = yield* beginTurn(harness, parentThread);
+    const child = yield* service.delegate({
+      parentTaskId: parent.taskId,
+      targetBotId: botId("developer"),
+      brief: brief(`${key} child`),
+    });
+    yield* service.drain;
+    yield* endTurn(harness, parentThread, parentTurn, "Delegated it.");
+    expect((yield* reload(parent.taskId)).status).toBe("waiting_for_agent");
+    const childThread = threadOf(yield* reload(child.taskId));
+    const turnId = yield* beginClaudeTurn(harness, childThread);
+    yield* backgroundStarted(harness, childThread, `b-${key}`);
+    yield* endClaudeTurn(harness, childThread, turnId, "Started the gates.");
+    expect((yield* reload(child.taskId)).status).toBe("running");
+    return { parent, parentThread, child, childThread };
+  });
+
+it.effect(
+  "a gate that keeps printing is never reported stuck; once quiet, the parked lead is woken with the alert",
+  () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      yield* seedBots;
+      const repository = yield* PersonalTaskRepository.PersonalTaskRepository;
+      const alerts = yield* collectStuckAlerts;
+      const { parent, parentThread, child, childThread } = yield* delegatedBackgroundChild(
+        harness,
+        "stuck-gate",
+      );
+
+      // An hour of a gate printing every five minutes: never maybe stuck.
+      for (let step = 0; step < 12; step += 1) {
+        yield* TestClock.adjust("5 minutes");
+        harness.activity.set(childThread, {
+          lastOutputAt: DateTime.formatIso(yield* DateTime.now),
+        });
+        yield* sweepAndListen;
+        expect((yield* reload(child.taskId)).maybeStuckSince).toBeUndefined();
+      }
+      expect(alerts).toEqual([]);
+      expect(yield* repository.listUndeliveredNotes(parent.taskId)).toEqual([]);
+      expect((yield* reload(parent.taskId)).status).toBe("waiting_for_agent");
+
+      // The gate goes quiet. Nothing until the threshold.
+      const lastOutput = DateTime.formatIso(yield* DateTime.now);
+      yield* TestClock.adjust("19 minutes");
+      yield* sweepAndListen;
+      expect((yield* reload(child.taskId)).maybeStuckSince).toBeUndefined();
+      const startsBefore = startsOn(harness, parentThread).length;
+
+      yield* TestClock.adjust("1 minute");
+      yield* sweepAndListen;
+      const stuck = yield* reload(child.taskId);
+      expect(stuck.status).toBe("running");
+      expect(stuck.maybeStuckSince).toBe(lastOutput);
+      // The feed and lists carry the badge too.
+      const service = yield* PersonalTaskService.PersonalTaskService;
+      const listed = (yield* service.list({ rootTaskId: parent.taskId })).tasks.find(
+        (task) => task.taskId === child.taskId,
+      );
+      expect(listed?.maybeStuckSince).toBe(lastOutput);
+      // The lead is woken from waiting on its children and the alert opens its turn.
+      const starts = startsOn(harness, parentThread);
+      expect(starts).toHaveLength(startsBefore + 1);
+      const alertText = starts.at(-1)!.message.text;
+      expect(alertText).toContain(`task "stuck-gate child" (${child.taskId}) may be stuck`);
+      expect(alertText).toContain("no new output for 20 minutes while it waits on background work");
+      expect(alertText).toContain("Alert 1 of 3");
+      expect((yield* reload(parent.taskId)).status).toBe("running");
+      // The lead heard it, so Harout gets no push.
+      expect(alerts).toEqual([]);
+      // Output again clears the badge.
+      yield* TestClock.adjust("1 minute");
+      harness.activity.set(childThread, {
+        lastOutputAt: DateTime.formatIso(yield* DateTime.now),
+      });
+      yield* sweepAndListen;
+      expect((yield* reload(child.taskId)).maybeStuckSince).toBeUndefined();
+      expect((yield* reload(child.taskId)).status).toBe("running");
+    }).pipe(Effect.provide(makeLayer(harness)));
+  },
+);
+
+it.effect("stuck alerts repeat at most once per threshold and stop after three", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    yield* seedBots;
+    const alerts = yield* collectStuckAlerts;
+    // A root task has no lead: every alert goes to Harout.
+    const root = yield* createRoot("stuck-cap");
+    const thread = threadOf(root);
+    const turnId = yield* beginClaudeTurn(harness, thread);
+    yield* backgroundStarted(harness, thread, "b-cap");
+    yield* endClaudeTurn(harness, thread, turnId, "Waiting on the build.");
+    const quietSince = DateTime.formatIso(yield* DateTime.now);
+
+    const alertNumbers = () => alerts.map((alert) => alert.alert);
+    yield* TestClock.adjust("20 minutes");
+    yield* sweepAndListen;
+    // A second sweep at the same moment sends nothing twice.
+    yield* sweepAndListen;
+    expect(alertNumbers()).toEqual([1]);
+    expect(alerts[0]).toMatchObject({ attempt: 1, minutes: 20 });
+    expect(alerts[0]!.task.taskId).toBe(root.taskId);
+    expect(alerts[0]!.task.maybeStuckSince).toBe(quietSince);
+
+    yield* TestClock.adjust("19 minutes");
+    yield* sweepAndListen;
+    expect(alertNumbers()).toEqual([1]);
+    yield* TestClock.adjust("1 minute");
+    yield* sweepAndListen;
+    expect(alertNumbers()).toEqual([1, 2]);
+    expect(alerts[1]!.minutes).toBe(40);
+    yield* TestClock.adjust("20 minutes");
+    yield* sweepAndListen;
+    expect(alertNumbers()).toEqual([1, 2, 3]);
+
+    for (let step = 0; step < 6; step += 1) {
+      yield* TestClock.adjust("20 minutes");
+      yield* sweepAndListen;
+    }
+    expect(alertNumbers()).toEqual([1, 2, 3]);
+    // The badge stays and the task is never closed for being quiet.
+    const after = yield* reload(root.taskId);
+    expect(after.status).toBe("running");
+    expect(after.maybeStuckSince).toBe(quietSince);
+  }).pipe(Effect.provide(makeLayer(harness)));
+});
+
+it.effect("a task that ends is never reported stuck, and loses its badge", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    yield* seedBots;
+    const alerts = yield* collectStuckAlerts;
+
+    // Ends just before the threshold: no alert, ever.
+    const early = yield* createRoot("stuck-ends-early");
+    const earlyThread = threadOf(early);
+    const first = yield* beginClaudeTurn(harness, earlyThread);
+    yield* backgroundStarted(harness, earlyThread, "b-early");
+    yield* endClaudeTurn(harness, earlyThread, first, "Started the build.");
+    yield* TestClock.adjust("19 minutes");
+    yield* sweepAndListen;
+    yield* backgroundFinished(harness, earlyThread, "b-early");
+    const follow = yield* beginClaudeTurn(harness, earlyThread);
+    yield* endClaudeTurn(harness, earlyThread, follow, "Build passed.");
+    expect((yield* reload(early.taskId)).status).toBe("completed");
+    yield* TestClock.adjust("2 hours");
+    yield* sweepAndListen;
+    expect(alerts).toEqual([]);
+    expect((yield* reload(early.taskId)).maybeStuckSince).toBeUndefined();
+
+    // Reported once, then it ends: the badge goes and no further alert comes.
+    const late = yield* createRoot("stuck-ends-late");
+    const lateThread = threadOf(late);
+    const lateTurn = yield* beginClaudeTurn(harness, lateThread);
+    yield* backgroundStarted(harness, lateThread, "b-late");
+    yield* endClaudeTurn(harness, lateThread, lateTurn, "Started the deploy.");
+    yield* TestClock.adjust("20 minutes");
+    yield* sweepAndListen;
+    expect(alerts.map((alert) => alert.task.taskId)).toEqual([late.taskId]);
+    expect((yield* reload(late.taskId)).maybeStuckSince).toBeDefined();
+    const service = yield* PersonalTaskService.PersonalTaskService;
+    yield* service.cancel({ taskId: late.taskId });
+    yield* service.drain;
+    const cancelled = yield* reload(late.taskId);
+    expect(cancelled.status).toBe("cancelled");
+    expect(cancelled.maybeStuckSince).toBeUndefined();
+    yield* TestClock.adjust("2 hours");
+    yield* sweepAndListen;
+    expect(alerts.map((alert) => alert.task.taskId)).toEqual([late.taskId]);
+  }).pipe(Effect.provide(makeLayer(harness)));
+});
+
+it.effect("a lead parked on the owner is not woken; the stuck alert goes to Harout", () => {
   const harness = makeHarness();
   return Effect.gen(function* () {
     yield* seedBots;
     const service = yield* PersonalTaskService.PersonalTaskService;
     const repository = yield* PersonalTaskRepository.PersonalTaskRepository;
-    const parent = yield* createRoot("bg-notice-parent");
+    const alerts = yield* collectStuckAlerts;
+    const parent = yield* createRoot("stuck-owner-parent");
     const child = yield* service.delegate({
       parentTaskId: parent.taskId,
       targetBotId: botId("developer"),
-      brief: brief("Notice child"),
+      brief: brief("Owner child"),
     });
     yield* service.drain;
-    const childTask = yield* reload(child.taskId);
-    const thread = threadOf(childTask);
-
-    // The lead is parked waiting for the user while its child waits. The notice
-    // must reach it in a later turn but never wake it (a resume needs the user).
+    const childThread = threadOf(yield* reload(child.taskId));
+    // The lead is parked waiting for the user while its child waits.
     const parentThread = threadOf(parent);
     const parentTurn = yield* beginTurn(harness, parentThread);
     yield* service.waitForUser({ taskId: parent.taskId });
     yield* endTurn(harness, parentThread, parentTurn, "I need the API key first.");
     expect((yield* reload(parent.taskId)).status).toBe("waiting_for_user");
 
-    const turnId = yield* beginClaudeTurn(harness, thread);
-    yield* backgroundStarted(harness, thread, "b-gates");
-    yield* endClaudeTurn(harness, thread, turnId, "Started the gates.");
+    const turnId = yield* beginClaudeTurn(harness, childThread);
+    yield* backgroundStarted(harness, childThread, "b-owner");
+    yield* endClaudeTurn(harness, childThread, turnId, "Started the gates.");
+    yield* TestClock.adjust("20 minutes");
+    yield* sweepAndListen;
 
-    yield* TestClock.adjust(`${PersonalTaskService.PERSONAL_TASK_WAIT_NOTICE_MS - 60_000} millis`);
-    yield* sweepNow;
-    expect(yield* repository.listUndeliveredNotes(parent.taskId)).toHaveLength(0);
-
-    yield* TestClock.adjust("1 minute");
-    yield* sweepNow;
-    const notes = yield* repository.listUndeliveredNotes(parent.taskId);
-    expect(notes).toHaveLength(1);
-    expect(notes[0]!.noteId.startsWith("notice:")).toBe(true);
-    expect(notes[0]!.text).toContain("has been running 20 minutes waiting on background work");
-    expect(notes[0]!.text).toContain("It has not been closed");
-    // The notice is information for the lead; the child keeps running and the
-    // lead stays parked for the user, not woken by a notice.
-    expect((yield* reload(child.taskId)).status).toBe("running");
+    expect(alerts.map((alert) => [alert.task.taskId, alert.alert])).toEqual([[child.taskId, 1]]);
+    // Nothing for the lead: it cannot act until the owner answers it.
+    expect(yield* repository.listUndeliveredNotes(parent.taskId)).toEqual([]);
     expect((yield* reload(parent.taskId)).status).toBe("waiting_for_user");
     expect(yield* repository.listTasksAwaitingResume()).toEqual([]);
-
-    // One notice per attempt, however long the wait goes on.
-    yield* TestClock.adjust("30 minutes");
-    yield* sweepNow;
-    expect(yield* repository.listUndeliveredNotes(parent.taskId)).toHaveLength(1);
     expect((yield* reload(child.taskId)).status).toBe("running");
   }).pipe(Effect.provide(makeLayer(harness)));
 });
+
+it.effect("a running lead gets the stuck alert in its turn", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    yield* seedBots;
+    const service = yield* PersonalTaskService.PersonalTaskService;
+    const repository = yield* PersonalTaskRepository.PersonalTaskRepository;
+    const alerts = yield* collectStuckAlerts;
+    const parent = yield* createRoot("stuck-running-parent");
+    const parentThread = threadOf(parent);
+    yield* beginTurn(harness, parentThread);
+    const child = yield* service.delegate({
+      parentTaskId: parent.taskId,
+      targetBotId: botId("developer"),
+      brief: brief("Running child"),
+    });
+    yield* service.drain;
+    const childThread = threadOf(yield* reload(child.taskId));
+    const childTurn = yield* beginClaudeTurn(harness, childThread);
+    yield* backgroundStarted(harness, childThread, "b-running");
+    yield* endClaudeTurn(harness, childThread, childTurn, "Started the gates.");
+    // The lead's own turn keeps producing output; only the child is quiet.
+    for (let step = 0; step < 4; step += 1) {
+      yield* TestClock.adjust("5 minutes");
+      harness.activity.set(parentThread, {
+        lastOutputAt: DateTime.formatIso(yield* DateTime.now),
+      });
+      yield* sweepAndListen;
+    }
+
+    expect(harness.steered.filter((entry) => entry.threadId === parentThread)).toHaveLength(1);
+    expect(harness.steered.at(-1)!.text).toContain(`(${child.taskId}) may be stuck`);
+    // Recorded as delivered, so its next turn does not repeat it.
+    expect(yield* repository.listUndeliveredNotes(parent.taskId)).toEqual([]);
+    expect(alerts).toEqual([]);
+    expect((yield* reload(parent.taskId)).maybeStuckSince).toBeUndefined();
+  }).pipe(Effect.provide(makeLayer(harness)));
+});
+
+it.effect("a turn waiting on the owner or on another chat is not stuck while it waits", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    yield* seedBots;
+    const alerts = yield* collectStuckAlerts;
+    const root = yield* createRoot("stuck-approval");
+    const thread = threadOf(root);
+    yield* beginTurn(harness, thread);
+    harness.activity.set(thread, { waitingOnOwner: true });
+    for (let step = 0; step < 6; step += 1) {
+      yield* TestClock.adjust("10 minutes");
+      yield* sweepAndListen;
+    }
+    harness.activity.set(thread, { waitingOnChat: true });
+    for (let step = 0; step < 6; step += 1) {
+      yield* TestClock.adjust("10 minutes");
+      yield* sweepAndListen;
+    }
+    expect(alerts).toEqual([]);
+    expect((yield* reload(root.taskId)).maybeStuckSince).toBeUndefined();
+
+    // The quiet is counted from when the wait ended, not from the old output.
+    harness.activity.delete(thread);
+    yield* TestClock.adjust("19 minutes");
+    yield* sweepAndListen;
+    expect(alerts).toEqual([]);
+    yield* TestClock.adjust("1 minute");
+    yield* sweepAndListen;
+    expect(alerts.map((alert) => alert.alert)).toEqual([1]);
+  }).pipe(Effect.provide(makeLayer(harness)));
+});
+
+it.effect(
+  "stuck alerts follow their setting: off stops them, a shorter threshold reports sooner",
+  () => {
+    const harness = makeHarness();
+    const previous = process.env[PersonalTaskService.PERSONAL_TASK_STUCK_MINUTES_ENV];
+    return Effect.gen(function* () {
+      yield* seedBots;
+      const alerts = yield* collectStuckAlerts;
+      const root = yield* createRoot("stuck-setting");
+      const thread = threadOf(root);
+      const turnId = yield* beginClaudeTurn(harness, thread);
+      yield* backgroundStarted(harness, thread, "b-setting");
+      yield* endClaudeTurn(harness, thread, turnId, "Waiting on the build.");
+
+      process.env[PersonalTaskService.PERSONAL_TASK_STUCK_MINUTES_ENV] = "off";
+      yield* TestClock.adjust("3 hours");
+      yield* sweepAndListen;
+      expect(alerts).toEqual([]);
+      expect((yield* reload(root.taskId)).maybeStuckSince).toBeUndefined();
+
+      process.env[PersonalTaskService.PERSONAL_TASK_STUCK_MINUTES_ENV] = "0.5";
+      yield* sweepAndListen;
+      expect(alerts.map((alert) => alert.alert)).toEqual([1]);
+      yield* TestClock.adjust("30 seconds");
+      yield* sweepAndListen;
+      expect(alerts.map((alert) => alert.alert)).toEqual([1, 2]);
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (previous === undefined) {
+            delete process.env[PersonalTaskService.PERSONAL_TASK_STUCK_MINUTES_ENV];
+          } else {
+            process.env[PersonalTaskService.PERSONAL_TASK_STUCK_MINUTES_ENV] = previous;
+          }
+        }),
+      ),
+      Effect.provide(makeLayer(harness)),
+    );
+  },
+);
 
 it.effect(
   "a task whose own reply waits on the heavy-job lock stays running, takes a steer, and reports",

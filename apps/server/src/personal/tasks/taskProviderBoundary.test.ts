@@ -379,6 +379,7 @@ const makeEngine = (harness: Harness) =>
       activitiesByIds: () => Effect.succeed([]),
       workingSnapshot: () => Effect.succeed([]),
       liveTaskIds: () => Effect.succeed([]),
+      activitySignals: () => Effect.succeed([]),
       shellSnapshot: () => Effect.succeed([]),
       threadShells: () => Effect.succeed([]),
       events: Stream.never,

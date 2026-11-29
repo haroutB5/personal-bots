@@ -2,7 +2,7 @@ import type { PersonalProject, PersonalTask } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildRunningView, taskNowLine } from "./nowLine.ts";
+import { buildRunningView, taskNowLine, taskStuckLabel } from "./nowLine.ts";
 import { buildProjectCards } from "./projectCards.ts";
 import { buildWorkNow, buildWorkTimeline, type WorkChatTurn } from "./workTimeline.ts";
 
@@ -204,5 +204,59 @@ describe("taskNowLine", () => {
         nowMs: NOW,
       }),
     ).toEqual({ label: "Paused", line: "Usage limit · resumes 9:40" });
+  });
+});
+
+describe("taskStuckLabel", () => {
+  const stuckSince = (status: PersonalTask["status"], since: string | undefined) =>
+    ({ ...task({ id: "s", status }), maybeStuckSince: since }) as PersonalTask;
+
+  it("names how long a running task has been quiet", () => {
+    expect(taskStuckLabel(stuckSince("running", new Date(NOW - 25 * MIN).toISOString()), NOW)).toBe(
+      "Maybe stuck · 25 min",
+    );
+    expect(taskStuckLabel(stuckSince("running", new Date(NOW - 20 * MIN).toISOString()), NOW)).toBe(
+      "Maybe stuck · 20 min",
+    );
+    expect(taskStuckLabel(stuckSince("running", new Date(NOW - 3 * HOUR).toISOString()), NOW)).toBe(
+      "Maybe stuck · 3 h",
+    );
+  });
+
+  it("is null without the field, off running, for junk and for no task", () => {
+    expect(taskStuckLabel(stuckSince("running", undefined), NOW)).toBeNull();
+    const since = new Date(NOW - 25 * MIN).toISOString();
+    for (const status of ["waiting_for_agent", "completed", "failed", "cancelled"] as const) {
+      expect(taskStuckLabel(stuckSince(status, since), NOW)).toBeNull();
+    }
+    expect(taskStuckLabel(stuckSince("running", "soon"), NOW)).toBeNull();
+    expect(taskStuckLabel(undefined, NOW)).toBeNull();
+  });
+
+  it("replaces the working label on a goal row and keeps what the bot is doing", () => {
+    const quiet = {
+      ...task({ id: "q", status: "running" }),
+      maybeStuckSince: new Date(NOW - 25 * MIN).toISOString(),
+    } as PersonalTask;
+    expect(
+      taskNowLine({
+        task: quiet,
+        note: "Running the gates",
+        title: "Task q",
+        childBotNames: [],
+        queuePosition: null,
+        nowMs: NOW,
+      }),
+    ).toEqual({ label: "Maybe stuck · 25 min", line: "Running the gates", stuck: true });
+    expect(
+      taskNowLine({
+        task: task({ id: "w", status: "running" }),
+        note: undefined,
+        title: "Task w",
+        childBotNames: [],
+        queuePosition: null,
+        nowMs: NOW,
+      }),
+    ).toEqual({ label: "Working · 30 min", line: "Task w" });
   });
 });

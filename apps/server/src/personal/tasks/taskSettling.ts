@@ -32,12 +32,9 @@ import {
   backgroundCapNote,
   composeTaskReplies,
   statedWaitCapNote,
-  waitNoticeMinutes,
-  waitNoticeText,
   withNote,
 } from "./taskResultPolicy.ts";
 import { PROVIDER_SERVER_LOST_REASON } from "@t3tools/shared/orchestrationV2Timeline";
-import { PERSONAL_TASK_NOTICE_NOTE_PREFIX } from "./PersonalTaskRepository.ts";
 import { isMissingProviderConversationText } from "./missingProviderConversation.ts";
 import { isWaitingForUser, sessionIsAlive, sessionIsBusy } from "./taskSessionPolicy.ts";
 import type { TaskCore } from "./taskCore.ts";
@@ -192,44 +189,22 @@ export const makeTaskSettling = (core: TaskCore, dispatch: TaskDispatch) => {
   });
 
   /**
-   * A wait has run long enough that the delegating lead should know. It is a
-   * note on the lead's task, delivered in its next turn, and never closes
-   * either task: Harout's rule is that only the bot's own finish or failure,
-   * or the orchestrator, ends a task. A root task has no lead; the log line
-   * is all there is.
+   * A wait has run past the notice mark. Only a log line: telling someone is
+   * the stuck check's job (taskStuck.ts), which knows whether the wait is
+   * still producing output and reaches a lead that can hear it, or Harout. A
+   * note here reached a lead only at its next turn, which a lead parked on
+   * its children never had (23 Nov).
    */
-  const notifyWaitLead = Effect.fn("PersonalTaskService.notifyWaitLead")(function* (
+  const logLongWait = Effect.fn("PersonalTaskService.logLongWait")(function* (
     attempt: PersonalTaskAttempt,
     stated: boolean,
   ) {
-    const task = yield* repository.getTask(attempt.taskId);
-    if (Option.isNone(task)) return;
     const handoff = yield* repository.getHandoffByChild(attempt.taskId);
-    if (Option.isNone(handoff)) {
-      yield* Effect.logWarning("personal task still waiting; it has no delegating lead to tell", {
-        taskId: attempt.taskId,
-        threadId: attempt.providerThreadId,
-        statedWait: stated,
-      });
-      return;
-    }
-    yield* repository.insertResumeNote({
-      noteId: `${PERSONAL_TASK_NOTICE_NOTE_PREFIX}waiting:${attempt.taskId}:${attempt.attempt}`,
-      taskId: handoff.value.parentTaskId,
-      text: waitNoticeText({
-        title: task.value.title,
-        taskId: attempt.taskId,
-        minutes: waitNoticeMinutes(),
-        stated,
-      }),
-      restartSession: false,
-      createdAt: yield* DateTime.now,
-    });
-    yield* Effect.logWarning("personal task still waiting; told its delegating lead", {
+    yield* Effect.logWarning("personal task still waiting", {
       taskId: attempt.taskId,
-      parentTaskId: handoff.value.parentTaskId,
       threadId: attempt.providerThreadId,
       statedWait: stated,
+      parentTaskId: Option.isSome(handoff) ? handoff.value.parentTaskId : null,
     });
   });
 
@@ -303,14 +278,7 @@ export const makeTaskSettling = (core: TaskCore, dispatch: TaskDispatch) => {
         });
       }
       if (step.noticeDue) {
-        yield* notifyWaitLead(attempt, step.stated).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("personal task could not tell its delegating lead it is waiting", {
-              taskId: attempt.taskId,
-              cause: Cause.pretty(cause),
-            }),
-          ),
-        );
+        yield* logLongWait(attempt, step.stated).pipe(Effect.ignoreCause({ log: true }));
       }
       if (step.publishPreview) {
         yield* publishWaitingPreview(attempt, step.state).pipe(

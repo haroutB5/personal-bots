@@ -24,7 +24,11 @@ import {
   type WorkTimeline,
   type WorkTone,
 } from "@hbots/personal-client/work/workTimeline";
-import { buildRunningView, type GoalNowRow } from "@hbots/personal-client/work/nowLine";
+import {
+  buildRunningView,
+  taskStuckLabel,
+  type GoalNowRow,
+} from "@hbots/personal-client/work/nowLine";
 import { buildProjectCards, goalChatMap } from "@hbots/personal-client/work/projectCards";
 import { taskDisplayTitle } from "@hbots/personal-client/work/taskPresentation";
 import { buildWorkDigest } from "@hbots/personal-client/work/workDigest";
@@ -50,7 +54,7 @@ import type { NativePersonal } from "../personal/nativePersonalClient";
 import { useBotShells } from "../personal/useBotShells";
 import { SheetAction, SheetShell } from "../sheets/SheetShell";
 import { tokens } from "../shell/tokens";
-import { EmptyText, ScreenScroll, SmallBotAvatar } from "../tasks/TaskUi";
+import { EmptyText, ScreenScroll, SmallBotAvatar, StuckPill } from "../tasks/TaskUi";
 import { useWorkingThreads } from "../working/useWorkingThreads";
 import { ProjectCards } from "./ProjectCards";
 import { ProjectSheet } from "./ProjectSheet";
@@ -231,12 +235,15 @@ function NowRow({
   bar,
   bot,
   status,
+  stuck = false,
   helper,
   onSelect,
 }: {
   readonly bar: WorkBar;
   readonly bot: PersonalBot | undefined;
   readonly status: string;
+  /** The status is the "Maybe stuck" badge, drawn as a warning pill. */
+  readonly stuck?: boolean;
   readonly helper: boolean;
   readonly onSelect: (barId: string) => void;
 }) {
@@ -256,12 +263,16 @@ function NowRow({
           <Text style={styles.nowBot} numberOfLines={1} maxFontSizeMultiplier={1.3}>
             {name}
           </Text>
-          <Text
-            style={[styles.nowStatus, { color: TONE_COLOR[bar.tone] }]}
-            maxFontSizeMultiplier={1.3}
-          >
-            {status}
-          </Text>
+          {stuck ? (
+            <StuckPill label={status} testID={`work-now-stuck-${bar.id}`} />
+          ) : (
+            <Text
+              style={[styles.nowStatus, { color: TONE_COLOR[bar.tone] }]}
+              maxFontSizeMultiplier={1.3}
+            >
+              {status}
+            </Text>
+          )}
         </View>
         <Text style={styles.nowTitle} numberOfLines={1} maxFontSizeMultiplier={1.3}>
           {bar.title}
@@ -470,6 +481,8 @@ export function WorkScreen({
       }),
     [view, tasks, projectSummary, working.notes, chatTitles, botMap, now],
   );
+  const stuckLabelOf = (bar: WorkBar) =>
+    bar.taskId === null ? null : taskStuckLabel(tasks?.get(bar.taskId), timeline.nowMs);
   // With goals on screen, an empty "Not in a goal" group says nothing.
   const looseHidden = projectSummary.cards.length > 0 && running.loose.length === 0;
   const projectCard =
@@ -622,27 +635,35 @@ export function WorkScreen({
                   No bot is working right now.
                 </Text>
               ) : (
-                running.loose.map((row) => (
-                  <View key={row.key} style={styles.group} testID={`work-running-${row.key}`}>
-                    <NowRow
-                      bar={row.lead}
-                      bot={botMap.get(row.lead.botId)}
-                      status={workBarTimeLabel(row.lead, timeline.nowMs)}
-                      helper={false}
-                      onSelect={setSelectedId}
-                    />
-                    {row.helpers.map((helper) => (
+                running.loose.map((row) => {
+                  const leadStuck = stuckLabelOf(row.lead);
+                  return (
+                    <View key={row.key} style={styles.group} testID={`work-running-${row.key}`}>
                       <NowRow
-                        key={helper.id}
-                        bar={helper}
-                        bot={botMap.get(helper.botId)}
-                        status={workBarTimeLabel(helper, timeline.nowMs)}
-                        helper
+                        bar={row.lead}
+                        bot={botMap.get(row.lead.botId)}
+                        status={leadStuck ?? workBarTimeLabel(row.lead, timeline.nowMs)}
+                        stuck={leadStuck !== null}
+                        helper={false}
                         onSelect={setSelectedId}
                       />
-                    ))}
-                  </View>
-                ))
+                      {row.helpers.map((helper) => {
+                        const helperStuck = stuckLabelOf(helper);
+                        return (
+                          <NowRow
+                            key={helper.id}
+                            bar={helper}
+                            bot={botMap.get(helper.botId)}
+                            status={helperStuck ?? workBarTimeLabel(helper, timeline.nowMs)}
+                            stuck={helperStuck !== null}
+                            helper
+                            onSelect={setSelectedId}
+                          />
+                        );
+                      })}
+                    </View>
+                  );
+                })
               )}
             </>
           )}
