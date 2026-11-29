@@ -2,7 +2,7 @@ import type { DeviceHostSummary } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "@effect/vitest";
 
-import { agentDeviceQuickStart, pngDimensions, resolveHostId } from "./handlers.ts";
+import { agentDeviceQuickStart, closeNote, pngDimensions, resolveHostId } from "./handlers.ts";
 
 const device = {
   hostId: "local",
@@ -101,5 +101,34 @@ describe("device tool helpers", () => {
     new DataView(png.buffer).setUint32(20, 2556);
     expect(pngDimensions(png)).toEqual({ width: 1179, height: 2556 });
     expect(pngDimensions(new Uint8Array([1, 2, 3]))).toEqual({ width: 0, height: 0 });
+  });
+});
+
+describe("closeNote", () => {
+  it("says a close with nothing open was a no-op", () => {
+    expect(closeNote({ closed: 0, notConfirmed: [] }, "emulator-5554")).toBe(
+      "emulator-5554 was not open in this thread; nothing to close.",
+    );
+    expect(closeNote({ closed: 0, notConfirmed: [] })).toBe(
+      "No device was open in this thread; nothing to close.",
+    );
+  });
+
+  it("confirms a clean close", () => {
+    expect(closeNote({ closed: 1, notConfirmed: [] }, "emulator-5554")).toBe(
+      "Closed emulator-5554.",
+    );
+  });
+
+  it("names an unconfirmed step and tells the agent not to retry", () => {
+    const note = closeNote(
+      {
+        closed: 1,
+        notConfirmed: [{ deviceId: "emulator-5554", step: "shutdown", reason: "hub offline" }],
+      },
+      "emulator-5554",
+    );
+    expect(note).toContain("did not confirm the power-off of emulator-5554 (hub offline)");
+    expect(note).toContain("do not retry the close");
   });
 });

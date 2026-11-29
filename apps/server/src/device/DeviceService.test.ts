@@ -1914,6 +1914,56 @@ describe("agent session release on close", () => {
     }),
   );
 
+  it.effect.each(["reject", "http_error", "malformed"] as const)(
+    "a best-effort close ends the session when the release fails on %s, and repeats cleanly",
+    (failure) =>
+      Effect.gen(function* () {
+        const { service, closedSessions } = yield* fixture(
+          Effect.void,
+          undefined,
+          false,
+          undefined,
+          false,
+          undefined,
+          { onClose: Effect.succeed(failure) },
+        );
+        yield* service.configure({ enabled: true, agentAccessEnabled: true });
+        const threadId = ThreadId.make("best-effort");
+        const session = yield* openClaim(service, threadId);
+        const first = yield* service.close({ threadId }, { bestEffort: true });
+        expect(first).toEqual({
+          closed: 1,
+          notConfirmed: [
+            { deviceId: session.deviceId, step: "release", reason: expect.any(String) },
+          ],
+        });
+        expect((yield* service.state).sessions).toHaveLength(0);
+        const again = yield* service.close({ threadId }, { bestEffort: true });
+        expect(again).toEqual({ closed: 0, notConfirmed: [] });
+        expect(closedSessions).toHaveLength(1);
+      }),
+  );
+
+  it.effect("a best-effort shutdown the hub does not confirm still ends the session", () =>
+    Effect.gen(function* () {
+      const { service, connection } = yield* fixture();
+      yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      const threadId = ThreadId.make("best-effort-shutdown");
+      const session = yield* openClaim(service, threadId);
+      connection.failShutdown = true;
+      const result = yield* service.close({ threadId, shutdown: true }, { bestEffort: true });
+      expect(result.closed).toBe(1);
+      expect(result.notConfirmed).toEqual([
+        { deviceId: session.deviceId, step: "shutdown", reason: expect.any(String) },
+      ]);
+      expect((yield* service.state).sessions).toHaveLength(0);
+      expect(yield* service.close({ threadId, shutdown: true }, { bestEffort: true })).toEqual({
+        closed: 0,
+        notConfirmed: [],
+      });
+    }),
+  );
+
   it.effect("releases the post-boot agentTarget session for a cold Android AVD", () =>
     Effect.gen(function* () {
       const { service, closedSessions } = yield* fixture();

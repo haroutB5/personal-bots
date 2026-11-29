@@ -84,9 +84,9 @@ export const DeviceScreenshotTool = Tool.make("device_screenshot", {
 
 const DeviceCloseTool = Tool.make("device_close", {
   description:
-    "Remove a device from this thread's Device panel. `shutdown=true` also turns it off.",
+    "Remove a device from this thread's Device panel. `shutdown=true` also turns it off. Safe to repeat: closing a device that is already closed or gone succeeds.",
   parameters: DeviceToolCloseInput,
-  success: Schema.Record(Schema.String, Schema.Never),
+  success: Schema.Struct({ note: Schema.optional(Schema.String) }),
   failure: DeviceToolFailure,
   dependencies,
 })

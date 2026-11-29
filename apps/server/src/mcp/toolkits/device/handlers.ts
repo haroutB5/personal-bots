@@ -120,6 +120,24 @@ export const resolveHostId = Effect.fn("handlers.resolveHostId")(function* (
 const hostName = (host: { readonly id: DeviceHostId; readonly label?: string | undefined }) =>
   host.label === undefined ? `hostId ${host.id}` : `'${host.label}' (hostId ${host.id})`;
 
+/**
+ * A close always ends with the device off this thread's panel, so it succeeds
+ * on a retry, after the emulator died, or when nothing was open; the note says
+ * which, and names a power-off the hub did not confirm instead of failing.
+ */
+export const closeNote = (result: DeviceService.DeviceCloseResult, deviceId?: string): string => {
+  const subject = deviceId ?? "device";
+  if (result.closed === 0) {
+    return deviceId === undefined
+      ? "No device was open in this thread; nothing to close."
+      : `${deviceId} was not open in this thread; nothing to close.`;
+  }
+  const [first] = result.notConfirmed;
+  if (first === undefined) return `Closed ${subject}.`;
+  const what = first.step === "shutdown" ? "power-off" : "session release";
+  return `Closed ${subject}. The device helper did not confirm the ${what} of ${first.deviceId} (${first.reason}); it is most likely already gone. Call device_list to check, and do not retry the close.`;
+};
+
 const mapLocateErrors = <A, R>(
   effect: Effect.Effect<
     A,
@@ -371,13 +389,16 @@ const handlers = {
               .locateSession({ threadId: scope.thread.threadId, deviceId, hostId: inputHostId })
               .pipe(mapLocateErrors);
       const hostId = Option.isSome(open) ? open.value.hostId : inputHostId;
-      yield* devices.close({
-        threadId: scope.thread.threadId,
-        ...(hostId === undefined ? {} : { hostId }),
-        ...(deviceId === undefined ? {} : { deviceId }),
-        ...(input.shutdown === undefined ? {} : { shutdown: input.shutdown }),
-      });
-      return {};
+      const result = yield* devices.close(
+        {
+          threadId: scope.thread.threadId,
+          ...(hostId === undefined ? {} : { hostId }),
+          ...(deviceId === undefined ? {} : { deviceId }),
+          ...(input.shutdown === undefined ? {} : { shutdown: input.shutdown }),
+        },
+        { bestEffort: true },
+      );
+      return { note: closeNote(result, deviceId) };
     }).pipe(Effect.mapError(toolError)),
   ),
 } satisfies McpToolAccess.Handlers<typeof DeviceToolkit.tools>;

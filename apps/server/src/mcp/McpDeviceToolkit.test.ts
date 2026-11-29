@@ -133,7 +133,7 @@ const layerDeviceServiceMock = Layer.mock(DeviceService.DeviceService)({
         : Option.none(),
     ),
   screenshot: () => Effect.succeed({ device, png }),
-  close: () => Effect.void,
+  close: () => Effect.succeed({ closed: 1, notConfirmed: [] }),
   testHost: () => Effect.die("not used"),
   // As for an EAS device, agent-device knows the device by a different id than T3.
   agentTarget: () =>
@@ -444,6 +444,7 @@ describe("device targeting across hosts", () => {
       close: (input) =>
         Effect.sync(() => {
           closed.push({ hostId: input.hostId, deviceId: input.deviceId });
+          return { closed: 1, notConfirmed: [] };
         }),
       agentTarget: () =>
         Effect.succeed({
