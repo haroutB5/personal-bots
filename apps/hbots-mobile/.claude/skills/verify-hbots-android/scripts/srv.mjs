@@ -49,6 +49,9 @@ const env = () => ({
   // on scripts/personal/throwaway-server.ps1: a delegated task must start (flow 14, 1.67.55).
   // VERIFY_SCHEDULERS=off turns them off.
   ...(process.env.VERIFY_SCHEDULERS === "off" ? { T3CODE_PERSONAL_SCHEDULERS: "off" } : {}),
+  // VERIFY_PB_PERF_OFF is the throwaway server's PB_PERF_OFF, so one APK can be run with a server
+  // kill switch on and off (the android- names reach the phone through client-compat).
+  ...(process.env.VERIFY_PB_PERF_OFF ? { PB_PERF_OFF: process.env.VERIFY_PB_PERF_OFF } : {}),
   T3CODE_PERSONAL_BROWSER_HEADLESS: "1",
   HBOTS_REBOOT_DRY_RUN: "1",
   T3CODE_AUTO_CONNECT: "false",
