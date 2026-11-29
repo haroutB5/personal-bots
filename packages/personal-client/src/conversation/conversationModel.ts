@@ -13,6 +13,7 @@ import type {
 import type { OrchestrationLatestTurn } from "../bots/threadShell.ts";
 import type { OrchestrationThreadActivity } from "./wireTypes.ts";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { explainSystemFailure } from "@t3tools/shared/systemFailure";
 import { classifyTurnFailure, isRefusedTurnInput } from "@t3tools/shared/turnFailure";
 
 import { formatContextWindowTokens } from "./contextWindowTokens.ts";
@@ -252,6 +253,12 @@ export function friendlyTurnError(
       : withoutStack.length > DETAIL_MAX
         ? `${withoutStack.slice(0, DETAIL_MAX)}…`
         : withoutStack;
+
+  // A failure of the laptop itself (a crashing systemctl, a full or
+  // read-only disk) names that cause and the next step, whatever the provider
+  // wrapped it in.
+  const system = explainSystemFailure(raw);
+  if (system !== null) return { message: system.message, detail };
 
   // The same reading the server retries on, so the chat can never call a
   // failure transient that the server calls a refusal, or the other way round.

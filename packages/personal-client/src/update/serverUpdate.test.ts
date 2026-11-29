@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  laptopHealthLines,
+  newestLaptopHealth,
+  parseLaptopHealth,
+  parseLaptopHealthCheck,
   parseServerUpdate,
   serverUpdatePollMs,
   visibleServerUpdate,
@@ -107,5 +111,125 @@ describe("the server update status", () => {
     expect(serverUpdatePollMs(answer("live_verified"), true)).toBe(60_000);
     expect(serverUpdatePollMs(null, true)).toBe(60_000);
     expect(serverUpdatePollMs(answer("activating"), false)).toBe(5_000);
+  });
+});
+
+const CRASH = {
+  id: "service_manager",
+  label: "Service manager",
+  summary: "The laptop's system service manager is crashing (systemctl). Restart the laptop.",
+};
+
+describe("the laptop health banner", () => {
+  it("rides the update status answer, absent from older servers", () => {
+    const idle = parseServerUpdate({
+      phase: null,
+      version: null,
+      previousVersion: null,
+      updatedAt: null,
+      waiting: null,
+      health: { checkedAt: "2026-11-23T09:00:00.000Z", failing: [CRASH] },
+    });
+    expect(idle?.health).toEqual({
+      checkedAtMs: Date.parse("2026-11-23T09:00:00.000Z"),
+      failing: [CRASH],
+    });
+    // No update is running, so the update banner says nothing; the laptop banner still can.
+    expect(
+      visibleServerUpdate({ update: idle, answeredAtMs: NOW, reachable: true, nowMs: NOW }),
+    ).toBeNull();
+    expect(answer("live_verified").health).toBeNull();
+  });
+
+  it("keeps only well-formed problems, each at most once, and bounds every field", () => {
+    const parsed = parseLaptopHealth({
+      checkedAt: "not a time",
+      failing: [
+        CRASH,
+        { ...CRASH, summary: "again" },
+        { id: "Disk Space", label: "Disk space", summary: "Full." },
+        { id: "disk_space", label: "", summary: "Full." },
+        { id: "crashes", label: "Crashes", summary: 42 },
+        "nonsense",
+        null,
+        { id: "failed_units", label: "x".repeat(90), summary: ` ${"y".repeat(500)} ` },
+      ],
+    });
+    expect(parsed?.checkedAtMs).toBeNull();
+    expect(parsed?.failing.map((problem) => problem.id)).toEqual([
+      "service_manager",
+      "failed_units",
+    ]);
+    expect(parsed?.failing[1]?.label).toHaveLength(40);
+    expect(parsed?.failing[1]?.summary).toHaveLength(300);
+    const many = parseLaptopHealth({
+      failing: Array.from({ length: 30 }, (_, index) => ({
+        id: `check_${String.fromCharCode(97 + (index % 26))}${index >= 26 ? "x" : ""}`,
+        label: "L",
+        summary: "S",
+      })),
+    });
+    expect(many?.failing).toHaveLength(5);
+    for (const damaged of [null, "x", [], { failing: "no" }, {}]) {
+      expect(parseLaptopHealth(damaged)).toBeNull();
+    }
+  });
+
+  it("reads the check-again answer down to its failing checks", () => {
+    expect(
+      parseLaptopHealthCheck({
+        report: {
+          checkedAt: "2026-11-23T09:05:00.000Z",
+          status: "fail",
+          durationMs: 40,
+          checks: [
+            { ...CRASH, status: "fail", fingerprint: "crash" },
+            {
+              id: "disk_space",
+              label: "Disk space",
+              summary: "Low.",
+              status: "warn",
+              fingerprint: "",
+            },
+          ],
+        },
+      }),
+    ).toEqual({ checkedAtMs: Date.parse("2026-11-23T09:05:00.000Z"), failing: [CRASH] });
+    expect(
+      parseLaptopHealthCheck({ report: { checkedAt: "2026-11-23T09:05:00.000Z", checks: [] } })
+        ?.failing,
+    ).toEqual([]);
+    // The server could not finish a check: not "healthy".
+    expect(parseLaptopHealthCheck({ report: null })).toBeNull();
+    expect(parseLaptopHealthCheck("oops")).toBeNull();
+  });
+
+  it("shows a fresh check at once, and a later poll after it", () => {
+    const polled = { checkedAtMs: 1_000, failing: [CRASH] };
+    const checked = { checkedAtMs: 2_000, failing: [] };
+    expect(newestLaptopHealth(polled, checked)).toBe(checked);
+    expect(newestLaptopHealth({ checkedAtMs: 3_000, failing: [CRASH] }, checked)?.failing).toEqual([
+      CRASH,
+    ]);
+    expect(newestLaptopHealth(polled, null)).toBe(polled);
+    expect(newestLaptopHealth(undefined, checked)).toBe(checked);
+    expect(newestLaptopHealth(null, null)).toBeNull();
+  });
+
+  it("says what broke and what to do, and counts the rest", () => {
+    expect(laptopHealthLines({ checkedAtMs: null, failing: [CRASH] })).toEqual({
+      title: "Laptop problem",
+      detail: CRASH.summary,
+      key: `service_manager:${CRASH.summary}`,
+    });
+    const two = laptopHealthLines({
+      checkedAtMs: null,
+      failing: [CRASH, { id: "disk_space", label: "Disk space", summary: "Full." }],
+    });
+    expect(two?.title).toBe("2 laptop problems");
+    expect(two?.detail).toBe(`${CRASH.summary} Also: disk space.`);
+    expect(laptopHealthLines({ checkedAtMs: null, failing: [] })).toBeNull();
+    expect(laptopHealthLines(null)).toBeNull();
+    expect(laptopHealthLines(undefined)).toBeNull();
   });
 });

@@ -211,6 +211,55 @@ it.effect("content hides the text and the question while the bot hides previews"
   }).pipe(Effect.provide(layerFor(harness)));
 });
 
+it.effect(
+  "a laptop notice from no bot shows its text, and cannot be replied to or answered",
+  () => {
+    // Previews hidden for the bots: a notice from none of them still shows.
+    const harness = newHarness({ hidePreviews: true });
+    return Effect.gen(function* () {
+      const actions = yield* setup;
+      const sql = yield* SqlClient.SqlClient;
+      const text =
+        "The laptop's system service manager is crashing (systemctl). Restart the laptop.";
+      yield* makeFcmTokenStore(sql).recordNotification(
+        {
+          notificationId: "system-health:n1",
+          kind: "system",
+          botId: "",
+          threadId: "",
+          requestId: null,
+          body: text,
+        },
+        ["owner"],
+      );
+      expect(Option.getOrNull(yield* actions.content(pick("system-health:n1")))).toEqual({
+        notificationId: "system-health:n1",
+        kind: "system",
+        botId: "",
+        threadId: "",
+        text,
+        question: null,
+      });
+      expect(
+        yield* actions.reply({
+          ...pick("system-health:n1"),
+          commandId: "cmd-sys-reply",
+          text: "ok",
+        }),
+      ).toEqual({ _tag: "Refused", reason: "not-a-question" });
+      expect(
+        yield* actions.answer({
+          ...pick("system-health:n1"),
+          commandId: "cmd-sys-answer",
+          choice: "ok",
+        }),
+      ).toEqual({ _tag: "Refused", reason: "not-a-question" });
+      expect(harness.sent).toHaveLength(0);
+      expect(harness.dispatched).toHaveLength(0);
+    }).pipe(Effect.provide(layerFor(harness)));
+  },
+);
+
 it.effect("content, reply and answer treat another user's notification as not found", () => {
   const harness = newHarness();
   return Effect.gen(function* () {
@@ -368,6 +417,7 @@ it.effect("answer refuses each request kind that needs the app, and never respon
     ["chat-reply", "not-a-question"],
     ["failure", "not-a-question"],
     ["task", "not-a-question"],
+    ["system", "not-a-question"],
   ];
   return Effect.gen(function* () {
     const actions = yield* setup;

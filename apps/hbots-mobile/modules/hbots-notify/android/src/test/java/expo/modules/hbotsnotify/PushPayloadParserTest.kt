@@ -17,7 +17,7 @@ class PushPayloadParserTest {
   }
 
   @Test fun everyServerKindHasARow() {
-    val wire = listOf("question", "approval", "sign-in", "secret", "chat-reply", "failure", "task", "test")
+    val wire = listOf("question", "approval", "sign-in", "secret", "chat-reply", "failure", "task", "test", "system")
     assertEquals(wire.sorted(), PushKind.values().map { it.wire }.sorted())
     wire.forEach { assertTrue(PushPayloadParser.parse(data(kind = it)) is PayloadResult.Accepted) }
   }
@@ -55,6 +55,12 @@ class PushPayloadParserTest {
     val parsed = accepted(data(kind = "test", botId = "", threadId = ""))
     assertEquals(PushKind.TEST, parsed.kind)
     assertEquals("bad chat id", rejected(data(kind = "test", botId = "a/b", threadId = "")))
+  }
+
+  @Test fun aLaptopNoticeNeedsNoChat() {
+    val parsed = accepted(data(kind = "system", botId = "", threadId = ""))
+    assertEquals(PushKind.SYSTEM, parsed.kind)
+    assertEquals("bad chat id", rejected(data(kind = "system", botId = "", threadId = "t/1")))
   }
 
   @Test fun extraFieldsAreIgnored() {

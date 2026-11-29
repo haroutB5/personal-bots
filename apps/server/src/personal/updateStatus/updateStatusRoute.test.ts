@@ -18,6 +18,8 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { EnvironmentAuth, ServerAuthMissingCredentialError } from "../../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../../config.ts";
+import { PersonalSystemHealth } from "../health/PersonalSystemHealth.ts";
+import type { SystemHealthReport } from "../health/systemHealthPolicy.ts";
 import {
   PERSONAL_UPDATE_STATUS_PATH,
   makePersonalUpdateStatusRouteLayer,
@@ -47,6 +49,8 @@ const fixture = async (options: {
   cacheMs?: number;
   flatRoot?: boolean;
   liveVersion?: string | null;
+  /** Provides the health check with this as its newest report. */
+  health?: { latest: SystemHealthReport | null };
 }): Promise<Fixture> => {
   const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "hbots-update-status-"));
   roots.push(home);
@@ -68,6 +72,15 @@ const fixture = async (options: {
     makePersonalUpdateStatusRouteLayer(
       options.cacheMs === undefined ? {} : { cacheMs: options.cacheMs },
     ).pipe(
+      Layer.provideMerge(
+        options.health === undefined
+          ? Layer.empty
+          : Layer.succeed(PersonalSystemHealth, {
+              start: () => Effect.void,
+              latest: Effect.sync(() => options.health!.latest),
+              checkNow: Effect.die("the update status must never run a check"),
+            }),
+      ),
       Layer.provideMerge(
         Layer.succeed(ServerConfig.ServerConfig, {
           baseDir,
@@ -105,6 +118,67 @@ const writeResult = async (dir: string, name: string, body: unknown, mtimeMs?: n
 };
 
 describe("the update status the phone polls", () => {
+  it("carries the laptop's failing checks for the banner, from memory and never cached", async () => {
+    const report: SystemHealthReport = {
+      checkedAt: "2026-11-23T09:00:00.000Z",
+      status: "fail",
+      durationMs: 40,
+      checks: [
+        {
+          id: "service_manager",
+          status: "fail",
+          label: "Service manager",
+          summary:
+            "The laptop's system service manager is crashing (systemctl). Restart the laptop.",
+          fingerprint: "crash",
+        },
+        { id: "disk_space", status: "warn", label: "Disk space", summary: "Low.", fingerprint: "" },
+        { id: "crashes", status: "ok", label: "Crashes", summary: "None.", fingerprint: "" },
+      ],
+    };
+    const health: { latest: SystemHealthReport | null } = { latest: null };
+    const { handler } = await fixture({ auth: [AuthOrchestrationReadScope], health });
+    // Before the first check: no key at all.
+    const before = (await (await handler(get(PERSONAL_UPDATE_STATUS_PATH))).json()) as Record<
+      string,
+      unknown
+    >;
+    expect(before).toEqual({
+      phase: null,
+      version: null,
+      previousVersion: null,
+      updatedAt: null,
+      waiting: null,
+    });
+    // Inside the 5 s cache window the release view is reused, the health is not.
+    health.latest = report;
+    const body = (await (await handler(get(PERSONAL_UPDATE_STATUS_PATH))).json()) as Record<
+      string,
+      unknown
+    >;
+    expect(body.health).toEqual({
+      checkedAt: "2026-11-23T09:00:00.000Z",
+      failing: [
+        {
+          id: "service_manager",
+          label: "Service manager",
+          summary:
+            "The laptop's system service manager is crashing (systemctl). Restart the laptop.",
+        },
+      ],
+    });
+    expect(body.phase).toBeNull();
+  });
+
+  it("answers without a health key where no health check runs", async () => {
+    const { handler } = await fixture({ auth: [AuthOrchestrationReadScope] });
+    const body = (await (await handler(get(PERSONAL_UPDATE_STATUS_PATH))).json()) as Record<
+      string,
+      unknown
+    >;
+    expect("health" in body).toBe(false);
+  });
+
   it("answers with the newest run's phase, the target version and the version still live", async () => {
     const { handler, dropDir } = await fixture({ auth: [AuthOrchestrationReadScope] });
     await writeResult(dropDir, "restart-1.66.34-result.json", {

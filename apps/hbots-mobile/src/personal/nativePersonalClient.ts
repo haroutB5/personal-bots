@@ -46,8 +46,12 @@ import { Atom } from "effect/reactivity";
 import { useEffect, useState } from "react";
 
 import {
+  LAPTOP_HEALTH_CHECK_PATH,
+  LAPTOP_HEALTH_CHECK_TIMEOUT_MS,
+  parseLaptopHealthCheck,
   parseServerUpdate,
   SERVER_UPDATE_PATH,
+  type LaptopHealth,
   type ServerUpdate,
 } from "@hbots/personal-client/update/serverUpdate";
 
@@ -182,6 +186,8 @@ export interface NativePersonal {
   readonly openPerformanceStream: OpenPerformanceStream;
   /** Where a server update is; null when the server did not answer. */
   readonly readServerUpdate: () => Promise<ServerUpdate | null>;
+  /** Runs the laptop health check now; null when it could not be checked. */
+  readonly checkLaptopHealth: () => Promise<LaptopHealth | null>;
   /** The phone link carries the owner's `environment:maintain`, so Settings shows Restart laptop. */
   readonly canRestartLaptop: boolean;
   /** Asks the server to restart the laptop (see settings/restartLaptopModel.ts). */
@@ -649,6 +655,23 @@ export function createNativePersonal(
         );
         if (!response.ok) return null;
         return parseServerUpdate(await response.json());
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    checkLaptopHealth: async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), LAPTOP_HEALTH_CHECK_TIMEOUT_MS);
+      try {
+        const response = await authorizedFetch(
+          stored,
+          new URL(LAPTOP_HEALTH_CHECK_PATH, stored.httpBaseUrl),
+          { method: "POST", cache: "no-store", signal: controller.signal },
+        );
+        if (!response.ok) return null;
+        return parseLaptopHealthCheck(await response.json());
       } catch {
         return null;
       } finally {

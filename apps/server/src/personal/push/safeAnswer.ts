@@ -57,6 +57,7 @@ const REFUSAL_BY_KIND: Readonly<Record<PhonePushKind, InlineRefusal | null>> = {
   failure: "not-a-question",
   task: "not-a-question",
   test: "not-a-question",
+  system: "not-a-question",
 };
 
 /** Whether a notification of this kind can be answered from the phone at all. */

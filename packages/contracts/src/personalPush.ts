@@ -157,7 +157,10 @@ export type PersonalPushFcmUnregisterInput = typeof PersonalPushFcmUnregisterInp
 
 /**
  * What a phone push is about. The first four are a bot waiting on the owner
- * (the request kind), the rest are information only.
+ * (the request kind), the rest are information only. `test` and `system` (a
+ * problem with the laptop itself, from the health check) belong to no bot or
+ * chat: their botId and threadId are empty. A phone that predates a kind drops
+ * its pushes as unknown, so adding one never breaks an older app.
  */
 export const PhonePushKind = Schema.Literals([
   "question",
@@ -168,6 +171,7 @@ export const PhonePushKind = Schema.Literals([
   "failure",
   "task",
   "test",
+  "system",
 ]);
 export type PhonePushKind = typeof PhonePushKind.Type;
 

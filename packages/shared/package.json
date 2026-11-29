@@ -415,6 +415,10 @@
       "types": "./src/turnFailure.ts",
       "import": "./src/turnFailure.ts"
     },
+    "./systemFailure": {
+      "types": "./src/systemFailure.ts",
+      "import": "./src/systemFailure.ts"
+    },
     "./desktopAppControl": {
       "types": "./src/desktopAppControl.ts",
       "import": "./src/desktopAppControl.ts"

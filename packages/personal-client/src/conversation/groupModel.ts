@@ -19,6 +19,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { HIDDEN_PREVIEW_LABEL } from "./previewPrivacy.ts";
+import { plainErrorText } from "./taskPresentation.ts";
 
 const decodeMarker = Schema.decodeUnknownOption(PersonalGroupMessageMarker);
 
@@ -259,7 +260,7 @@ export function groupRoundCard(
       return {
         tone: "review",
         title: `${who ?? "A bot"} is rate limited`,
-        detail: round.errorMessage,
+        detail: plainErrorText(round.errorMessage),
         action: "Retry",
       };
     }
@@ -269,7 +270,7 @@ export function groupRoundCard(
       return {
         tone: "neutral",
         title: "The group was interrupted",
-        detail: round.errorMessage ?? "Send a message to start it again.",
+        detail: plainErrorText(round.errorMessage) ?? "Send a message to start it again.",
         action: null,
       };
     case "running":

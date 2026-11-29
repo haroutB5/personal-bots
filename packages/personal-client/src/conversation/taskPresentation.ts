@@ -6,6 +6,7 @@ import {
   type PersonalTaskStatus,
   type PersonalTaskWorkRecord,
 } from "@t3tools/contracts";
+import { explainSystemFailure } from "@t3tools/shared/systemFailure";
 import * as DateTime from "effect/DateTime";
 
 import { PERSONAL_TIME_ZONE } from "./greeting.ts";
@@ -74,6 +75,31 @@ const STATUS_LABELS: Record<PersonalTaskStatus, string> = {
 
 export function taskStatusLabel(status: PersonalTaskStatus): string {
   return STATUS_LABELS[status];
+}
+
+export interface PlainError {
+  /** What to show: the plain cause and next step, or the error as it was. */
+  readonly message: string;
+  /** The original text, kept for "what exactly", only when `message` replaced it. */
+  readonly detail: string | null;
+}
+
+/**
+ * A task's or a group round's error as the owner reads it. A failure of the
+ * laptop itself (systemctl crashing, a full or read-only disk) is named in
+ * plain words with the next step, and the original text is kept as detail;
+ * any other error is shown as it is.
+ */
+export function plainError(errorMessage: string): PlainError {
+  const system = explainSystemFailure(errorMessage);
+  return system === null
+    ? { message: errorMessage, detail: null }
+    : { message: system.message, detail: errorMessage };
+}
+
+/** {@link plainError}'s message, passing null through. */
+export function plainErrorText(errorMessage: string | null): string | null {
+  return errorMessage === null ? null : plainError(errorMessage).message;
 }
 
 /** Dot colour: live work green, anything needing attention amber, the rest none. */

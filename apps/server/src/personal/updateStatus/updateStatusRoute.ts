@@ -12,6 +12,12 @@
  * - the newest answer is cached for a few seconds, so a phone and a desktop
  *   polling together cost one directory read between them, and a poll during
  *   a phase change waits at most that long for the new word.
+ *
+ * It also carries `health`, the laptop health check's failing checks
+ * (PersonalSystemHealth.ts), for the app's laptop banner: the phone already
+ * polls this answer once a minute, so the banner adds no polling. It is read
+ * from memory on every request and never waits on a check; it is absent
+ * before the first check has finished.
  */
 import { AuthOrchestrationReadScope } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
@@ -24,6 +30,8 @@ import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ServerConfig } from "../../config.ts";
 import { authenticatePersonalRoute, personalRouteAuthResponses } from "../browser/routes.ts";
+import { PersonalSystemHealth } from "../health/PersonalSystemHealth.ts";
+import { systemHealthBrief, type SystemHealthBrief } from "../health/systemHealthPolicy.ts";
 import { compareHbotsVersions, readLiveHbotsVersion } from "../releaseVersion.ts";
 import {
   personalRunDir,
@@ -49,9 +57,18 @@ const HEADERS = {
   "X-Content-Type-Options": "nosniff",
 } as const;
 
-const answerJson = (view: UpdateStatusView | null) =>
+const answerJson = (view: UpdateStatusView | null, health: SystemHealthBrief | null) =>
   HttpServerResponse.json(
-    view ?? { phase: null, version: null, previousVersion: null, updatedAt: null, waiting: null },
+    {
+      ...(view ?? {
+        phase: null,
+        version: null,
+        previousVersion: null,
+        updatedAt: null,
+        waiting: null,
+      }),
+      ...(health === null ? {} : { health }),
+    },
     {
       headers: HEADERS,
     },
@@ -156,9 +173,12 @@ export const makePersonalUpdateStatusRouteLayer = (options: { readonly cacheMs?:
     Effect.gen(function* () {
       // Authenticate before anything else so an anonymous probe learns nothing.
       yield* authenticatePersonalRoute(AuthOrchestrationReadScope);
+      const healthService = yield* Effect.serviceOption(PersonalSystemHealth);
+      const report = healthService._tag === "Some" ? yield* healthService.value.latest : null;
+      const health = report === null ? null : systemHealthBrief(report);
       const nowMs = yield* Clock.currentTimeMillis;
       if (cachedAt !== null && nowMs - cachedAt < cacheMs) {
-        return yield* answerJson(cached);
+        return yield* answerJson(cached, health);
       }
       const config = yield* Effect.serviceOption(ServerConfig);
       const baseDir = config._tag === "Some" ? config.value.baseDir : undefined;
@@ -174,7 +194,7 @@ export const makePersonalUpdateStatusRouteLayer = (options: { readonly cacheMs?:
             }).pipe(Effect.orElseSucceed(() => null as UpdateStatusView | null));
       cachedAt = nowMs;
       cached = view;
-      return yield* answerJson(view);
+      return yield* answerJson(view, health);
     }).pipe(Effect.catchTags(personalRouteAuthResponses)),
   );
 };

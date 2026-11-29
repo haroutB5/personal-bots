@@ -13,7 +13,7 @@ import * as Schema from "effect/Schema";
 
 import type { WorkLogEntry } from "./types.ts";
 
-import { taskStatusLabel } from "./taskPresentation.ts";
+import { plainErrorText, taskStatusLabel } from "./taskPresentation.ts";
 
 /** Resolves a bot id to its display name; null when the bot is unknown. */
 export type BotNameOf = (botId: string) => string | null;
@@ -290,7 +290,7 @@ export function deriveDelegationCard(input: {
         tone: "review",
         status: taskStatusLabel(task.status),
         steps: [],
-        detail: task.errorMessage,
+        detail: plainErrorText(task.errorMessage),
         canCancel,
       };
     case "completed":
@@ -307,7 +307,7 @@ export function deriveDelegationCard(input: {
         tone: "error",
         status: taskStatusLabel(task.status),
         steps: [],
-        detail: task.errorMessage ?? "No reason was reported.",
+        detail: plainErrorText(task.errorMessage) ?? "No reason was reported.",
         canCancel,
       };
     case "cancelled":
@@ -315,7 +315,7 @@ export function deriveDelegationCard(input: {
         tone: "neutral",
         status: "Cancelled",
         steps: [],
-        detail: task.errorMessage,
+        detail: plainErrorText(task.errorMessage),
         canCancel,
       };
   }

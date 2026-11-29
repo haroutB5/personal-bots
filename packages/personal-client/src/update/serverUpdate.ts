@@ -20,6 +20,112 @@ export interface ServerUpdate {
   readonly previousVersion: string | null;
   readonly updatedAtMs: number | null;
   readonly waiting: ServerUpdateWaiting | null;
+  /**
+   * The laptop health check's failing checks (the laptop banner), riding this
+   * answer so the banner adds no polling. Null before the first check, from an
+   * older server, or when the field is damaged.
+   */
+  readonly health?: LaptopHealth | null;
+}
+
+/** "Check again" on the laptop banner (POST; the server reuses a report under 15 s old). */
+export const LAPTOP_HEALTH_CHECK_PATH = "/api/personal/system/health/check";
+/** The server gives a round 20 s at most; the rest is a slow link's round trip. */
+export const LAPTOP_HEALTH_CHECK_TIMEOUT_MS = 30_000;
+
+/** One failing check, in the server's plain words. */
+export interface LaptopProblem {
+  readonly id: string;
+  /** "Service manager", "Disk space". */
+  readonly label: string;
+  /** What is wrong and what to do. */
+  readonly summary: string;
+}
+
+export interface LaptopHealth {
+  readonly checkedAtMs: number | null;
+  /** Empty when every check passed. */
+  readonly failing: ReadonlyArray<LaptopProblem>;
+}
+
+const CHECK_ID = /^[a-z_]{1,32}$/;
+const MAX_PROBLEMS = 5;
+
+const shortText = (value: unknown, max: number): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? null : trimmed.slice(0, max);
+};
+
+/** The `health` field of the update status answer: bounded, and null when it is not one. */
+export function parseLaptopHealth(value: unknown): LaptopHealth | null {
+  const body = record(value);
+  if (body === null || !Array.isArray(body.failing)) return null;
+  const failing: Array<LaptopProblem> = [];
+  const seen = new Set<string>();
+  for (const entry of body.failing.slice(0, 20)) {
+    const problem = record(entry);
+    const id = problem?.id;
+    const label = shortText(problem?.label, 40);
+    const summary = shortText(problem?.summary, 300);
+    if (typeof id !== "string" || !CHECK_ID.test(id) || seen.has(id)) continue;
+    if (label === null || summary === null) continue;
+    seen.add(id);
+    failing.push({ id, label, summary });
+    if (failing.length === MAX_PROBLEMS) break;
+  }
+  return { checkedAtMs: timeOf(body.checkedAt), failing };
+}
+
+/**
+ * The answer to "Check again": the full report, read down to its failing
+ * checks. Null when the server could not finish a check (`report: null`) or
+ * the answer is not one, which the banner shows as "Couldn't check".
+ */
+export function parseLaptopHealthCheck(value: unknown): LaptopHealth | null {
+  const report = record(record(value)?.report);
+  if (report === null || !Array.isArray(report.checks)) return null;
+  return parseLaptopHealth({
+    checkedAt: report.checkedAt,
+    failing: report.checks.filter((entry) => record(entry)?.status === "fail"),
+  });
+}
+
+/**
+ * The newer of the polled health and the one "Check again" fetched, so a
+ * fresh check shows at once and a later poll still replaces it.
+ */
+export function newestLaptopHealth(
+  polled: LaptopHealth | null | undefined,
+  checked: LaptopHealth | null,
+): LaptopHealth | null {
+  if (checked === null) return polled ?? null;
+  if (polled == null) return checked;
+  return (checked.checkedAtMs ?? 0) >= (polled.checkedAtMs ?? 0) ? checked : polled;
+}
+
+export interface LaptopHealthLines {
+  readonly title: string;
+  readonly detail: string;
+  /** Changes when the problems do: a hidden banner comes back for a new problem. */
+  readonly key: string;
+}
+
+/** The laptop banner's words, or null when nothing is failing. */
+export function laptopHealthLines(
+  health: LaptopHealth | null | undefined,
+): LaptopHealthLines | null {
+  const first = health?.failing[0];
+  if (health == null || first === undefined) return null;
+  const rest = health.failing.slice(1);
+  return {
+    title: rest.length === 0 ? "Laptop problem" : `${health.failing.length} laptop problems`,
+    detail:
+      rest.length === 0
+        ? first.summary
+        : `${first.summary} Also: ${rest.map((problem) => problem.label.toLowerCase()).join(", ")}.`,
+    key: health.failing.map((problem) => `${problem.id}:${problem.summary}`).join("|"),
+  };
 }
 
 const PHASE_TOKEN = /^[a-z_]{1,64}$/;
@@ -63,6 +169,7 @@ export function parseServerUpdate(value: unknown): ServerUpdate | null {
     previousVersion: version(body.previousVersion),
     updatedAtMs: timeOf(body.updatedAt),
     waiting: parseWaiting(body.waiting),
+    health: parseLaptopHealth(body.health),
   };
 }
 

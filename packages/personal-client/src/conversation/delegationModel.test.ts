@@ -302,6 +302,18 @@ describe("deriveDelegationCard", () => {
         labelOf,
       }),
     ).toMatchObject({ tone: "error", status: "Failed", detail: "Provider crashed" });
+    // A failure of the laptop names the cause and the next step instead.
+    expect(
+      deriveDelegationCard({
+        task: child({
+          status: "failed",
+          errorMessage:
+            "ProcessReadError: Failed to read exitCode for process '/usr/bin/systemctl'",
+        }),
+        entries,
+        labelOf,
+      }).detail,
+    ).toBe("The laptop's system service manager is crashing (systemctl). Restart the laptop.");
     expect(
       deriveDelegationCard({ task: child({ status: "cancelled" }), entries, labelOf }),
     ).toMatchObject({ status: "Cancelled", detail: null, canCancel: false });

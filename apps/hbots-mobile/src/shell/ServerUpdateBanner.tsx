@@ -1,16 +1,19 @@
 import {
   isServerUpdateFinished,
+  newestLaptopHealth,
   serverUpdatePollMs,
   UPDATED_SHOWN_MS,
   visibleServerUpdate,
+  type LaptopHealth,
   type ServerUpdate,
 } from "@hbots/personal-client/update/serverUpdate";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import type { NativePersonal } from "../personal/nativePersonalClient";
 import { useBotShells } from "../personal/useBotShells";
 import { readUpdateSnapshot, subscribeUpdate } from "../updater";
+import { LaptopHealthBanner, type LaptopCheckOutcome } from "./LaptopHealthBanner";
 import { finishedNoteForApp } from "./serverUpdateBannerModel";
 import { tokens } from "./tokens";
 
@@ -51,7 +54,8 @@ const START: Polled = { update: null, answeredAtMs: null, reachable: true, nowMs
 /**
  * Two lines about a server update while one is under way: what stage it is at,
  * and who it waits for or how long is left. Each stage shows for ten seconds, then
- * leaves. Nothing when no update runs.
+ * leaves. Nothing when no update runs. Below it, the laptop banner while the
+ * server's health check finds a problem (the same poll carries it).
  */
 export function ServerUpdateBanner({ native }: { readonly native: NativePersonal }) {
   const [polled, setPolled] = useState<Polled>(START);
@@ -59,6 +63,13 @@ export function ServerUpdateBanner({ native }: { readonly native: NativePersonal
   const { shells } = useBotShells(native, native.environmentId);
   const [appVersion, setAppVersion] = useState("");
   const [appUpdateVersion, setAppUpdateVersion] = useState<string | null>(null);
+  const [checkedHealth, setCheckedHealth] = useState<LaptopHealth | null>(null);
+  const checkLaptopAgain = useCallback(async (): Promise<LaptopCheckOutcome> => {
+    const health = await native.checkLaptopHealth();
+    if (health === null) return "failed";
+    setCheckedHealth(health);
+    return "checked";
+  }, [native]);
 
   useEffect(() => {
     let stopped = false;
@@ -159,24 +170,33 @@ export function ServerUpdateBanner({ native }: { readonly native: NativePersonal
     );
     return () => clearTimeout(timer);
   }, [statusAt]);
-  if (lines === null) return null;
-  if (statusAt !== null && polled.nowMs >= statusAt + UPDATED_SHOWN_MS) return null;
+  const laptop = (
+    <LaptopHealthBanner
+      health={newestLaptopHealth(polled.update?.health, checkedHealth)}
+      onCheckAgain={checkLaptopAgain}
+    />
+  );
+  if (lines === null) return laptop;
+  if (statusAt !== null && polled.nowMs >= statusAt + UPDATED_SHOWN_MS) return laptop;
   return (
-    <View
-      style={[styles.banner, lines.tone === "problem" ? styles.problem : null]}
-      accessibilityRole="alert"
-      accessibilityLiveRegion="polite"
-      testID="server-update-banner"
-    >
-      <Text style={styles.title} numberOfLines={2} maxFontSizeMultiplier={1.3}>
-        {lines.title}
-      </Text>
-      {lines.detail === null ? null : (
-        <Text style={styles.detail} numberOfLines={2} maxFontSizeMultiplier={1.3}>
-          {lines.detail}
+    <>
+      <View
+        style={[styles.banner, lines.tone === "problem" ? styles.problem : null]}
+        accessibilityRole="alert"
+        accessibilityLiveRegion="polite"
+        testID="server-update-banner"
+      >
+        <Text style={styles.title} numberOfLines={2} maxFontSizeMultiplier={1.3}>
+          {lines.title}
         </Text>
-      )}
-    </View>
+        {lines.detail === null ? null : (
+          <Text style={styles.detail} numberOfLines={2} maxFontSizeMultiplier={1.3}>
+            {lines.detail}
+          </Text>
+        )}
+      </View>
+      {laptop}
+    </>
   );
 }
 

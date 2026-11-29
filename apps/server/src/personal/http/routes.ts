@@ -18,6 +18,7 @@ import { personalAndroidApkRouteLayer } from "../androidUpdates/androidApkRoute.
 import { personalPerformanceStreamRouteLayer } from "../performance/routes.ts";
 import { personalSystemSummaryRouteLayer } from "../performance/systemSummaryRoute.ts";
 import { makePersonalSystemRebootRouteLayer } from "../system/rebootRoute.ts";
+import { personalSystemHealthRouteLayer } from "../health/systemHealthRoute.ts";
 import {
   personalRoutineHookMethodRouteLayer,
   personalRoutineHookRouteLayer,
@@ -57,6 +58,10 @@ export const personalHttpRoutesLayer = Layer.mergeAll(
   // Owner phone only (Bearer/DPoP + environment:maintain, never MCP): restart
   // the laptop. No DB or file writes on this path (see personal/system/rebootRoute.ts).
   makePersonalSystemRebootRouteLayer(),
+  // Signed-in only: the laptop health check's newest report, and "check now"
+  // (POST, Bearer/DPoP only); runs five cheap read-only probes at most every
+  // 15 s (see personal/health/systemHealthRoute.ts).
+  personalSystemHealthRouteLayer,
   // Unauthenticated by necessity; the URL token is the whole credential.
   personalRoutineHookRouteLayer,
   personalRoutineHookMethodRouteLayer,

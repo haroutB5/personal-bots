@@ -3,6 +3,7 @@ import {
   canRetryTask,
   formatLocalDateTime,
   mergeTaskLists,
+  plainError,
   stopTaskConfirmMessage,
   taskStatusLabel,
   taskStatusTone,
@@ -222,6 +223,11 @@ export function TaskDetailScreen({
         : task.result;
   const now = useMinuteNow();
   const stuckLabel = taskStuckLabel(task, now);
+  const errorMessage = task?.errorMessage ?? null;
+  const taskError = useMemo(
+    () => (errorMessage === null ? null : plainError(errorMessage)),
+    [errorMessage],
+  );
   const updatedAt = task === undefined ? null : DateTime.toEpochMillis(task.updatedAt);
   const refreshDetail = detail.refresh;
   useEffect(() => {
@@ -312,14 +318,25 @@ export function TaskDetailScreen({
               </View>
             </Card>
 
-            {task.errorMessage !== null && task.status !== "completed" ? (
+            {taskError !== null && task.status !== "completed" ? (
               <View style={styles.errorCard}>
                 <Text style={styles.cardTitle} maxFontSizeMultiplier={1.6}>
                   What went wrong
                 </Text>
                 <Text style={styles.bodyText} maxFontSizeMultiplier={1.6}>
-                  {task.errorMessage}
+                  {taskError.message}
                 </Text>
+                {taskError.detail === null ? null : (
+                  <Text
+                    style={styles.errorDetail}
+                    numberOfLines={4}
+                    selectable
+                    maxFontSizeMultiplier={1.6}
+                    testID="task-detail-error-detail"
+                  >
+                    {taskError.detail}
+                  </Text>
+                )}
               </View>
             ) : null}
 
@@ -416,6 +433,7 @@ const styles = StyleSheet.create({
   },
   cardTitle: { color: tokens.text, fontSize: 14, fontWeight: "600" },
   bodyText: { color: tokens.text, fontSize: 14, lineHeight: 21, marginTop: 4 },
+  errorDetail: { color: tokens.textTertiary, fontSize: 12, lineHeight: 17, marginTop: 6 },
   resultText: { color: tokens.text, fontSize: 15, lineHeight: 22, marginTop: 4 },
   errorCard: {
     backgroundColor: tokens.dangerBg,

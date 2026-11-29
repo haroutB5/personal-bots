@@ -42,8 +42,7 @@ object NotificationPlanner {
   ): NotificationPlan {
     val bot = policy.bots[payload.botId]
     val hidden = policy.appLockOn ||
-      bot == null ||
-      bot.hidePreviews ||
+      (!payload.kind.serverText && (bot == null || bot.hidePreviews)) ||
       content == null ||
       (content.text == null && content.question == null)
     val botName = bot?.name ?: GENERIC_TITLE

@@ -45,6 +45,7 @@ describe("inlineVerdict", () => {
       failure: "not-a-question",
       task: "not-a-question",
       test: "not-a-question",
+      system: "not-a-question",
     } as const;
     for (const [kind, reason] of Object.entries(expected)) {
       expect(inlineVerdict(kind as keyof typeof expected, [question()])).toEqual({

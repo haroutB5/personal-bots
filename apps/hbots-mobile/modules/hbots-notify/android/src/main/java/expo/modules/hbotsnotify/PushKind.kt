@@ -10,6 +10,8 @@ enum class ChannelClass { BOT, ACCOUNT }
  * cannot reach the screen without saying which channel it uses and what it may offer.
  * `contentFree` is the line shown when the bot hides previews, the app lock is on or the
  * content fetch failed. It names the kind, never the content.
+ * `serverText` marks a notice in the server's own words rather than a bot's (a laptop problem):
+ * it has no bot whose preview setting could hide it, so only the app lock does.
  */
 enum class PushKind(
   val wire: String,
@@ -17,6 +19,7 @@ enum class PushKind(
   val actions: List<InlineAction>,
   val contentFree: String,
   val needsChat: Boolean = true,
+  val serverText: Boolean = false,
 ) {
   QUESTION("question", ChannelClass.BOT, listOf(InlineAction.OPTIONS, InlineAction.OPEN), "Needs your answer"),
   APPROVAL("approval", ChannelClass.BOT, listOf(InlineAction.OPEN), "Needs your approval"),
@@ -25,7 +28,8 @@ enum class PushKind(
   CHAT_REPLY("chat-reply", ChannelClass.BOT, listOf(InlineAction.REPLY, InlineAction.OPEN), "New message"),
   FAILURE("failure", ChannelClass.BOT, listOf(InlineAction.OPEN), "Something failed"),
   TASK("task", ChannelClass.BOT, listOf(InlineAction.OPEN), "Task finished"),
-  TEST("test", ChannelClass.ACCOUNT, listOf(InlineAction.OPEN), "Test notification", needsChat = false);
+  TEST("test", ChannelClass.ACCOUNT, listOf(InlineAction.OPEN), "Test notification", needsChat = false),
+  SYSTEM("system", ChannelClass.ACCOUNT, listOf(InlineAction.OPEN), "Laptop problem", needsChat = false, serverText = true);
 
   companion object {
     fun fromWire(value: String?): PushKind? = values().firstOrNull { it.wire == value }

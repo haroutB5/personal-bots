@@ -1047,6 +1047,24 @@ it("a stuck task's notification names the bot and the task, and opens the task",
   });
 });
 
+it("a chat that failed because the laptop broke says what broke and what to do", () => {
+  const payload = PersonalPushService.chatFailurePushPayload({
+    botId: "bot-1",
+    bot: { name: "Builder", avatar: { shape: "blob", color: "#1A73E8" } },
+    threadId: "thread-1",
+    reason:
+      "OpenCodeRuntimeError: Failed to start\nProcessReadError: Failed to read exitCode for process '/usr/bin/systemctl'",
+  });
+  expect(payload.title).toBe("Builder couldn't reply");
+  expect(payload.body).toBe(
+    "The laptop's system service manager is crashing (systemctl). Restart the laptop.",
+  );
+  // Every other failure keeps its own first line.
+  expect(PersonalPushService.shortFailureReason("API Error: 529 overloaded")).toBe(
+    "API Error: 529 overloaded",
+  );
+});
+
 /** Collects what the in-app stream hands one connection. */
 const listenInApp = (connectionId: string) =>
   Effect.gen(function* () {
@@ -2988,6 +3006,50 @@ const phoneRows = Effect.gen(function* () {
     FROM personal_phone_notifications ORDER BY created_at ASC, notification_id ASC
   `;
 });
+
+it.effect(
+  "a new laptop problem reaches the phone once, in plain words, from no bot or chat",
+  () => {
+    const calls = newFcmCalls();
+    return Effect.gen(function* () {
+      const push = yield* setupChat;
+      yield* storeServiceAccount();
+      yield* push.registerFcm({ token: "tok-1", appVersion: "1", sessionId: "session-a" });
+      const crash = {
+        id: "service_manager",
+        status: "fail",
+        label: "Service manager",
+        summary: "The laptop's system service manager is crashing (systemctl). Restart the laptop.",
+        fingerprint: "crash",
+      } as const;
+      const disk = {
+        id: "disk_space",
+        status: "fail",
+        label: "Disk space",
+        summary: "The laptop's disk is almost full (1.2 GB free). Free up some space.",
+        fingerprint: "low",
+      } as const;
+      const at = "2026-09-18T09:00:00.000Z";
+
+      yield* push.notifySystemHealth({ fresh: [crash, disk], at });
+      // A replay of the same spell, and a round with nothing new, send nothing.
+      yield* push.notifySystemHealth({ fresh: [crash, disk], at });
+      yield* push.notifySystemHealth({ fresh: [], at: "2026-09-18T09:05:00.000Z" });
+
+      const eventId = `system-health:service_manager.disk_space:${at}`;
+      expect(sendPosts(calls).map((post) => JSON.parse(post.body).message.data)).toEqual([
+        { kind: "system", notificationId: eventId, botId: "", threadId: "", v: "1" },
+      ]);
+      expect(yield* phoneRows).toEqual([
+        {
+          notificationId: eventId,
+          kind: "system",
+          body: `${crash.summary} (1 more problem found.)`,
+        },
+      ]);
+    }).pipe(Effect.provide(phoneLayer(calls)));
+  },
+);
 
 const REPLY_TEXT = `## Booked\nThe **table** for four is at 8pm, [details](https://x.test).\n\n\`\`\`json\n{"id": 7}\n\`\`\`\nShall I add it to the calendar? ${"More words follow here. ".repeat(30)}`;
 

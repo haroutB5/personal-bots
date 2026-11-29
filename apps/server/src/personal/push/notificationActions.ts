@@ -180,11 +180,14 @@ export const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => GONE),
           );
 
+  // A notice from no bot (a test push, a laptop problem) has no previews setting to honour.
   const hidesPreviews = (botId: string) =>
-    bots.getBotById({ botId: PersonalBotId.make(botId) }).pipe(
-      Effect.map((bot) => Option.isSome(bot) && hidesBotPreviews(bot.value)),
-      Effect.orElseSucceed(() => true),
-    );
+    botId.length === 0
+      ? Effect.succeed(false)
+      : bots.getBotById({ botId: PersonalBotId.make(botId) }).pipe(
+          Effect.map((bot) => Option.isSome(bot) && hidesBotPreviews(bot.value)),
+          Effect.orElseSucceed(() => true),
+        );
 
   const content: NotificationActions["Service"]["content"] = (input) =>
     Effect.gen(function* () {

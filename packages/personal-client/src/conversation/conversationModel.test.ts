@@ -17,6 +17,7 @@ import {
   contextBadgeLabel,
   conversationStateLabel,
   deriveConversationState,
+  failedTurnError,
   formatDayDivider,
   friendlyTurnError,
   isTurnThinking,
@@ -32,6 +33,22 @@ import type { QuestionCardItem } from "./questionCards.ts";
 import type { SecretRequestCardItem } from "./secretRequestCards.ts";
 
 describe("friendlyTurnError", () => {
+  it("names a crashing systemctl behind a provider error, and keeps the provider's line", () => {
+    const raw =
+      "OpenCodeRuntimeError: OpenCode server failed to start\n  cause: ProcessReadError: Failed to read exitCode for process '/usr/bin/systemctl' at readScope (file:///x/ManagedEndpointRuntime.js:1:2)";
+    expect(friendlyTurnError(raw)).toEqual({
+      message: "The laptop's system service manager is crashing (systemctl). Restart the laptop.",
+      detail: "OpenCodeRuntimeError: OpenCode server failed to start",
+    });
+    // A message that never got a turn says it could not be sent, with the same cause.
+    expect(failedTurnError({ raw, turnStarted: false }).message).toBe(
+      "Couldn't send: The laptop's system service manager is crashing (systemctl). Restart the laptop.",
+    );
+    expect(friendlyTurnError("ENOSPC: no space left on device, write").message).toBe(
+      "The laptop's disk is full. Free up some space, then try again.",
+    );
+  });
+
   it("turns a usage limit into a plain sentence with the reset time", () => {
     expect(
       friendlyTurnError("You've hit your session limit · resets 10:10pm (Europe/London)"),

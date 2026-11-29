@@ -1,6 +1,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
+import { explainSystemFailure } from "@t3tools/shared/systemFailure";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -57,6 +58,7 @@ import {
   type VapidKeyPair,
   type WebPushRequest,
 } from "./webPushCrypto.ts";
+import { systemHealthPushText, type SystemHealthCheck } from "../health/systemHealthPolicy.ts";
 import { TASK_CHAT_VIEWED_WRITE_INTERVAL_MS } from "../taskChatAutoArchivePolicy.ts";
 import {
   approvalDetail,
@@ -369,10 +371,13 @@ export const CHAT_FAILURE_SETTLE_MS = 5_000;
 const CHAT_FAILURE_REASON_MAX = 140;
 
 /**
- * A failure as one short line for a lock screen: the first line, no stack
+ * A failure as one short line for a lock screen: a failure of the laptop
+ * itself in plain words with the next step, or else the first line, no stack
  * frames, nothing that looks like a key or token, capped.
  */
 export function shortFailureReason(raw: string | null | undefined): string {
+  const system = explainSystemFailure(raw);
+  if (system !== null) return system.message;
   const firstLine =
     (raw ?? "")
       .split("\n")
@@ -507,6 +512,19 @@ export function deepSeekBalancePushPayload(input: {
     url: "/bots/settings",
     tag: `deepseek-balance-${input.instanceId}`,
   };
+}
+
+/**
+ * "Laptop problem": a laptop health check that newly failed, in its own plain
+ * words with the next step (systemHealthPolicy.ts). Opens the chats list,
+ * where the banner says the same and offers a fresh check. One tag, so a
+ * second problem replaces the first on the lock screen.
+ */
+export function systemHealthPushPayload(text: {
+  readonly title: string;
+  readonly body: string;
+}): PersonalPushPayload {
+  return { title: text.title, body: text.body.slice(0, 240), url: "/bots", tag: "system-health" };
 }
 
 const SubscriptionRow = Schema.Struct({
@@ -691,6 +709,15 @@ export class PersonalPushService extends Context.Service<
       readonly balance: string;
       readonly empty: boolean;
       /** When this reading was made, ISO; identifies the spell. */
+      readonly at: string;
+    }) => Effect.Effect<void>;
+    /**
+     * Queues one "Laptop problem" alert for health checks that newly failed.
+     * The caller owns the once-per-failure rule and persists what it
+     * announced; `at` makes each spell its own outbox event.
+     */
+    readonly notifySystemHealth: (input: {
+      readonly fresh: ReadonlyArray<SystemHealthCheck>;
       readonly at: string;
     }) => Effect.Effect<void>;
     /** Queues one pass: send due messages, expire and prune old rows. */
@@ -2025,6 +2052,30 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  // A laptop that is breaking stops every bot, so it rides the "hit a problem"
+  // preference like a failed task, and is never held for quiet hours.
+  const notifySystemHealth: PersonalPushService["Service"]["notifySystemHealth"] = (input) =>
+    Effect.gen(function* () {
+      if (input.fresh.length === 0) return;
+      const preferences = yield* readPreferences;
+      if (!preferences.taskFailed) return;
+      // The phone takes ids of letters, digits and `_.:-` only.
+      const which = input.fresh.map((entry) => entry.id).join(".");
+      const payload = systemHealthPushPayload(systemHealthPushText(input.fresh));
+      yield* deliver(`system-health:${which}:${input.at}`, payload, {
+        // A notice from no bot or chat: the phone shows these words and opens the app.
+        phone: { kind: "system", botId: "", threadId: "", requestId: null, text: payload.body },
+      });
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("personal notifications could not queue a laptop health alert", {
+              cause: Cause.pretty(cause),
+            }),
+      ),
+    );
+
   // A low prepaid balance stops the bots on that account, so it rides the same
   // "hit a problem" preference. The once-per-spell rule is the caller's (it
   // persists the warned flag), so the event id is per decision: a second drop
@@ -2146,6 +2197,7 @@ export const make = Effect.gen(function* () {
     ackInApp,
     notifyProviderBroken,
     notifyDeepSeekBalanceLow,
+    notifySystemHealth,
     notifyTeamBotChange,
     sentSince: asRead(sentSince),
     sweep: kick,

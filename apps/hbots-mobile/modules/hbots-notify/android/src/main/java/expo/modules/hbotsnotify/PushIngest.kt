@@ -39,6 +39,7 @@ object PushIngest {
   /** A fetch that could not be shown is a fetch that did not need to happen. */
   internal fun wantsContent(policy: NotifyPolicy, payload: PushPayload): Boolean {
     if (policy.appLockOn) return false
+    if (payload.kind.serverText) return true
     val bot = policy.bots[payload.botId] ?: return false
     return !bot.hidePreviews
   }

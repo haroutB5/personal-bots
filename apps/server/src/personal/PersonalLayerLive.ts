@@ -19,6 +19,7 @@ import * as WhatsAppSendLog from "./connections/whatsapp/sendLog.ts";
 import * as WhatsAppSession from "./connections/whatsapp/session.ts";
 import * as DeepSeekBalanceWatcher from "./deepseek/DeepSeekBalanceWatcher.ts";
 import * as PersonalDesktop from "./desktop/PersonalDesktop.ts";
+import * as PersonalSystemHealth from "./health/PersonalSystemHealth.ts";
 import * as PersonalBrowser from "./browser/PersonalBrowser.ts";
 import * as PersonalBrowserLease from "./browser/BrowserLease.ts";
 import * as PersonalBrowserLeaseRepository from "./browser/PersonalBrowserLeaseRepository.ts";
@@ -105,6 +106,9 @@ const PersonalReactorsLive = Layer.effectDiscard(
     // Warns before a DeepSeek prepaid balance runs dry: a light sweep, a
     // debounced read after a finished turn, and one notice per low spell.
     yield* (yield* DeepSeekBalanceWatcher.DeepSeekBalanceWatcher).start();
+    // Checks the laptop itself every 5 min (service manager, disk, crashes,
+    // failed units) and notifies once when a check newly fails.
+    yield* (yield* PersonalSystemHealth.PersonalSystemHealth).start();
     // Sets up the Updates bot and its nightly 04:00 update run (the routine service runs it).
     yield* (yield* PersonalClaudeCodeReview.PersonalClaudeCodeReview).start();
     // Re-runs a bot reply that died on a transient provider fault. Subscribes
@@ -142,12 +146,13 @@ const PersonalReactorsLive = Layer.effectDiscard(
 // opened by earlier steps). SqlClient, orchestration and providers come from
 // the runtime layers the whole group is merged above.
 const PersonalLayerLive = PersonalReactorsLive.pipe(
-  // Both consume the push service, bot repository and provider port below.
+  // All consume the push service, bot repository and provider port below.
   Layer.provideMerge(
     Layer.mergeAll(
       PersonalProviderUpdates.layer,
       DeepSeekBalanceWatcher.layer,
       PersonalApprovalTimeout.layer,
+      PersonalSystemHealth.layer,
     ),
   ),
   // Consumes the routine service and the bot service/repository below.

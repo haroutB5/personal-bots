@@ -131,6 +131,24 @@ class NotificationPlannerTest {
     assertEquals("hbots", plan.title)
   }
 
+  @Test fun aLaptopNoticeShowsTheServersWordsUnlessTheAppIsLocked() {
+    val notice = PushPayload(PushKind.SYSTEM, "system-health:n1", "", "")
+    val words = NotificationContent("system-health:n1", PushKind.SYSTEM, "", "", "Restart the laptop.", null)
+    val plan = NotificationPlanner.plan(notice, words, policy(hide = true))
+    assertEquals("account", plan.channelId)
+    assertEquals("hbots", plan.title)
+    assertEquals("Restart the laptop.", plan.text)
+    assertFalse(plan.contentFree)
+    assertNull(plan.deepLink)
+    assertNull(plan.groupKey)
+    assertTrue(plan.actions.isEmpty())
+    assertEquals("Laptop problem", NotificationPlanner.plan(notice, words, policy(lock = true)).text)
+    assertEquals("Laptop problem", NotificationPlanner.plan(notice, null, policy()).text)
+    assertTrue(PushIngest.wantsContent(policy(hide = true), notice))
+    assertFalse(PushIngest.wantsContent(policy(lock = true), notice))
+    assertFalse(PushIngest.wantsContent(NotifyPolicy.FAIL_CLOSED, notice))
+  }
+
   @Test fun aRequestIdWithUnsafeCharactersIsLeftOutOfTheLink() {
     val c = content(PushKind.QUESTION, null, QuestionContent("a&b=c", "Q?", null))
     assertEquals("hbots://chat/bot-1/t1", NotificationPlanner.plan(payload(PushKind.QUESTION), c, policy()).deepLink)
