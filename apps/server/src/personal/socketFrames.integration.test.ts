@@ -40,7 +40,12 @@ const layerTestServer = layerMakeServer.pipe(
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
-type Reply = { readonly binary: boolean; readonly wireBytes: number; readonly json: string };
+type Reply = {
+  readonly binary: boolean;
+  readonly wireBytes: number;
+  readonly frames: number;
+  readonly json: string;
+};
 
 const GET_CONFIG = JSON.stringify({
   _tag: "Request",
@@ -65,6 +70,7 @@ const askOnce = (url: string, message: string, answer: string) =>
         let pending = "";
         let binary = false;
         let wireBytes = 0;
+        let frames = 0;
         socket.addEventListener("open", () => socket.send(message));
         socket.addEventListener("message", (event) => {
           const raw: unknown = event.data;
@@ -75,6 +81,7 @@ const askOnce = (url: string, message: string, answer: string) =>
           if (typeof text !== "string") return;
           binary ||= typeof raw !== "string";
           wireBytes += typeof raw === "string" ? Buffer.byteLength(raw) : frame.length;
+          frames += 1;
           if (text.startsWith("\u001e")) {
             pending += text.slice(1);
             return;
@@ -84,10 +91,11 @@ const askOnce = (url: string, message: string, answer: string) =>
           if (!whole.includes(answer)) {
             binary = false;
             wireBytes = 0;
+            frames = 0;
             return;
           }
           socket.close();
-          resolve({ binary, wireBytes, json: whole });
+          resolve({ binary, wireBytes, frames, json: whole });
         });
         socket.addEventListener("error", () => reject(new Error("socket error")));
       }),
@@ -140,7 +148,7 @@ it.live(
       expect(JSON.parse(plain.json)).toMatchObject({ _tag: "Exit", requestId: 21 });
       expect(oldPhoneWithParts.binary).toBe(false);
       expect(switchedOff.binary).toBe(false);
-      expect(pong).toEqual({ binary: false, wireBytes: 15, json: '{"_tag":"Pong"}' });
+      expect(pong).toEqual({ binary: false, wireBytes: 15, frames: 1, json: '{"_tag":"Pong"}' });
       expect(deflated.binary).toBe(true);
       expect(deflatedWithParts.binary).toBe(true);
       // Provider and usage timestamps move between calls; the rest of the config does not.
@@ -208,11 +216,13 @@ it.live(
         ),
       );
 
-      const bytes = withParts.reply.wireBytes;
-      expect(bytes).toBeGreaterThan(2 * 48 * 1024);
+      // The config's size depends on the machine (97 KB to 167 KB seen), so the pongs are
+      // counted against the parts that actually came: one between each two.
+      const parts = withParts.reply.frames;
+      expect(parts).toBeGreaterThanOrEqual(2);
       // The whole reply still reads back: every pong landed between two frames.
       expect(JSON.parse(withParts.reply.json)).toMatchObject({ _tag: "Exit", requestId: 21 });
-      expect(withParts.pongs).toBeGreaterThanOrEqual(Math.floor(bytes / (48 * 1024)) - 1);
+      expect(withParts.pongs).toBeGreaterThanOrEqual(parts - 1);
       expect(noParts.pongs).toBe(0);
       expect(switchedOff.pongs).toBe(0);
       expect(JSON.parse(switchedOff.reply.json)).toMatchObject({ _tag: "Exit", requestId: 21 });
