@@ -19,11 +19,19 @@ const COMPACT_QUERY = "compactTurnItems=1&dedupeBodies=1&compactIds=1&deferWork=
 
 /** A request started at the press is handed to the open that follows it within this time. */
 export const PREFETCH_MAX_AGE_MS = 5_000;
+/**
+ * The snapshot must be in by then, headers and body (the phone's fetch buffers the whole body).
+ * Past it the open stops waiting and goes on over the socket, which sends the same snapshot, so
+ * a stuck request never leaves a chat loading. 20 s carries about 1 MB on a 400 kbps link.
+ */
+export const SNAPSHOT_TIMEOUT_MS = 20_000;
 
 interface Prefetch {
   readonly stored: StoredSession;
   readonly startedAt: number;
   readonly result: Promise<ThreadSnapshotLoadResult>;
+  /** The press's request ran out of time: asking again would wait out a second deadline. */
+  timedOut: boolean;
 }
 
 const prefetched = new Map<string, Prefetch>();
@@ -47,11 +55,15 @@ export function prefetchThreadSnapshot(threadId: string): void {
   }
   if (prefetched.has(threadId)) return;
   const id = ThreadId.make(threadId);
-  prefetched.set(threadId, {
+  const entry: Prefetch = {
     stored,
     startedAt: now,
-    result: fetchThreadSnapshot(stored, id, now, true),
-  });
+    timedOut: false,
+    result: fetchThreadSnapshot(stored, id, now, true, () => {
+      entry.timedOut = true;
+    }),
+  };
+  prefetched.set(threadId, entry);
 }
 
 export async function loadThreadSnapshot(
@@ -66,18 +78,39 @@ export async function loadThreadSnapshot(
     performance.now() - early.startedAt <= PREFETCH_MAX_AGE_MS
   ) {
     const result = await early.result;
-    if (result._tag === "present") return result;
+    if (result._tag === "present" || early.timedOut) return result;
   }
   return fetchThreadSnapshot(stored, threadId, performance.now(), false);
 }
 
-async function fetchThreadSnapshot(
+function fetchThreadSnapshot(
   stored: StoredSession,
   threadId: ThreadId,
   startedAt: number,
   prefetch: boolean,
+  onTimeout?: () => void,
 ): Promise<ThreadSnapshotLoadResult> {
   noteRequestStart(threadId, startedAt, prefetch);
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // The deadline answers by itself, so it holds even for a fetch that ignores the abort.
+  const deadline = new Promise<ThreadSnapshotLoadResult>((resolve) => {
+    timer = setTimeout(() => {
+      onTimeout?.();
+      controller.abort();
+      resolve({ _tag: "unavailable" });
+    }, SNAPSHOT_TIMEOUT_MS);
+  });
+  const request = requestThreadSnapshot(stored, threadId, startedAt, controller.signal);
+  return Promise.race([request, deadline]).finally(() => clearTimeout(timer));
+}
+
+async function requestThreadSnapshot(
+  stored: StoredSession,
+  threadId: ThreadId,
+  startedAt: number,
+  signal: AbortSignal,
+): Promise<ThreadSnapshotLoadResult> {
   try {
     const response = await authorizedFetch(
       stored,
@@ -88,6 +121,7 @@ async function fetchThreadSnapshot(
       {
         cache: "no-store",
         headers: { ...withOrchestrationProtocolHeader({}) } as Record<string, string>,
+        signal,
       },
     );
     const respondedAt = performance.now();

@@ -17,6 +17,7 @@ import serverBody from "./fixtures/boundedThreadSnapshot.json";
 import { takeChatOpenReport } from "./chatOpenPerf";
 import {
   PREFETCH_MAX_AGE_MS,
+  SNAPSHOT_TIMEOUT_MS,
   loadThreadSnapshot,
   prefetchThreadSnapshot,
   threadSnapshotLoader,
@@ -335,6 +336,64 @@ describe("loadThreadSnapshot", () => {
         responseMs: 41,
         decodeMs: 17,
       });
+    });
+  });
+
+  describe("on a stuck or slow link", () => {
+    /** A fetch that answers only when told to, and records the signal it was given. */
+    const stuckFetch = () => {
+      const signals: AbortSignal[] = [];
+      vi.stubGlobal("fetch", (_input: URL, init: RequestInit) => {
+        signals.push(init.signal!);
+        return new Promise<Response>(() => {});
+      });
+      return signals;
+    };
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("stops waiting after the deadline and aborts the request, so the open goes on over the socket", async () => {
+      vi.useFakeTimers();
+      const signals = stuckFetch();
+      let result: unknown = null;
+      void load().then((value) => (result = value));
+
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_TIMEOUT_MS - 1);
+      expect(result).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(result).toEqual({ _tag: "unavailable" });
+      expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+    });
+
+    it("keeps a slow answer that arrives just inside the deadline", async () => {
+      vi.useFakeTimers();
+      let answer: (response: Response) => void = () => {};
+      vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => (answer = resolve)));
+      const pending = load();
+
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_TIMEOUT_MS - 1);
+      answer(Response.json(serverBody));
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect((await pending)._tag).toBe("present");
+    });
+
+    it("does not wait out a second deadline after the press's request ran out of time", async () => {
+      vi.useFakeTimers();
+      threadSnapshotLoader(STORED);
+      const signals = stuckFetch();
+      const clock = vi.spyOn(performance, "now");
+      clock.mockReturnValue(50_000);
+      prefetchThreadSnapshot(THREAD_ID);
+      const pending = load();
+
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_TIMEOUT_MS);
+
+      expect(await pending).toEqual({ _tag: "unavailable" });
+      expect(signals).toHaveLength(1);
     });
   });
 });
