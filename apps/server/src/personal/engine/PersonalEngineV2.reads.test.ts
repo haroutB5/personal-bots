@@ -704,6 +704,7 @@ describe("PersonalEngineV2 reads", () => {
               lastOutputAt: "2026-11-06T11:50:00.000Z",
               waitingOnOwner: true,
               waitingOnChat: false,
+              providerRetryUntil: null,
             },
             {
               threadId: "thread-2",
@@ -711,6 +712,7 @@ describe("PersonalEngineV2 reads", () => {
               lastOutputAt: "2026-11-06T11:45:00.000Z",
               waitingOnOwner: false,
               waitingOnChat: true,
+              providerRetryUntil: null,
             },
           ]);
           expect(yield* engine.activitySignals([])).toEqual([]);
@@ -723,6 +725,96 @@ describe("PersonalEngineV2 reads", () => {
             NodeFS.rmSync(tmp, { recursive: true, force: true });
           }),
         ),
+      );
+    },
+  );
+
+  it.effect(
+    "activitySignals reports a provider retry on the live run, until it should have resumed",
+    () => {
+      const live = (threadId: string) =>
+        ({ ...shellFor(threadId), activeRunId: `${threadId}-run` }) as OrchestrationV2ThreadShell;
+      const shells = new Map<string, OrchestrationV2ThreadShell>([
+        ["retrying", live("retrying")],
+        ["no-delay", live("no-delay")],
+        ["recovered", live("recovered")],
+        ["old-run", live("old-run")],
+        ["idle", shellFor("idle")],
+      ]);
+      const retryItem = (input: {
+        threadId: string;
+        runId: string;
+        status: string;
+        at: string;
+        retryDelayMs: number | null;
+      }) =>
+        insertItem({
+          id: `${input.threadId}-retry`,
+          threadId: input.threadId,
+          runId: input.runId,
+          ordinal: 1,
+          type: "error",
+          status: input.status,
+          at: input.at,
+          payload: {
+            failure: { message: "Overloaded", code: null, retryable: true },
+            retry: { attempt: 2, maxAttempts: 10, retryDelayMs: input.retryDelayMs },
+          },
+        });
+      return withEngine(shells, (engine) =>
+        Effect.gen(function* () {
+          const at = "2026-11-06T10:00:00.000Z";
+          yield* retryItem({
+            threadId: "retrying",
+            runId: "retrying-run",
+            status: "running",
+            at,
+            retryDelayMs: 10 * 60_000,
+          });
+          yield* retryItem({
+            threadId: "no-delay",
+            runId: "no-delay-run",
+            status: "running",
+            at,
+            retryDelayMs: null,
+          });
+          // The retry ended (the provider answered), so the chat is no longer waiting.
+          yield* retryItem({
+            threadId: "recovered",
+            runId: "recovered-run",
+            status: "completed",
+            at,
+            retryDelayMs: 10 * 60_000,
+          });
+          // A retry left running on an earlier run says nothing about the live one.
+          yield* retryItem({
+            threadId: "old-run",
+            runId: "earlier-run",
+            status: "running",
+            at,
+            retryDelayMs: 10 * 60_000,
+          });
+          yield* retryItem({
+            threadId: "idle",
+            runId: "idle-run",
+            status: "running",
+            at,
+            retryDelayMs: 10 * 60_000,
+          });
+          const rows = yield* engine.activitySignals(
+            ["retrying", "no-delay", "recovered", "old-run", "idle"].map((id) => ThreadId.make(id)),
+          );
+          expect(
+            Object.fromEntries(rows.map((row) => [row.threadId, row.providerRetryUntil])),
+          ).toEqual({
+            // Its last report, plus the 10 minutes it announced, plus the 15-minute stall window.
+            retrying: "2026-11-06T10:25:00.000Z",
+            "no-delay": "2026-11-06T10:15:00.000Z",
+            recovered: null,
+            "old-run": null,
+            idle: null,
+          });
+        }),
       );
     },
   );

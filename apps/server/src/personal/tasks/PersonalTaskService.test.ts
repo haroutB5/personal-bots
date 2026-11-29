@@ -160,6 +160,7 @@ interface Harness {
       readonly lastOutputAt?: string;
       readonly waitingOnOwner?: boolean;
       readonly waitingOnChat?: boolean;
+      readonly providerRetryUntil?: string;
     }
   >;
   /** The provider's last context-size report per chat. */
@@ -543,6 +544,7 @@ const makeEngine = (harness: Harness) =>
                   times.length === 0 ? null : new Date(Math.max(...times)).toISOString(),
                 waitingOnOwner: extra.waitingOnOwner === true,
                 waitingOnChat: extra.waitingOnChat === true,
+                providerRetryUntil: extra.providerRetryUntil ?? null,
               },
             ];
           }),
@@ -4132,6 +4134,88 @@ it.effect("a turn waiting on the owner or on another chat is not stuck while it 
     expect(alerts.map((alert) => alert.alert)).toEqual([1]);
   }).pipe(Effect.provide(makeLayer(harness)));
 });
+
+it.effect(
+  "a turn in its provider's own retry loop is not stuck until it should have resumed",
+  () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      yield* seedBots;
+      const alerts = yield* collectStuckAlerts;
+      const root = yield* createRoot("stuck-provider-retry");
+      const thread = threadOf(root);
+      yield* beginTurn(harness, thread);
+      // The provider announced a long backoff: its retry may stay quiet for an hour.
+      const until = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 60 }));
+      harness.activity.set(thread, { providerRetryUntil: until });
+      for (let step = 0; step < 5; step += 1) {
+        yield* TestClock.adjust("10 minutes");
+        yield* sweepAndListen;
+      }
+      expect(alerts).toEqual([]);
+      expect((yield* reload(root.taskId)).maybeStuckSince).toBeUndefined();
+
+      // Past that time the retry is silence like any other, counted from the last wait seen.
+      yield* TestClock.adjust("10 minutes");
+      yield* sweepAndListen;
+      yield* TestClock.adjust("9 minutes");
+      yield* sweepAndListen;
+      expect(alerts).toEqual([]);
+      yield* TestClock.adjust("1 minute");
+      yield* sweepAndListen;
+      expect(alerts.map((alert) => alert.alert)).toEqual([1]);
+      expect(alerts[0]!.minutes).toBe(20);
+    }).pipe(Effect.provide(makeLayer(harness)));
+  },
+);
+
+it.effect("a stuck task's alerts survive a restart, so none is sent again", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-personal-tasks-db-" });
+    const dbPath = path.join(directory, "state.sqlite");
+    // The chats live in the engine, which a restart keeps; only the task service starts over.
+    const harness = makeHarness();
+    const { taskId, quietSince } = yield* Effect.gen(function* () {
+      yield* seedBots;
+      const alerts = yield* collectStuckAlerts;
+      const root = yield* createRoot("stuck-restart");
+      const rootThread = threadOf(root);
+      const turnId = yield* beginClaudeTurn(harness, rootThread);
+      yield* backgroundStarted(harness, rootThread, "b-restart");
+      yield* endClaudeTurn(harness, rootThread, turnId, "Waiting on the build.");
+      const since = DateTime.formatIso(yield* DateTime.now);
+      yield* TestClock.adjust("20 minutes");
+      yield* sweepAndListen;
+      yield* TestClock.adjust("20 minutes");
+      yield* sweepAndListen;
+      expect(alerts.map((alert) => alert.alert)).toEqual([1, 2]);
+      return { taskId: root.taskId, quietSince: since };
+    }).pipe(Effect.provide(makeLayer(harness, dbPath)));
+
+    yield* Effect.gen(function* () {
+      const repository = yield* PersonalTaskRepository.PersonalTaskRepository;
+      const alerts = yield* collectStuckAlerts;
+      const alertNumbers = () => alerts.map((alert) => alert.alert);
+      // Right after the restart, while the old process's lease still holds the attempt:
+      // still maybe stuck, and alert 1 is not sent again.
+      yield* sweepAndListen;
+      expect(alertNumbers()).toEqual([]);
+      expect((yield* reload(taskId)).maybeStuckSince).toBe(quietSince);
+      yield* TestClock.adjust("1 minute");
+      yield* sweepAndListen;
+      expect(alertNumbers()).toEqual([]);
+      expect(Option.isSome(yield* repository.getStuckState(taskId))).toBe(true);
+      // The lease runs out and the attempt ends; its saved alerts go with it.
+      yield* TestClock.adjust("2 minutes");
+      yield* sweepAndListen;
+      expect((yield* reload(taskId)).status).toBe("interrupted");
+      expect(yield* repository.getStuckState(taskId)).toEqual(Option.none());
+      expect(alertNumbers()).toEqual([]);
+    }).pipe(Effect.provide(makeLayer(harness, dbPath)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect(
   "stuck alerts follow their setting: off stops them, a shorter threshold reports sooner",

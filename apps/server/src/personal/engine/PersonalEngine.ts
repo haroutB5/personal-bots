@@ -131,6 +131,12 @@ export interface PersonalActivitySignal {
   readonly waitingOnOwner: boolean;
   /** The turn is blocked on another chat (a blocking delegate or thread wait). */
   readonly waitingOnChat: boolean;
+  /**
+   * The live turn is in its provider's own retry loop: until when that wait is
+   * legitimate (the next attempt's due time plus the window the session manager
+   * gives a retry to resume before it fails the turn). Null when not retrying.
+   */
+  readonly providerRetryUntil: string | null;
 }
 
 export type PersonalThreadEvent =

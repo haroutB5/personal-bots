@@ -170,6 +170,7 @@ export const makeTaskStuck = (
      * badge and the alerts only count real silence. Returns whether a lead
      * was woken, so the caller pumps.
      */
+    let prunedSinceStart = false;
     const checkStuck = Effect.fn("PersonalTaskService.checkStuck")(function* () {
       const thresholdMs = readThreshold();
       const changedIds = new Set<string>();
@@ -211,9 +212,33 @@ export const makeTaskStuck = (
         for (const { task, attempt } of running) {
           live.add(task.taskId);
           const signal = signals.get(attempt.providerThreadId);
-          const previous = stuckByTask.get(task.taskId);
+          let previous = stuckByTask.get(task.taskId);
+          // A restart starts with no spells in memory: a stuck task's alerts are read back,
+          // and its badge (not on the phone yet) is published again.
+          if (previous === undefined) {
+            const stored = yield* repository.getStuckState(task.taskId).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.as(
+                      Effect.logWarning("personal task could not read its stuck alerts", {
+                        taskId: task.taskId,
+                        cause: Cause.pretty(cause),
+                      }),
+                      Option.none(),
+                    ),
+              ),
+            );
+            if (Option.isSome(stored)) previous = { state: stored.value, stuck: false };
+          }
+          // The provider's own retry loop is a wait, not silence, until it should have resumed.
+          const retryUntilMs =
+            signal?.providerRetryUntil == null ? Number.NaN : Date.parse(signal.providerRetryUntil);
           const legitimatelyQuiet =
-            signal === undefined || signal.waitingOnOwner || signal.waitingOnChat;
+            signal === undefined ||
+            signal.waitingOnOwner ||
+            signal.waitingOnChat ||
+            (Number.isFinite(retryUntilMs) && nowMs < retryUntilMs);
           const outputMs =
             signal?.lastOutputAt == null ? Number.NaN : Date.parse(signal.lastOutputAt);
           const lastOutputMs = legitimatelyQuiet
@@ -228,6 +253,11 @@ export const makeTaskStuck = (
             nowMs,
             thresholdMs,
           });
+          if (step.alert !== null) {
+            // Saved before it is sent (and before memory, so a failed save retries next
+            // check): a restart may miss an alert, never send one twice.
+            yield* repository.writeStuckState(task.taskId, step.state);
+          }
           stuckByTask.set(task.taskId, { state: step.state, stuck: step.stuck });
           const wasStuck = previous?.stuck === true;
           if (
@@ -244,10 +274,30 @@ export const makeTaskStuck = (
         }
       }
       // Tasks that stopped running (or every task, with alerts off) lose their spell.
+      let ended = false;
       for (const [taskId, entry] of stuckByTask) {
         if (live.has(taskId)) continue;
         stuckByTask.delete(taskId);
+        ended = true;
         if (entry.stuck) changedIds.add(taskId);
+      }
+      // Their saved alerts too: at the first check (a task may have ended while the
+      // server was down) and whenever one leaves.
+      if (ended || !prunedSinceStart) {
+        yield* repository.pruneStuckStates([...live]).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              prunedSinceStart = true;
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning("personal tasks could not drop stuck alerts of ended tasks", {
+                  cause: Cause.pretty(cause),
+                }),
+          ),
+        );
       }
       // A badge that appeared or cleared reaches the phone as an ordinary
       // upsert of the task (decorated on the way out by withStuckBadge).

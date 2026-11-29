@@ -30,6 +30,7 @@ import {
 
 import { PersistenceDecodeError, PersistenceSqlError } from "../../persistence/Errors.ts";
 import { serverPerfOptimizationOn } from "../perfFlags.ts";
+import type { StuckState } from "./taskStuckPolicy.ts";
 
 export type PersonalTaskRepositoryError = PersistenceSqlError | PersistenceDecodeError;
 
@@ -338,8 +339,38 @@ export class PersonalTaskRepository extends Context.Service<
       ReadonlyArray<PersonalTask>,
       PersonalTaskRepositoryError
     >;
+    /**
+     * A running task's stuck-alert state, kept so a restart neither sends its
+     * alerts again nor resets their cap. None when there is none (or it cannot
+     * be read, which only means the task starts a fresh count).
+     */
+    readonly getStuckState: (
+      taskId: PersonalTaskId,
+    ) => Effect.Effect<Option.Option<StuckState>, PersonalTaskRepositoryError>;
+    readonly writeStuckState: (
+      taskId: PersonalTaskId,
+      state: StuckState,
+    ) => Effect.Effect<void, PersonalTaskRepositoryError>;
+    /** Drops the state of every task not in `keep` (tasks that stopped running). */
+    readonly pruneStuckStates: (
+      keep: ReadonlyArray<string>,
+    ) => Effect.Effect<void, PersonalTaskRepositoryError>;
   }
 >()("t3/personal/tasks/PersonalTaskRepository") {}
+
+/** `personal_meta` keys of the stuck-alert state, one per running task. */
+const STUCK_STATE_KEY_PREFIX = "task-stuck:";
+
+const StoredStuckState = Schema.fromJsonString(
+  Schema.Struct({
+    attemptKey: Schema.String,
+    quietSinceMs: Schema.Finite,
+    alerts: Schema.Int,
+    lastAlertAtMs: Schema.NullOr(Schema.Finite),
+  }),
+);
+const decodeStoredStuckState = Schema.decodeUnknownOption(StoredStuckState);
+const encodeStoredStuckState = Schema.encodeSync(StoredStuckState);
 
 /** Text a task's next turn opens with; `restartSession` waits for a fresh provider process. */
 export interface PersonalTaskResumeNote {
@@ -960,6 +991,43 @@ export const make = Effect.gen(function* () {
         `,
       ).pipe(Effect.flatMap((rows) => decodeTasks("listTasksAwaitingResume", rows)));
 
+  const getStuckState: PersonalTaskRepository["Service"]["getStuckState"] = (taskId) =>
+    query(
+      "getStuckState",
+      sql<{ readonly value: string }>`
+        SELECT value FROM personal_meta WHERE key = ${STUCK_STATE_KEY_PREFIX + taskId}
+      `,
+    ).pipe(
+      Effect.map((rows) =>
+        rows[0] === undefined ? Option.none() : decodeStoredStuckState(rows[0].value),
+      ),
+    );
+
+  const writeStuckState: PersonalTaskRepository["Service"]["writeStuckState"] = (taskId, state) =>
+    query(
+      "writeStuckState",
+      sql`
+        INSERT INTO personal_meta (key, value)
+        VALUES (${STUCK_STATE_KEY_PREFIX + taskId}, ${encodeStoredStuckState(state)})
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `,
+    ).pipe(Effect.asVoid);
+
+  const pruneStuckStates: PersonalTaskRepository["Service"]["pruneStuckStates"] = (keep) =>
+    query(
+      "pruneStuckStates",
+      keep.length === 0
+        ? sql`DELETE FROM personal_meta WHERE substr(key, 1, ${STUCK_STATE_KEY_PREFIX.length}) = ${STUCK_STATE_KEY_PREFIX}`
+        : sql`
+            DELETE FROM personal_meta
+            WHERE substr(key, 1, ${STUCK_STATE_KEY_PREFIX.length}) = ${STUCK_STATE_KEY_PREFIX}
+              AND NOT (${sql.in(
+                "key",
+                keep.map((taskId) => STUCK_STATE_KEY_PREFIX + taskId),
+              )})
+          `,
+    ).pipe(Effect.asVoid);
+
   const asRead =
     <A extends ReadonlyArray<unknown>, X, E, R>(fn: (...args: A) => Effect.Effect<X, E, R>) =>
     (...args: A): Effect.Effect<X, E, R> =>
@@ -1001,6 +1069,9 @@ export const make = Effect.gen(function* () {
     dropUndeliveredNotes,
     listSteerNotes: asRead(listSteerNotes),
     listTasksAwaitingResume: asRead(listTasksAwaitingResume),
+    getStuckState: asRead(getStuckState),
+    writeStuckState,
+    pruneStuckStates,
   } satisfies PersonalTaskRepository["Service"];
 });
 

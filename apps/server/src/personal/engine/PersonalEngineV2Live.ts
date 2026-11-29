@@ -25,6 +25,7 @@ import {
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -36,6 +37,7 @@ import { ProjectService } from "../../project/ProjectService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { MAX_CONTINUATION_CHAIN } from "../../orchestration-v2/RestartContinuation.ts";
+import { PROVIDER_RETRY_STALL_TIMEOUT } from "../../orchestration-v2/ProviderSessionManager.ts";
 import { PersonalProviderSessions } from "./PersonalProviderSessions.ts";
 import { claudeTaskOutputRoot } from "../../orchestration-v2/Adapters/ClaudeTaskOutputTail.ts";
 import { makeBackgroundOutputProbe } from "./backgroundOutputProbe.ts";
@@ -1147,6 +1149,37 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  /**
+   * The provider's own retry on the live run (an error item still running, with
+   * its retry): until when it may legitimately stay quiet. That is its last
+   * report plus the delay it announced plus the stall window the session
+   * manager gives it, after which the session manager fails the turn.
+   */
+  const providerRetryUntilMs = (threadId: ThreadId, runId: string) =>
+    sql<{ readonly at: string; readonly delayMs: number | null }>`
+      SELECT i.updated_at AS "at",
+        json_extract(i.payload_json, '$.retry.retryDelayMs') AS "delayMs"
+      FROM orchestration_v2_projection_turn_items i
+      WHERE i.thread_id = ${threadId}
+        AND i.run_id = ${runId}
+        AND i.type = 'error'
+        AND i.status = 'running'
+        AND json_extract(i.payload_json, '$.retry') IS NOT NULL
+      ORDER BY i.ordinal DESC LIMIT 1
+    `.pipe(
+      Effect.map((rows) => {
+        const row = rows[0];
+        if (row === undefined) return null;
+        const at = Date.parse(row.at);
+        if (!Number.isFinite(at)) return null;
+        const delayMs =
+          typeof row.delayMs === "number" && Number.isFinite(row.delayMs) && row.delayMs > 0
+            ? row.delayMs
+            : 0;
+        return at + delayMs + Duration.toMillis(PROVIDER_RETRY_STALL_TIMEOUT);
+      }),
+    );
+
   const activitySignals = (
     threadIds: ReadonlyArray<ThreadId>,
   ): Effect.Effect<ReadonlyArray<PersonalActivitySignal>, PersonalEngineError> =>
@@ -1182,12 +1215,17 @@ const make = Effect.gen(function* () {
           }
           const newest = times.length === 0 ? null : Math.max(...times);
           const request = shell.pendingRuntimeRequest;
+          const retryUntil =
+            shell.activeRunId === null
+              ? null
+              : yield* providerRetryUntilMs(threadId, shell.activeRunId);
           return [
             {
               threadId,
               lastOutputAt: newest === null ? null : new Date(newest).toISOString(),
               waitingOnOwner: request !== null && request.blocking !== false,
               waitingOnChat: shell.blockedOnThreadWait === true,
+              providerRetryUntil: retryUntil === null ? null : new Date(retryUntil).toISOString(),
             } satisfies PersonalActivitySignal,
           ];
         }),

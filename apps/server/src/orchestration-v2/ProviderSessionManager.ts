@@ -86,7 +86,7 @@ const isOwnBusyTurn = (turnKey: string, own: OwnBusyTurns) =>
   });
 const UNLOAD_THREAD_TIMEOUT_MS = 10 * 1000;
 // Providers can announce a retry and never resume. Longer than any adapter's own stall handling.
-const PROVIDER_RETRY_STALL_TIMEOUT = Duration.minutes(15);
+export const PROVIDER_RETRY_STALL_TIMEOUT = Duration.minutes(15);
 type ProviderErrorItem = Extract<OrchestrationV2TurnItem, { readonly type: "error" }>;
 type ProviderRetryItem = ProviderErrorItem & {
   readonly providerTurnId: ProviderTurnId;
