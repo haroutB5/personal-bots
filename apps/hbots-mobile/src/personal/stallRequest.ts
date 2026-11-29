@@ -10,16 +10,25 @@ export interface StallResponse {
 }
 
 export type StallOutcome =
-  | { readonly _tag: "response"; readonly response: StallResponse }
+  | {
+      readonly _tag: "response";
+      readonly response: StallResponse;
+      /** `progress` events the body fired, for the [perf] line (RN fires them for blob bodies). */
+      readonly progressEvents: number;
+    }
   /** Nothing arrived for `stallMs`, or the whole request passed `maxMs`. */
   | { readonly _tag: "stalled" }
   /** The request failed or was refused before an answer (offline, reset, bad URL). */
-  | { readonly _tag: "failed" };
+  | { readonly _tag: "failed" }
+  /** `signal` aborted it: the chat that wanted it was left. */
+  | { readonly _tag: "aborted" };
 
 export interface StallRequestOptions {
   readonly headers: Readonly<Record<string, string>>;
   readonly stallMs: number;
   readonly maxMs: number;
+  /** Aborting it cancels the request at once (the native request too). */
+  readonly signal?: AbortSignal;
 }
 
 export function getWithStallTimeout(
@@ -31,21 +40,33 @@ export function getWithStallTimeout(
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
     let ceilingTimer: ReturnType<typeof setTimeout> | undefined;
     let xhr: XMLHttpRequest | undefined;
+    let progressEvents = 0;
+    const { signal } = options;
     const settle = (outcome: StallOutcome) => {
       if (settled) return;
       settled = true;
       clearTimeout(stallTimer);
       clearTimeout(ceilingTimer);
+      signal?.removeEventListener("abort", onAbort);
       resolve(outcome);
     };
-    const stall = () => {
-      settle({ _tag: "stalled" });
+    const cancel = (outcome: StallOutcome) => {
+      settle(outcome);
       try {
         xhr?.abort();
       } catch {
         // The answer is already given; a request that cannot be aborted is left to end.
       }
     };
+    const stall = () => cancel({ _tag: "stalled" });
+    function onAbort() {
+      cancel({ _tag: "aborted" });
+    }
+    if (signal?.aborted === true) {
+      settle({ _tag: "aborted" });
+      return;
+    }
+    signal?.addEventListener("abort", onAbort);
     /** Something arrived: the silence starts again. */
     const arrived = () => {
       if (settled) return;
@@ -61,7 +82,10 @@ export function getWithStallTimeout(
         request.setRequestHeader(name, value);
       }
       request.onreadystatechange = arrived;
-      request.onprogress = arrived;
+      request.onprogress = () => {
+        progressEvents += 1;
+        arrived();
+      };
       request.onload = () => {
         const status = request.status;
         const body: unknown = request.response;
@@ -72,6 +96,7 @@ export function getWithStallTimeout(
             ok: status >= 200 && status < 300,
             json: () => new Response(body as Blob).json() as Promise<unknown>,
           },
+          progressEvents,
         });
       };
       request.onerror = () => settle({ _tag: "failed" });

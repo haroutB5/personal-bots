@@ -39,6 +39,8 @@ export const SNAPSHOT_TIMEOUT_MS = 20_000;
 interface Prefetch {
   readonly stored: StoredSession;
   readonly startedAt: number;
+  /** Cancels the request when the open that took it is left before it answered. */
+  readonly abort: AbortController;
   readonly result: Promise<ThreadSnapshotLoadResult>;
   /** The press's request stalled or ran out of time: asking again would wait out a second deadline. */
   timedOut: boolean;
@@ -65,20 +67,35 @@ export function prefetchThreadSnapshot(threadId: string): void {
   }
   if (prefetched.has(threadId)) return;
   const id = ThreadId.make(threadId);
+  const abort = new AbortController();
   const entry: Prefetch = {
     stored,
     startedAt: now,
+    abort,
     timedOut: false,
-    result: fetchThreadSnapshot(stored, id, now, true, () => {
-      entry.timedOut = true;
-    }),
+    result: fetchThreadSnapshot(
+      stored,
+      id,
+      now,
+      true,
+      () => {
+        entry.timedOut = true;
+      },
+      abort.signal,
+    ),
   };
   prefetched.set(threadId, entry);
 }
 
+/**
+ * The open's snapshot. `signal` aborts when the open is left (its fiber interrupted): the
+ * request it started, or the press's request it took, is cancelled so a big body stops
+ * using the link at once.
+ */
 export async function loadThreadSnapshot(
   stored: StoredSession,
   threadId: ThreadId,
+  signal?: AbortSignal,
 ): Promise<ThreadSnapshotLoadResult> {
   const early = prefetched.get(threadId);
   prefetched.delete(threadId);
@@ -87,10 +104,16 @@ export async function loadThreadSnapshot(
     early.stored === stored &&
     performance.now() - early.startedAt <= PREFETCH_MAX_AGE_MS
   ) {
-    const result = await early.result;
+    const cancelEarly = () => early.abort.abort();
+    if (signal?.aborted === true) cancelEarly();
+    signal?.addEventListener("abort", cancelEarly);
+    const result = await early.result.finally(() =>
+      signal?.removeEventListener("abort", cancelEarly),
+    );
     if (result._tag === "present" || early.timedOut) return result;
   }
-  return fetchThreadSnapshot(stored, threadId, performance.now(), false);
+  if (signal?.aborted === true) return { _tag: "unavailable" };
+  return fetchThreadSnapshot(stored, threadId, performance.now(), false, undefined, signal);
 }
 
 function fetchThreadSnapshot(
@@ -99,12 +122,16 @@ function fetchThreadSnapshot(
   startedAt: number,
   prefetch: boolean,
   onTimeout?: () => void,
+  signal?: AbortSignal,
 ): Promise<ThreadSnapshotLoadResult> {
   noteRequestStart(threadId, startedAt, prefetch);
   if (androidPerfOptimizationOn("android-snapshot-stall-timeout")) {
-    return requestWithStallTimeout(stored, threadId, startedAt, onTimeout);
+    return requestWithStallTimeout(stored, threadId, startedAt, onTimeout, signal);
   }
   const controller = new AbortController();
+  const forward = () => controller.abort();
+  if (signal?.aborted === true) forward();
+  signal?.addEventListener("abort", forward);
   let timer: ReturnType<typeof setTimeout> | undefined;
   // The deadline answers by itself, so it holds even for a fetch that ignores the abort.
   const deadline = new Promise<ThreadSnapshotLoadResult>((resolve) => {
@@ -115,7 +142,10 @@ function fetchThreadSnapshot(
     }, SNAPSHOT_TIMEOUT_MS);
   });
   const request = requestThreadSnapshot(stored, threadId, startedAt, controller.signal);
-  return Promise.race([request, deadline]).finally(() => clearTimeout(timer));
+  return Promise.race([request, deadline]).finally(() => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", forward);
+  });
 }
 
 const snapshotUrl = (stored: StoredSession, threadId: ThreadId): URL =>
@@ -132,16 +162,25 @@ async function requestWithStallTimeout(
   threadId: ThreadId,
   startedAt: number,
   onTimeout?: () => void,
+  signal?: AbortSignal,
 ): Promise<ThreadSnapshotLoadResult> {
   try {
     const url = snapshotUrl(stored, threadId).toString();
+    const headers = { ...protocolHeaders(), ...(await authorizationHeaders(stored, "GET", url)) };
     const outcome = await getWithStallTimeout(url, {
-      headers: { ...protocolHeaders(), ...(await authorizationHeaders(stored, "GET", url)) },
+      headers,
       stallMs: SNAPSHOT_STALL_MS,
       maxMs: SNAPSHOT_MAX_MS,
+      ...(signal === undefined ? {} : { signal }),
     });
     if (outcome._tag === "stalled") onTimeout?.();
     if (outcome._tag !== "response") return { _tag: "unavailable" };
+    // Counts and times only (chatOpenPerf.ts): shows the stall timer sees the body arrive.
+    console.info(
+      `[perf] snapshot-http status ${outcome.response.status} ms ${Math.round(
+        performance.now() - startedAt,
+      )} progress-events ${outcome.progressEvents}`,
+    );
     return await readSnapshot(threadId, startedAt, outcome.response);
   } catch {
     return { _tag: "unavailable" };
@@ -202,6 +241,7 @@ export const threadSnapshotLoader = (stored: StoredSession): ThreadSnapshotLoade
   session = stored;
   prefetched.clear();
   return ThreadSnapshotLoader.of({
-    load: (_prepared, threadId) => Effect.promise(() => loadThreadSnapshot(stored, threadId)),
+    load: (_prepared, threadId) =>
+      Effect.promise((signal) => loadThreadSnapshot(stored, threadId, signal)),
   });
 };
