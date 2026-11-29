@@ -255,8 +255,23 @@ export const makeTaskStuck = (
           });
           if (step.alert !== null) {
             // Saved before it is sent (and before memory, so a failed save retries next
-            // check): a restart may miss an alert, never send one twice.
-            yield* repository.writeStuckState(task.taskId, step.state);
+            // check): a restart may miss an alert, never send one twice. A failed save
+            // skips only this task: the other running tasks are still checked.
+            const saved = yield* repository.writeStuckState(task.taskId, step.state).pipe(
+              Effect.as(true),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.as(
+                      Effect.logWarning("personal task could not save its stuck alert", {
+                        taskId: task.taskId,
+                        cause: Cause.pretty(cause),
+                      }),
+                      false,
+                    ),
+              ),
+            );
+            if (!saved) continue;
           }
           stuckByTask.set(task.taskId, { state: step.state, stuck: step.stuck });
           const wasStuck = previous?.stuck === true;
@@ -268,8 +283,30 @@ export const makeTaskStuck = (
           }
           if (step.alert !== null) {
             const minutes = quietMinutes(step.state, nowMs);
-            woke =
-              (yield* sendAlert(changed, task, attempt, step.alert, minutes, thresholdMs)) || woke;
+            // Already saved, so a failure here loses this alert (never sends it twice) and
+            // leaves the other tasks' alerts alone.
+            const wokeLead = yield* sendAlert(
+              changed,
+              task,
+              attempt,
+              step.alert,
+              minutes,
+              thresholdMs,
+            ).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.as(
+                      Effect.logWarning("personal task could not send its stuck alert", {
+                        taskId: task.taskId,
+                        alert: step.alert,
+                        cause: Cause.pretty(cause),
+                      }),
+                      false,
+                    ),
+              ),
+            );
+            woke = wokeLead || woke;
           }
         }
       }

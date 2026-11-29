@@ -3983,6 +3983,53 @@ it.effect("stuck alerts repeat at most once per threshold and stop after three",
   }).pipe(Effect.provide(makeLayer(harness)));
 });
 
+it.effect("a stuck alert that cannot be saved holds back only its own task", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    yield* seedBots;
+    const sql = yield* SqlClient.SqlClient;
+    const alerts = yield* collectStuckAlerts;
+    // Two root tasks quiet on background work; the first one started is checked first.
+    const quietRoot = (key: string) =>
+      Effect.gen(function* () {
+        const root = yield* createRoot(key);
+        const thread = threadOf(root);
+        const turnId = yield* beginClaudeTurn(harness, thread);
+        yield* backgroundStarted(harness, thread, `b-${key}`);
+        yield* endClaudeTurn(harness, thread, turnId, "Waiting on the build.");
+        return root;
+      });
+    const first = yield* quietRoot("stuck-save-fails");
+    yield* TestClock.adjust("1 second");
+    const second = yield* quietRoot("stuck-save-works");
+    // The first task's saved alerts cannot be written (a full disk, a locked file).
+    yield* sql.unsafe(`
+      CREATE TRIGGER fail_stuck_save BEFORE INSERT ON personal_meta
+      WHEN NEW.key = 'task-stuck:${first.taskId}'
+      BEGIN SELECT RAISE(ABORT, 'disk is full'); END
+    `);
+
+    yield* TestClock.adjust("20 minutes");
+    yield* sweepAndListen;
+    // The second task is still checked: its alert goes out and it carries the badge.
+    expect(alerts.map((alert) => [alert.task.taskId, alert.alert])).toEqual([[second.taskId, 1]]);
+    expect((yield* reload(second.taskId)).maybeStuckSince).toBeDefined();
+    // The first sends nothing it could not save, so a restart can never send it twice.
+    expect((yield* reload(first.taskId)).maybeStuckSince).toBeUndefined();
+
+    // Once the save works again, the next check sends the first task's alert.
+    yield* sql.unsafe("DROP TRIGGER fail_stuck_save");
+    yield* TestClock.adjust("1 minute");
+    yield* sweepAndListen;
+    expect(alerts.map((alert) => [alert.task.taskId, alert.alert])).toEqual([
+      [second.taskId, 1],
+      [first.taskId, 1],
+    ]);
+    expect((yield* reload(first.taskId)).maybeStuckSince).toBeDefined();
+    expect((yield* reload(first.taskId)).status).toBe("running");
+  }).pipe(Effect.provide(makeLayer(harness)));
+});
+
 it.effect("a task that ends is never reported stuck, and loses its badge", () => {
   const harness = makeHarness();
   return Effect.gen(function* () {
