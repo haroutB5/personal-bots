@@ -8,7 +8,7 @@
     "registry": "apps/hbots-mobile/src/parity.ts"
   },
   "totals": {
-    "items": 451,
+    "items": 452,
     "byKind": {
       "screen": 75,
       "sheet": 25,
@@ -16,15 +16,15 @@
       "card": 24,
       "setting": 105,
       "pref": 14,
-      "rpc": 144
+      "rpc": 145
     },
     "byStatus": {
-      "done": 397,
+      "done": 398,
       "planned": 0,
       "n/a": 54,
       "unassigned": 0
     },
-    "userActions": 165,
+    "userActions": 166,
     "byPr": {
       "A2": 18,
       "A4": 13,
@@ -35,7 +35,7 @@
       "A11": 17,
       "A16": 22,
       "A13": 9,
-      "A12": 46,
+      "A12": 47,
       "A1": 4,
       "A17": 1,
       "X4": 20,
@@ -1103,7 +1103,7 @@
       "web": "GroupDeleteSheet.tsx:27",
       "component": "GroupDeleteSheet",
       "logic": {
-        "files": 4,
+        "files": 6,
         "inPackage": ["groupModel.ts"],
         "direct": ["groupModel.ts"]
       },
@@ -1118,7 +1118,7 @@
       "web": "GroupSettingsSheet.tsx:341",
       "component": "GroupSettingsSheet",
       "logic": {
-        "files": 4,
+        "files": 6,
         "inPackage": ["groupModel.ts"],
         "direct": ["groupModel.ts"]
       },
@@ -1133,7 +1133,7 @@
       "web": "NewChatDialog.tsx:30",
       "component": "NewChatDialog",
       "logic": {
-        "files": 39,
+        "files": 40,
         "inPackage": ["perfFlags.ts", "usePersonalBots.ts", "groupModel.ts", "botThreadRows.ts"],
         "direct": ["chatNames.ts", "renameChat.ts", "useBotOpenChatNames.ts", "useKeyboardInset.ts"]
       },
@@ -1192,7 +1192,7 @@
       "web": "RenameChatDialog.tsx:143",
       "component": "RenameChatDialog",
       "logic": {
-        "files": 17,
+        "files": 19,
         "inPackage": ["perfFlags.ts", "botThreadRows.ts"],
         "direct": ["chatNames.ts", "renameChat.ts", "useKeyboardInset.ts"]
       },
@@ -2732,7 +2732,7 @@
       "web": "GroupSettingsSheet.tsx:278",
       "via": "menu",
       "logic": {
-        "files": 4,
+        "files": 6,
         "inPackage": ["groupModel.ts"],
         "direct": ["groupModel.ts"]
       },
@@ -2747,7 +2747,7 @@
       "web": "GroupSettingsSheet.tsx:281",
       "via": "menu",
       "logic": {
-        "files": 4,
+        "files": 6,
         "inPackage": ["groupModel.ts"],
         "direct": ["groupModel.ts"]
       },
@@ -2762,7 +2762,7 @@
       "web": "GroupSettingsSheet.tsx:283",
       "via": "menu",
       "logic": {
-        "files": 4,
+        "files": 6,
         "inPackage": ["groupModel.ts"],
         "direct": ["groupModel.ts"]
       },
@@ -3869,7 +3869,7 @@
       "title": "GroupRoundCard",
       "web": "GroupRoundCard.tsx:1",
       "logic": {
-        "files": 4,
+        "files": 6,
         "inPackage": ["groupModel.ts"],
         "direct": ["groupModel.ts"]
       },
@@ -3883,7 +3883,7 @@
       "title": "GroupVoteCard",
       "web": "GroupVoteCard.tsx:1",
       "logic": {
-        "files": 4,
+        "files": 6,
         "inPackage": ["groupModel.ts"],
         "direct": ["groupModel.ts"]
       },
@@ -5441,7 +5441,7 @@
       "web": "GroupDeleteSheet.tsx:90",
       "via": "field",
       "logic": {
-        "files": 4,
+        "files": 6,
         "inPackage": ["groupModel.ts"],
         "direct": ["groupModel.ts"]
       },
@@ -5535,7 +5535,7 @@
       "web": "NewGroupScreen.tsx:119",
       "via": "field",
       "logic": {
-        "files": 28,
+        "files": 29,
         "inPackage": ["usePersonalBots.ts", "groupModel.ts"],
         "direct": ["commandFeedback.ts", "usePersonalGroups.ts", "usePersonalBots.ts"]
       },
@@ -5550,7 +5550,7 @@
       "web": "NewGroupScreen.tsx:156",
       "via": "field",
       "logic": {
-        "files": 28,
+        "files": 29,
         "inPackage": ["usePersonalBots.ts", "groupModel.ts"],
         "direct": ["commandFeedback.ts", "usePersonalGroups.ts", "usePersonalBots.ts"]
       },
@@ -5565,7 +5565,7 @@
       "web": "NewGroupScreen.tsx:180",
       "via": "field",
       "logic": {
-        "files": 28,
+        "files": 29,
         "inPackage": ["usePersonalBots.ts", "groupModel.ts"],
         "direct": ["commandFeedback.ts", "usePersonalGroups.ts", "usePersonalBots.ts"]
       },
@@ -10426,6 +10426,20 @@
       "pr": "A12",
       "status": "done",
       "check": "Android calls personalWorkAnswer (command) from its screen with the same input as web. A contract test in packages/personal-client pins the input shape."
+    },
+    {
+      "id": "rpc:personalProjectsOwnerAction",
+      "kind": "rpc",
+      "title": "personalProjectsOwnerAction (command)",
+      "web": "packages/personal-client/src/automation/automationClient.ts:171",
+      "rpcKind": "command",
+      "wire": null,
+      "contract": null,
+      "views": [],
+      "userAction": true,
+      "pr": "A12",
+      "status": "done",
+      "check": "Android calls personalProjectsOwnerAction (command) from its screen with the same input as web. A contract test in packages/personal-client pins the input shape."
     },
     {
       "id": "rpc:personalBotsList",
