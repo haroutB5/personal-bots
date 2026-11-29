@@ -288,6 +288,7 @@ class Probe:
                 return line
             if hit is not None:
                 where.setdefault("at", "bubble")
+                where.setdefault("node", hit.rid or hit.desc[:40])
             return hit
 
         echo, s, _ = self.until(t0, mine, 20)
@@ -297,7 +298,7 @@ class Probe:
         reqs, _ = self.since(t0p - 50)
         if n == 0:
             self.shot("send-done")
-        res = {"echo_s": echo, "first_words_s": first, "first_words_at": where.get("at"), "finished_s": done,
+        res = {"echo_s": echo, "first_words_s": first, "first_words_at": where.get("at"), "first_words_node": where.get("node"), "finished_s": done,
                "down_kb": round(down / 1024, 1), "up_kb": round(upb / 1024, 1), "requests": len(reqs), "paths": self.paths(reqs)}
         if first is None or done is None:
             res["fail"] = f"timeout: first={first} finished={done} banner={self.banner(s)!r}"
@@ -305,9 +306,13 @@ class Probe:
         return self.window(res, t0p)
 
     def long_reply(self, n):
-        """In the open chat, send LONGREPLY8 l<n>: one line, a Bash step, then a ~6 KB answer streamed over 8 s. Ends when
-        the answer's last line ("End of the long reply.") shows. down_kb is what a long reply costs the phone on 3G."""
-        text = f"LONGREPLY8 l{n}{int(time.time()) % 1000}"
+        """In Researcher's chat, send LONGREPLY8 l<n>: one line, a Bash step, then a ~6 KB answer streamed over 8 s. Ends when
+        the answer's last line ("End of the long reply.") shows. down_kb is what a long reply costs the phone on 3G.
+        Not in the long Developer chat: the next run's chat_open waits for LASTMARK ZZ there, which a long reply scrolls away."""
+        self.r.leave_chat()
+        self.r.open_bot("Researcher")
+        tag = f"l{n}{int(time.time()) % 1000}"
+        text = f"LONGREPLY8 {tag}"
         self.d.tap_xy(*self.r.h["field"])
         time.sleep(0.3)
         self.d.type(text)
@@ -321,7 +326,8 @@ class Probe:
             return next((x for x in s.nodes if x.text == text and s.drawn(x)), None)
 
         def answer_end(s):
-            return next((x for x in s.nodes if "End of the long reply." in x.text and s.drawn(x)), None)
+            # This run's answer, not an earlier one still on screen.
+            return next((x for x in s.nodes if f"End of the long reply. [{tag}]" in x.text and s.drawn(x)), None)
 
         echo, s, _ = self.until(t0, mine, 20)
         done, s, _ = self.until(t0, answer_end)

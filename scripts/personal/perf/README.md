@@ -104,7 +104,8 @@ measured: there is no isolated relay route for a throwaway server.
 ## Android on slow 3G
 
 `android3g/run.sh` walks the phone's journeys (cold and warm open, a long
-chat, a send, the Computer tab and Stats, Tasks, a dead link and its return)
+chat, a send, a long reply in a second chat, the Computer tab and Stats, Tasks,
+a dead link and its return)
 on an x86_64 APK against a throwaway server of a staged release. The phone's
 own link is slowed by `android3g/phone3g.py`, the AVD's global `http_proxy`:
 384 kbit/s each way and a 400 ms round trip shared by every connection, TLS
@@ -123,6 +124,12 @@ budget is a ceiling on each journey's median, seeded from the 1.67.71 runs
 (times p75 + 20% + 0.1 s, bytes p75 + 10% + 4 KB); 1.67.70 is over it on six
 lines (cold live and synced, the three download sizes, the dead link). Only
 `--ratchet` changes it, and only downward.
+
+Since 1.67.73 a reply arrives in one go, so "Send: bot's first words" counts
+the bot's first line drawn under my message or in the chat's live line, not
+only a streamed bubble (`first_words_at` and `first_words_node` say which).
+The long reply (`LONGREPLY8`, about 6 KB over 8 s) runs in Researcher's chat so
+the long chat keeps its last message; it has no budget yet.
 
 ## Commands
 
