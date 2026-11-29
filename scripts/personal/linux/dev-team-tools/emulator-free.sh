@@ -16,7 +16,8 @@
 #
 # To RUN an emulator, don't wait with this: use
 #   heavy-job.sh --lane android --wait-seconds N --label ... -- <verify command>
-# The Android lane already queues one Gradle build or emulator at a time, with a deadline.
+# The Android lane already queues for one of two slots (two Gradle builds or emulators at a
+# time since 29 Nov 2026, if 8 GB of RAM is free for the second), with a deadline.
 set -uo pipefail
 wait_s=0
 case "${1:-}" in
