@@ -161,6 +161,46 @@ NodeTest.test("MCPONCE runs once; its task's continuation answers without a call
 });
 
 NodeTest.test(
+  "a lead's continuation behind its open projects runs neither MCPONCE nor DELEGATE again",
+  async () => {
+    // The shape the server sends a lead with an open goal (ContextHandoffDelivery.ts
+    // withInlineContext): context, a blank line, "User message:", then the continuation.
+    // 1.67.70 QA flow 14: the fake delegated BGSTART a second time here.
+    const call = 'MCPONCE ok_tool {"from":"owner"}';
+    const projects = [
+      "Open projects (yours, kept with update_project):",
+      "- QA background build: step 1 of 1 (QA background build); no estimate; quiet 1 min",
+    ].join("\n");
+    const continuation = [
+      "[Task continuation] Your delegated tasks have finished. Their results:",
+      "### QA background build (cancelled)\nTask cancelled: Cancelled.",
+      "Project QA background build: update its steps and estimate with update_project.",
+      "Continue the task below with these results and give your final answer.",
+      `Title: ${call.slice(0, 40)}`,
+      `Objective:\n${call}\nPlease DELEGATE:bot-a now`,
+    ].join("\n\n");
+    const reply = await prompt(`${projects}\n\nUser message:\n${continuation}`);
+    NodeAssert.equal(calls.length, 0, "no second call and no second delegation");
+    NodeAssert.doesNotMatch(reply, /bad JSON|Delegated to/);
+    NodeAssert.match(reply, /Got it\./);
+    // With a handoff and the memory block in the context too.
+    const handoff = [HANDOFF_HEADER, "Owner: hello", "You: Hi.", HANDOFF_FOOTER].join("\n");
+    const memory = memoryBlock("- [preference] [2026-10-01 · aaaa1111] Dark mode only.");
+    await prompt(`${handoff}\n\n${projects}\n\n${memory}\n\nUser message:\n${continuation}`);
+    NodeAssert.equal(calls.length, 0);
+    // A call quoted in memory stays quiet behind the label as well.
+    await prompt(
+      `${memoryBlock('- [task summary] [2026-10-14 · bbbb2222] Ran MCPTOOL ok_tool {"from":"memory"}.')}\n\nUser message:\nhello there`,
+    );
+    NodeAssert.equal(calls.length, 0);
+    // The owner's own message behind the same context still runs.
+    const run = await prompt(`${projects}\n\nUser message:\n${call}`);
+    NodeAssert.deepEqual(calls, [{ name: "ok_tool", arguments: { from: "owner" } }]);
+    NodeAssert.match(run, /^MCPTOOL ok_tool ok: /);
+  },
+);
+
+NodeTest.test(
   "DELEGATE runs on the owner's prompt but not on a [Task continuation] that quotes it",
   async () => {
     const first = await prompt("Please DELEGATE:bot-a now");

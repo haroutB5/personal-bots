@@ -30,7 +30,8 @@
 //     (refused = the tool's isError result or a JSON-RPC error). Several MCPTOOL calls in one owner
 //     message all run, in order, one answer line each (a bot may delegate six tasks in the one turn).
 //     MCPTOOL, MCPONCE and DELEGATE are read
-//     from the owner's message only, never from the memory block or chat handoff the server puts first.
+//     from the owner's message only, never from the context the server puts first (chat handoff, a
+//     lead's open projects, memory block; everything before "User message:").
 //     $ENV{NAME} inside the json becomes that environment variable's value (a bot typing a key it holds).
 //   CATFILE <path>  tries to read a file the way a bot's Read tool would: refused (and says which rule) when
 //     the server's --settings permissions.deny covers the path, else reads it and reports the size.
@@ -87,6 +88,11 @@ const args = process.argv.slice(2);
 // Server text in front of the owner's message (apps/server/src/personal/sessionHandoff.ts and
 // memory/memoryBlock.ts); MCPTOOL/MCPONCE and DELEGATE read only what follows them.
 const HANDOFF_FOOTER = "End of earlier messages. The owner's new message follows.";
+// Every context the server puts in front of the owner's text (a handoff, a lead's open projects,
+// memory, call summaries) ends with this label (orchestration-v2/ContextHandoffDelivery.ts
+// withInlineContext). 1.67.70 gives every lead delegation a goal, so a lead's continuation turn now
+// starts with its open projects: without the label the fake took it for the owner's message.
+const INLINE_CONTEXT_LABEL = "User message:\n";
 const MEMORY_BLOCK_HEADER_START = "Known facts (from memory),";
 if (args.includes("--version") || args.includes("-v")) {
   if (flag("version-hang") !== "") await new Promise((resolve) => setTimeout(resolve, 15000));
@@ -541,6 +547,11 @@ lines.on("line", async (line) => {
     let rest = text;
     const footer = rest.lastIndexOf(HANDOFF_FOOTER);
     if (footer !== -1) rest = rest.slice(footer + HANDOFF_FOOTER.length).trimStart();
+    if (rest.startsWith(INLINE_CONTEXT_LABEL)) rest = rest.slice(INLINE_CONTEXT_LABEL.length);
+    else {
+      const label = rest.indexOf(`\n\n${INLINE_CONTEXT_LABEL}`);
+      if (label !== -1) rest = rest.slice(label + 2 + INLINE_CONTEXT_LABEL.length);
+    }
     if (rest.startsWith(MEMORY_BLOCK_HEADER_START)) {
       const end = rest.indexOf("\n\n");
       rest = end === -1 ? "" : rest.slice(end + 2);
