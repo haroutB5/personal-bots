@@ -406,7 +406,10 @@ const make = Effect.gen(function* () {
   const autoGoalLock = yield* Semaphore.make(1);
   /**
    * The goal a lead's delegation joins when it names none and its request has
-   * none: the lead's open goal of that name, else a new one (autoGoal.ts).
+   * none: the lead's open goal of that name, else a new one (autoGoal.ts). The
+   * open one is settled first, so a goal whose work is over (an earlier
+   * request's goal whose task failed or was cancelled) closes instead of
+   * taking this request's work, which could then never close it.
    */
   const autoGoal = Effect.fn("BotsToolkit.autoGoal")(function* (
     caller: {
@@ -420,7 +423,11 @@ const make = Effect.gen(function* () {
     const open = yield* projects
       .findOpen({ leadBotId: caller.botId, name: goal.name })
       .pipe(Effect.mapError(readable));
-    if (open !== null) return { project: open, created: false };
+    if (open !== null) {
+      const settled = yield* projects.settle(open.projectId).pipe(Effect.mapError(readable));
+      const current = settled ?? open;
+      if (current.state.kind === "open") return { project: current, created: false };
+    }
     const project = yield* projects
       .update({
         leadBotId: caller.botId,

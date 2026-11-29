@@ -302,6 +302,71 @@ describe("delegate_task without a project", () => {
     );
   });
 
+  // A row in personal_tasks, as the task service stores a task linked to a goal.
+  const linkedTask = (taskId: string, projectId: string, status: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO personal_tasks (
+          task_id, root_task_id, bot_id, thread_id, title, objective, status, source,
+          idempotency_key, depth, max_depth, max_children, project_id, created_at, updated_at
+        )
+        VALUES (
+          ${taskId}, ${taskId}, 'bot-poteto', ${`thread-${taskId}`}, 'Build it.', 'Build it.',
+          ${status}, 'user', ${taskId}, 0, 3, 5, ${projectId},
+          '2026-11-29T08:00:00.000Z', '2026-11-29T08:00:00.000Z'
+        )
+      `;
+    });
+
+  it.effect("a later request's delegation of that title skips a goal whose work is over", () => {
+    const { run, call, delegated } = harness({ lead: true });
+    return run(
+      Effect.gen(function* () {
+        const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+        // An earlier request's auto-goal: its request failed and its helper was cancelled.
+        const stale = yield* projects.update({
+          leadBotId: LEAD,
+          threadId: THREAD,
+          name: "Build it.",
+          steps: [{ label: "Build it.", state: "doing", taskId: "task-old" }],
+        });
+        yield* linkedTask("task-old", stale.projectId, "failed");
+        yield* linkedTask("task-old-child", stale.projectId, "cancelled");
+        yield* call("delegate_task", { targetBot: "Builder", objective: "Build it." });
+        const rows = yield* goals;
+        expect(rows.map((row) => [row.projectId === stale.projectId, row.state])).toEqual([
+          [true, "dropped"],
+          [false, "open"],
+        ]);
+        expect(rows[1]?.steps).toEqual([
+          { label: "Build it.", state: "doing", taskId: "task-lead" },
+        ]);
+        expect(delegated.map((entry) => entry.projectId)).toEqual([rows[1]?.projectId]);
+      }),
+    );
+  });
+
+  it.effect("a later request's delegation of that title joins a goal whose work still runs", () => {
+    const { run, call, delegated } = harness({ lead: true });
+    return run(
+      Effect.gen(function* () {
+        const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+        const live = yield* projects.update({
+          leadBotId: LEAD,
+          threadId: THREAD,
+          name: "Build it.",
+          steps: [{ label: "Build it.", state: "doing", taskId: "task-old" }],
+        });
+        yield* linkedTask("task-old", live.projectId, "running");
+        yield* call("delegate_task", { targetBot: "Builder", objective: "Build it." });
+        const rows = yield* goals;
+        expect(rows.map((row) => row.state)).toEqual(["open"]);
+        expect(delegated.map((entry) => entry.projectId)).toEqual([live.projectId]);
+      }),
+    );
+  });
+
   it.effect("makes none for a non-lead or a request that already has a goal", () =>
     Effect.gen(function* () {
       const member = harness({ lead: false });

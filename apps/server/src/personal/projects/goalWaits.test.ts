@@ -280,9 +280,72 @@ describe("settleSteps", () => {
     ).toMatchObject({ close: "done" });
   });
 
-  it("a step whose own task failed stays, and nothing changes", () => {
-    expect(settleSteps(auto, [{ taskId: "root", status: "failed" }], NOW)).toBeNull();
+  it("closes a server-made goal as dropped once its step's own task failed or was cancelled", () => {
+    for (const status of ["failed", "cancelled"]) {
+      expect(settleSteps(auto, [{ taskId: "root", status }], NOW)).toEqual({
+        steps: auto,
+        close: "dropped",
+      });
+      // Its helpers' endings do not change that, whatever they were.
+      expect(
+        settleSteps(
+          auto,
+          [
+            { taskId: "root", status },
+            { taskId: "child", status: "completed" },
+            { taskId: "other", status: "cancelled" },
+          ],
+          NOW,
+        ),
+      ).toEqual({ steps: auto, close: "dropped" });
+    }
+  });
+
+  it("a failed request's goal stays open while a linked task can still move or be retried", () => {
+    for (const status of ["running", "queued", "waiting_for_user", "rate_limited", "interrupted"]) {
+      expect(
+        settleSteps(
+          auto,
+          [
+            { taskId: "root", status: "failed" },
+            { taskId: "child", status },
+          ],
+          NOW,
+        ),
+      ).toBeNull();
+    }
+    // The request itself interrupted: it may be retried.
+    expect(settleSteps(auto, [{ taskId: "root", status: "interrupted" }], NOW)).toBeNull();
+  });
+
+  it("never drops a goal whose step's task is not linked, nor one the lead planned", () => {
+    expect(settleSteps(auto, [{ taskId: "child", status: "failed" }], NOW)).toBeNull();
     expect(settleSteps(auto, [], NOW)).toBeNull();
+    const planned = [step("Build", "doing", { taskId: "root" }), step("Announce", "todo")];
+    expect(settleSteps(planned, [{ taskId: "root", status: "failed" }], NOW)).toBeNull();
+  });
+
+  it("a two-step server goal with one step done and the other's task failed is dropped", () => {
+    const two = [
+      step("Build", "doing", { taskId: "root" }),
+      step("Review", "doing", { taskId: "review" }),
+    ];
+    expect(
+      settleSteps(
+        two,
+        [
+          { taskId: "root", status: "completed" },
+          { taskId: "review", status: "cancelled" },
+        ],
+        NOW,
+      ),
+    ).toEqual({
+      steps: [
+        step("Build", "done", { taskId: "root" }),
+        step("Review", "doing", { taskId: "review" }),
+      ],
+      close: "dropped",
+    });
   });
 
   it("never closes a goal the lead planned, though it ticks the tied step", () => {

@@ -158,13 +158,15 @@ export interface LinkedTask {
 }
 
 const FINISHED_FOR_GOOD = new Set(["completed", "failed", "cancelled"]);
+const ENDED_UNDONE = new Set(["failed", "cancelled"]);
 
 /**
  * What the goal's linked tasks make of its steps: a step tied to a task that
  * completed is done. A goal the server made (every step tied to a task, as an
- * auto-goal is) closes as done once all its steps are done and no linked task
- * can still move (an interrupted one may be retried). A goal the lead planned
- * is the lead's to close. Null when nothing changes.
+ * auto-goal is) closes once no linked task can still move (an interrupted one
+ * may be retried): as done when all its steps are done, as dropped when a
+ * step's own task failed or was cancelled, so it never stays open for good. A
+ * goal the lead planned is the lead's to close. Null when nothing changes.
  */
 export function settleSteps(
   steps: ReadonlyArray<PersonalProjectStep>,
@@ -172,10 +174,13 @@ export function settleSteps(
   now: DateTime.Utc,
 ): {
   readonly steps: ReadonlyArray<PersonalProjectStep>;
-  readonly close: "done" | null;
+  readonly close: "done" | "dropped" | null;
 } | null {
   const completed = new Set(
     tasks.filter((task) => task.status === "completed").map((task) => task.taskId),
+  );
+  const endedUndone = new Set(
+    tasks.filter((task) => ENDED_UNDONE.has(task.status)).map((task) => task.taskId),
   );
   let changed = false;
   const next = steps.map((step) => {
@@ -185,13 +190,22 @@ export function settleSteps(
     changed = true;
     return { ...plain(step), state: "done" as const };
   });
-  const finished =
+  const over =
     next.length > 0 &&
-    next.every((step) => step.taskId !== undefined && step.state === "done") &&
+    next.every((step) => step.taskId !== undefined) &&
     tasks.length > 0 &&
     tasks.every((task) => FINISHED_FOR_GOOD.has(task.status));
-  if (!changed && !finished) return null;
-  return { steps: changed ? withWaitClock(next, now) : next, close: finished ? "done" : null };
+  // Every step not done must be tied to a linked task that ended without finishing it: a
+  // step whose task is not linked, or still unknown, keeps the goal open.
+  const close = !over
+    ? null
+    : next.every((step) => step.state === "done")
+      ? "done"
+      : next.every((step) => step.state === "done" || endedUndone.has(step.taskId!))
+        ? "dropped"
+        : null;
+  if (!changed && close === null) return null;
+  return { steps: changed ? withWaitClock(next, now) : next, close };
 }
 
 /**
