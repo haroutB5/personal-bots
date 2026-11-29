@@ -79,6 +79,7 @@ import { createNativePorts, type NativeBlob } from "../platform/nativePorts";
 import { createNativeEnvironmentCache } from "./nativeCache";
 import { subscribeConnectedPhase } from "./connectionSubscription";
 import { connectWithDeadline } from "./connectDeadline";
+import { watchSocket } from "./socketWatchdog";
 import { threadSnapshotLoader } from "./threadSnapshotLoader";
 import { phoneHasInternet, resetNetworkClient } from "./networkReset";
 import { shouldResetNetworkClient } from "./reconnectPolicy";
@@ -506,45 +507,21 @@ export function createNativePersonal(
             if (!disposed && socketAlive) void readRestartStatus();
           }, 2_500);
         }
-        let stopWatchdog: () => void = () => undefined;
-        const liveness = new Promise<void>((resolve) => {
-          let stopped = false;
-          let timer: ReturnType<typeof setTimeout>;
-          const tick = async () => {
-            if (stopped || disposed) return;
-            try {
-              await Promise.race([
-                Effect.runPromise(next.session.probe),
-                sleep(4_000).then(() => {
-                  throw new Error("probe timeout");
-                }),
-              ]);
-            } catch {
-              resolve();
-              return;
-            }
-            if (!stopped) {
-              timer = setTimeout(tick, 5_000);
-            }
-          };
-          timer = setTimeout(tick, 4_000);
-          stopWatchdog = () => {
-            stopped = true;
-            clearTimeout(timer);
-          };
-        });
+        // A probe answer that queues behind a big download on 3G is waited for while frames
+        // keep arriving (socketWatchdog.ts).
+        const watchdog = watchSocket(() => Effect.runPromise(next.session.probe), next.frames);
         await Promise.race([
           Effect.runPromise(next.closed),
           disposedPromise,
           retrySignal.promise,
-          liveness,
+          watchdog.dead,
         ]);
         socketAlive = false;
         if (restartStatusTimer !== null) {
           clearTimeout(restartStatusTimer);
           restartStatusTimer = null;
         }
-        stopWatchdog();
+        watchdog.stop();
         // A session that drops within ten seconds is part of the same outage.
         if (Date.now() - connectedAt >= 10_000) {
           unstable = 0;

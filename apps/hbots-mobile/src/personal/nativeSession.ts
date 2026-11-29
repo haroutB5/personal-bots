@@ -17,20 +17,46 @@ import * as Socket from "effect/socket/Socket";
 
 import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
 import { inflateSocketFrames } from "@t3tools/shared/socketFrameDeflate";
+import {
+  joinSocketFrameParts,
+  SOCKET_FRAME_PARTS_QUERY_PARAM,
+} from "@t3tools/shared/socketFrameParts";
 import { inflateSync, strFromU8 } from "fflate";
 
 import { SESSION_REVOKED_CLOSE_CODE } from "../failure";
 import { openSocketUrl } from "../pairing";
+import { androidPerfOptimizationOn } from "../perfFlags";
 import type { StoredSession } from "../session";
 import { preconnectSocket } from "./networkReset";
+import { monotonicNow, type InboundFrames } from "./socketWatchdog";
 
 export interface NativeSession {
   readonly session: RpcSession;
   readonly closed: Effect.Effect<never, ConnectionTransientError | RpcClientError.RpcClientError>;
+  /**
+   * The socket's frames, for the watchdog to tell a busy socket from a dead one. Null when the
+   * session did not ask for frame parts (android-socket-frame-parts off): a whole big frame
+   * arrives as one, so the count says nothing until it is in.
+   */
+  readonly frames: InboundFrames | null;
   readonly dispose: () => Promise<void>;
 }
 
 const inflateFrameText = (deflated: Uint8Array) => strFromU8(inflateSync(deflated));
+
+/**
+ * The RPC ping's limit on a socket's silence while it asks for frame parts, as on the web
+ * (PING_TIMEOUT in packages/client-runtime/src/rpc/protocol.ts). Without parts it keeps
+ * Effect's default, the 5 s ping interval.
+ */
+const FRAME_PARTS_PING_TIMEOUT = "15 seconds";
+
+/** The socket URL with frame parts asked for. Old servers ignore the parameter. */
+export function withFrameParts(socketUrl: string): string {
+  const url = new URL(socketUrl);
+  url.searchParams.set(SOCKET_FRAME_PARTS_QUERY_PARAM, "1");
+  return url.toString();
+}
 
 /**
  * One authenticated WebSocket session. The socket URL is minted per attempt,
@@ -44,7 +70,12 @@ export async function connectNativeSession(
 ): Promise<NativeSession> {
   // Warms the socket's connection while the ticket is fetched, and waits for it after.
   const warmed = preconnectSocket(stored.wsBaseUrl);
-  const socketUrl = await openSocketUrl(stored, appVersion, signal);
+  // Read once, so the socket URL, the join and the watchdog agree for this socket's life.
+  // On 3G a big frame takes many seconds whole, with nothing else getting through; in 48 KB
+  // parts every part is a sign of life, and the RPC ping and the watchdog count it as one.
+  const frameParts = androidPerfOptimizationOn("android-socket-frame-parts");
+  const ticketedUrl = await openSocketUrl(stored, appVersion, signal);
+  const socketUrl = frameParts ? withFrameParts(ticketedUrl) : ticketedUrl;
   await warmed();
   const disconnected = await Effect.runPromise(Deferred.make<never, ConnectionTransientError>());
   const hooks = RpcClient.ConnectionHooks.of({
@@ -61,12 +92,18 @@ export async function connectNativeSession(
   const observed: { close: { readonly code: number; readonly reason: string } | null } = {
     close: null,
   };
+  // The protocol never reopens its socket, so every frame counted here came from this one.
+  const inbound = { count: 0, lastAt: monotonicNow() };
   const observedConstructor = Layer.effect(
     Socket.WebSocketConstructor,
     Effect.gen(function* () {
       const make = yield* Socket.WebSocketConstructor;
       return (url, options) => {
         const socket = make(url, options);
+        socket.addEventListener("message", () => {
+          inbound.count += 1;
+          inbound.lastAt = monotonicNow();
+        });
         socket.addEventListener("close", (event) => {
           observed.close = { code: event.code ?? 1006, reason: event.reason ?? "" };
         });
@@ -75,11 +112,14 @@ export async function connectNativeSession(
     }),
   ).pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal));
   // Inflates whatever the server deflated, so it reads frames the same with the flag on or off.
+  // The server splits a frame before it deflates the parts (apps/server/src/socketFrames.ts),
+  // so parts are joined after they are inflated.
   const socketLayer = Layer.effect(
     Socket.Socket,
-    Effect.map(Effect.service(Socket.Socket), (socket) =>
-      inflateSocketFrames(socket, inflateFrameText),
-    ),
+    Effect.map(Effect.service(Socket.Socket), (socket) => {
+      const inflated = inflateSocketFrames(socket, inflateFrameText);
+      return frameParts ? joinSocketFrameParts(inflated) : inflated;
+    }),
   ).pipe(
     Layer.provide(
       Socket.layerWebSocket(socketUrl, { openTimeout: "15 seconds" }).pipe(
@@ -89,7 +129,11 @@ export async function connectNativeSession(
   );
   const protocolLayer = Layer.effect(
     RpcClient.Protocol,
-    RpcClient.makeProtocolSocket({ retryTransientErrors: false, retryPolicy: Schedule.recurs(0) }),
+    RpcClient.makeProtocolSocket({
+      retryTransientErrors: false,
+      retryPolicy: Schedule.recurs(0),
+      ...(frameParts ? { pingTimeout: FRAME_PARTS_PING_TIMEOUT } : {}),
+    }),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -163,7 +207,7 @@ export async function connectNativeSession(
       ),
       Effect.asVoid,
     ),
-    inboundFrames: Effect.succeed(0),
+    inboundFrames: Effect.sync(() => inbound.count),
     closed: Deferred.await(disconnected),
   };
 
@@ -181,6 +225,7 @@ export async function connectNativeSession(
           : transient,
       ),
     ),
+    frames: frameParts ? { count: () => inbound.count, lastAt: () => inbound.lastAt } : null,
     dispose: async () => {
       if (configFiber !== null) await Effect.runPromise(Fiber.interrupt(configFiber));
       await runtime.dispose();
