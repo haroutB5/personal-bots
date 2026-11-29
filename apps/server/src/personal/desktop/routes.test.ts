@@ -103,6 +103,8 @@ function socketFixture(
     focus?: () => Promise<RemoteFocus | null>;
     regions?: RemoteControlSession["regions"];
     onSend?: (message: PersonalDesktopViewMessage) => void;
+    /** Each take waits for the next of these, so a test can act while it is on its way. */
+    takeGates?: Array<Promise<void>>;
   } = {},
 ) {
   const seen: string[] = [];
@@ -146,16 +148,21 @@ function socketFixture(
     desktop: {
       takeControl: (takeOptions) => {
         controlOptions = takeOptions;
-        if (options.takeFails !== undefined) return Effect.fail(options.takeFails);
-        active = true;
-        return Effect.succeed({
-          input: (input) => session.input(input),
-          end: (reason) => session.end(reason),
-          active: () => session.active(),
-          pending: () => session.pending(),
-          ...(options.focus === undefined ? {} : { focus: options.focus }),
-          ...(options.regions === undefined ? {} : { regions: options.regions }),
-        } satisfies RemoteControlSession);
+        const gate = options.takeGates?.shift() ?? Promise.resolve();
+        return Effect.promise(() => gate).pipe(
+          Effect.flatMap(() => {
+            if (options.takeFails !== undefined) return Effect.fail(options.takeFails);
+            active = true;
+            return Effect.succeed({
+              input: (input) => session.input(input),
+              end: (reason) => session.end(reason),
+              active: () => session.active(),
+              pending: () => session.pending(),
+              ...(options.focus === undefined ? {} : { focus: options.focus }),
+              ...(options.regions === undefined ? {} : { regions: options.regions }),
+            } satisfies RemoteControlSession);
+          }),
+        );
       },
     },
     send: (message) => {
@@ -252,6 +259,46 @@ describe("personal desktop live view socket", () => {
     expect(socket.ends).toEqual(["released"]);
     expect(socket.sent.at(-1)).toEqual({ _tag: "Control", on: false });
     expect(socket.seen.at(-1)).toBe("control false");
+  });
+
+  it("takes control again when the app asks after cancelling a take still on its way", async () => {
+    const first = Promise.withResolvers<void>();
+    const socket = socketFixture({ takeGates: [first.promise] });
+    socket.handler.handle(json({ _tag: "Control", on: true }));
+    socket.handler.handle(json({ _tag: "Control", on: false }));
+    socket.handler.handle(json({ _tag: "Control", on: true }));
+    first.resolve();
+    await socket.flush();
+    expect(socket.ends).toEqual(["closed"]);
+    expect(socket.sent).toEqual([
+      { _tag: "Control", on: false },
+      { _tag: "Control", on: true },
+    ]);
+    expect(socket.seen).toEqual(["control true"]);
+  });
+
+  it("stays off after a Cancel when the app does not ask again", async () => {
+    const first = Promise.withResolvers<void>();
+    const socket = socketFixture({ takeGates: [first.promise] });
+    socket.handler.handle(json({ _tag: "Control", on: true }));
+    socket.handler.handle(json({ _tag: "Control", on: false }));
+    first.resolve();
+    await socket.flush();
+    expect(socket.ends).toEqual(["closed"]);
+    expect(socket.sent).toEqual([{ _tag: "Control", on: false }]);
+    expect(socket.seen).toEqual([]);
+
+    const refused = Promise.withResolvers<void>();
+    const failing = socketFixture({
+      takeGates: [refused.promise],
+      takeFails: new PersonalDesktopActionError({ kind: "locked", reason: REMOTE_LOCKED_DETAIL }),
+    });
+    failing.handler.handle(json({ _tag: "Control", on: true }));
+    failing.handler.handle(json({ _tag: "Control", on: false }));
+    refused.resolve();
+    await failing.flush();
+    // The Cancel already said Control off; the late refusal says nothing more.
+    expect(failing.sent).toEqual([{ _tag: "Control", on: false }]);
   });
 
   it("hands control back when the socket closes", async () => {

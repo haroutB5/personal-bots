@@ -88,6 +88,10 @@ export function makeDesktopSocketHandler(
   const limiter = new InputRateLimiter({ ...REMOTE_INPUT_RATE, now });
   let session: RemoteControlSession | null = null;
   let taking = false;
+  /** The epoch the take in flight belongs to: a Cancel since then makes it stale. */
+  let takingEpoch = 0;
+  /** The app asked again while a cancelled take was still on its way. */
+  let retakeWanted = false;
   let controlEpoch = 0;
   let closed = false;
   let lastRefusalAt = Number.NEGATIVE_INFINITY;
@@ -172,13 +176,19 @@ export function makeDesktopSocketHandler(
   };
 
   const takeControl = () => {
-    if (taking) return;
+    if (taking) {
+      // A repeat of the take in flight waits for its answer. After a Cancel that take
+      // ends without one, so this request starts a new take once it settles.
+      if (takingEpoch !== controlEpoch) retakeWanted = true;
+      return;
+    }
     if (session?.active() === true) {
       send({ _tag: "Control", on: true });
       return;
     }
     taking = true;
     const epoch = ++controlEpoch;
+    takingEpoch = epoch;
     const thisSession: { current: RemoteControlSession | null } = { current: null };
     void Effect.runPromiseExit(
       desktop.takeControl({
@@ -214,7 +224,8 @@ export function makeDesktopSocketHandler(
           checkRegions(exit.value);
           return;
         }
-        if (closed) return;
+        // A cancelled take already heard Control off; its failure is not news.
+        if (closed || epoch !== controlEpoch) return;
         const error = Cause.squash(exit.cause);
         send({
           _tag: "Control",
@@ -227,11 +238,16 @@ export function makeDesktopSocketHandler(
       })
       .finally(() => {
         taking = false;
+        if (retakeWanted && !closed) {
+          retakeWanted = false;
+          takeControl();
+        }
       });
   };
 
   const releaseControl = () => {
     ++controlEpoch;
+    retakeWanted = false;
     const current = session;
     session = null;
     clearTimeout(regionsTimer);
