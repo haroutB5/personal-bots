@@ -115,6 +115,19 @@ export interface PersonalWorkingRow {
 }
 
 /**
+ * The step a running chat's live run is in now, for the task's live status line: its newest
+ * unfinished tool step, question or approval. Only the fields `liveStatusLine` reads; never
+ * the command, its arguments or output.
+ */
+export interface PersonalLiveToolStep {
+  readonly threadId: ThreadId;
+  readonly type: string;
+  readonly title: string | null;
+  readonly description: string | null;
+  readonly toolName: string | null;
+}
+
+/**
  * What the stuck check reads for a running chat: when it last showed output,
  * and whether it is quiet for a reason that is not being stuck.
  */
@@ -448,6 +461,10 @@ export interface PersonalEngineShape {
     readonly threadId: ThreadId;
     readonly ids: ReadonlyArray<string>;
   }) => Effect.Effect<ReadonlyArray<PersonalActivityView>, PersonalEngineError>;
+  /** The step each named chat's live run is in; chats not running or between steps are left out. */
+  readonly liveToolSteps: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyArray<PersonalLiveToolStep>, PersonalEngineError>;
   /** The newest reasoning and tool step of each chat whose bot is running. */
   readonly workingSnapshot: (
     threadIds: ReadonlyArray<ThreadId>,

@@ -1764,6 +1764,11 @@ export const OrchestrationV2TurnItem = Schema.Union([
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("command_execution"),
     input: Schema.String,
+    /**
+     * The provider's short description of the command ("Build the APK"), when it gives one
+     * (Claude's Bash tool does). The live status line reads this, never `input`.
+     */
+    description: Schema.optional(Schema.String),
     output: Schema.optional(Schema.String),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),
@@ -2648,6 +2653,11 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("command_execution"),
     input: Schema.String,
+    /**
+     * The provider's short description of the command ("Build the APK"), when it gives one
+     * (Claude's Bash tool does). The live status line reads this, never `input`.
+     */
+    description: Schema.optional(Schema.String),
     output: Schema.optional(Schema.String),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),

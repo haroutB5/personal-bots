@@ -81,6 +81,7 @@ export * from "./personalBotModelDefaults.ts";
 export * from "./personalLeadBots.ts";
 export * from "./personalChoices.ts";
 export * from "./personalProgressNote.ts";
+export * from "./personalLiveStatus.ts";
 export * from "./personalTasks.ts";
 export * from "./personalProjects.ts";
 export * from "./personalProjectHistory.ts";

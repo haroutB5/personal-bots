@@ -165,6 +165,10 @@ interface Harness {
   >;
   /** The provider's last context-size report per chat. */
   readonly contextTokens: Map<string, number>;
+  /** The step each chat's live run is in, as PersonalEngine.liveToolSteps reports it. */
+  readonly liveSteps: Map<string, Omit<PersonalEngine.PersonalLiveToolStep, "threadId">>;
+  /** How often liveToolSteps was read. */
+  liveStepReads: number;
   /**
    * Sends the orchestrator queued as separate runs, which start once the active
    * run ends: a start or queue send to a busy chat, and a steer when
@@ -192,6 +196,8 @@ const makeHarness = (): Harness => ({
   background: new Map(),
   activity: new Map(),
   contextTokens: new Map(),
+  liveSteps: new Map(),
+  liveStepReads: 0,
   queued: [],
   steered: [],
   steerQueues: false,
@@ -524,6 +530,14 @@ const makeEngine = (harness: Harness) =>
       toolStepsSince: () => Effect.succeed([]),
       activitiesByIds: () => Effect.succeed([]),
       workingSnapshot: () => Effect.succeed([]),
+      liveToolSteps: (threadIds) =>
+        Effect.sync(() => {
+          harness.liveStepReads += 1;
+          return threadIds.flatMap((threadId) => {
+            const step = harness.liveSteps.get(threadId);
+            return step === undefined ? [] : [{ threadId, ...step }];
+          });
+        }),
       liveTaskIds: (threadId) => Effect.sync(() => [...(harness.background.get(threadId) ?? [])]),
       activitySignals: (threadIds) =>
         Effect.sync(() =>
@@ -2051,6 +2065,160 @@ it.effect("subscribe replays current tasks as upserts", () => {
     expect([...events].map((event) => [event.type, event.task.taskId])).toEqual([
       ["upsert", root.taskId],
     ]);
+  }).pipe(Effect.provide(makeLayer(harness)));
+});
+
+/** Collects one task's upserts from the feed, as the phone receives them. */
+const collectUpserts = (taskId: PersonalTask["taskId"]) =>
+  Effect.gen(function* () {
+    const service = yield* PersonalTaskService.PersonalTaskService;
+    const upserts: Array<PersonalTask> = [];
+    yield* Effect.forkChild(
+      Stream.runForEach(service.subscribe, (event) =>
+        Effect.sync(() => {
+          if (event.task.taskId === taskId) upserts.push(event.task);
+        }),
+      ),
+    );
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+    return upserts;
+  });
+
+/** One live status pass, then a moment for the feed subscriber to run. */
+const liveStatusPass = Effect.gen(function* () {
+  const service = yield* PersonalTaskService.PersonalTaskService;
+  yield* service.checkLiveStatus;
+  yield* service.drain;
+  yield* Effect.yieldNow;
+  yield* Effect.yieldNow;
+});
+
+it.effect(
+  "a running task's live status reaches the feed only when it changes, redacted, never its command",
+  () => {
+    const harness = makeHarness();
+    const fake = (...parts: ReadonlyArray<string>) => parts.join("");
+    const token = fake("gh", "p_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+    return Effect.gen(function* () {
+      yield* seedBots;
+      const service = yield* PersonalTaskService.PersonalTaskService;
+      const task = yield* createRoot("live-status");
+      const threadId = threadOf(task);
+      yield* beginTurn(harness, threadId);
+      expect((yield* reload(task.taskId)).status).toBe("running");
+      const upserts = yield* collectUpserts(task.taskId);
+      const replayed = upserts.length;
+      expect(replayed).toBe(1);
+      expect(upserts[0]!.liveStatus).toBeUndefined();
+
+      // Between steps: no line and nothing sent.
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(replayed);
+
+      harness.liveSteps.set(threadId, {
+        type: "command_execution",
+        title: null,
+        description: "build APK",
+        toolName: null,
+      });
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(replayed + 1);
+      expect(upserts.at(-1)!.liveStatus).toEqual({ text: "Running: build APK" });
+      // A summary with one short line: a small frame on 3G.
+      expect(JSON.stringify(upserts.at(-1)).length).toBeLessThan(1_200);
+      // Every view agrees with the feed.
+      expect((yield* reload(task.taskId)).liveStatus).toEqual({ text: "Running: build APK" });
+      expect((yield* service.list({})).tasks[0]!.liveStatus).toEqual({
+        text: "Running: build APK",
+      });
+
+      // The same step on later passes sends nothing.
+      yield* liveStatusPass;
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(replayed + 1);
+
+      // A new step: one upsert, with its link cut to the host and the token hidden.
+      harness.liveSteps.set(threadId, {
+        type: "command_execution",
+        title: null,
+        description: `Push to https://bot:${token}@github.com/haroutB5/repo with ${token}`,
+        toolName: null,
+      });
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(replayed + 2);
+      expect(upserts.at(-1)!.liveStatus).toEqual({
+        text: "Running: Push to github.com with [hidden]",
+      });
+      expect(JSON.stringify(upserts)).not.toContain(token);
+
+      // The step ends: the line clears with one upsert.
+      harness.liveSteps.delete(threadId);
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(replayed + 3);
+      expect(upserts.at(-1)!.liveStatus).toBeUndefined();
+      expect((yield* reload(task.taskId)).liveStatus).toBeUndefined();
+
+      // A task that finishes mid-step goes out without its line, and the next pass sends
+      // nothing more for it.
+      harness.liveSteps.set(threadId, {
+        type: "dynamic_tool",
+        title: "Delegate task",
+        description: null,
+        toolName: "mcp__t3-code__delegate_task",
+      });
+      yield* liveStatusPass;
+      expect(upserts.at(-1)!.liveStatus).toEqual({ text: "Running: Delegate task" });
+      const turnId = harness.sessions.get(threadId)!.activeTurnId!;
+      yield* endTurn(harness, threadId, turnId, "Done.");
+      const ended = upserts.at(-1)!;
+      expect(ended.status).toBe("completed");
+      expect(ended.liveStatus).toBeUndefined();
+      const sent = upserts.length;
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(sent);
+      expect((yield* reload(task.taskId)).liveStatus).toBeUndefined();
+    }).pipe(Effect.provide(makeLayer(harness)));
+  },
+);
+
+it.effect("the live status check runs every 5 s once the service starts, and only reads", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    yield* seedBots;
+    const service = yield* PersonalTaskService.PersonalTaskService;
+    const task = yield* createRoot("live-cadence");
+    const threadId = threadOf(task);
+    yield* beginTurn(harness, threadId);
+    harness.liveSteps.set(threadId, {
+      type: "command_execution",
+      title: null,
+      description: "Run the gates",
+      toolName: null,
+    });
+    const upserts = yield* collectUpserts(task.taskId);
+    const callsBefore = harness.calls.length;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* service.start();
+        yield* Effect.yieldNow;
+        yield* service.drain;
+        const first = harness.liveStepReads;
+        expect(first).toBeGreaterThanOrEqual(1);
+        yield* TestClock.adjust("4 seconds");
+        yield* service.drain;
+        expect(harness.liveStepReads).toBe(first);
+        yield* TestClock.adjust("1 second");
+        yield* service.drain;
+        expect(harness.liveStepReads).toBe(first + 1);
+        yield* TestClock.adjust("55 seconds");
+        yield* service.drain;
+        expect(harness.liveStepReads).toBe(first + 12);
+      }),
+    );
+    // A minute of checks on one unchanged step: one upsert, and nothing was sent to a chat.
+    expect(upserts.filter((upsert) => upsert.liveStatus !== undefined)).toHaveLength(1);
+    expect(harness.calls.slice(callsBefore).filter((call) => call.type === "send")).toEqual([]);
   }).pipe(Effect.provide(makeLayer(harness)));
 });
 

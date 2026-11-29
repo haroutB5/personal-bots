@@ -57,6 +57,14 @@ function redact(line: string): string {
   return out;
 }
 
+/** The marker a hidden run is replaced with. */
+export const PROGRESS_NOTE_HIDDEN = HIDDEN;
+
+/** `text` with every credential-looking run replaced by "[hidden]". */
+export function hideSecretLikeRuns(text: string): string {
+  return redact(text);
+}
+
 function clip(line: string, max: number): string {
   if (line.length <= max) return line;
   return `${line.slice(0, max - 1).trimEnd()}…`;

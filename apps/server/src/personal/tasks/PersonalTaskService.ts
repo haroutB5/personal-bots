@@ -44,6 +44,8 @@ import { makeTaskQueries } from "./taskQueries.ts";
 import { makeTaskSettling } from "./taskSettling.ts";
 import { makeTaskSteering } from "./taskSteering.ts";
 import { makeTaskStuck, type PersonalTaskStuckAlert } from "./taskStuck.ts";
+import { LIVE_STATUS_INTERVAL, makeTaskLiveStatus } from "./taskLiveStatus.ts";
+import { serverPerfOptimizationOn } from "../perfFlags.ts";
 import { makeTaskWaiting } from "./taskWaiting.ts";
 import { SWEEP_INTERVAL, type WorkItem } from "./taskShared.ts";
 import { personalSchedulersOff } from "../schedulersSwitch.ts";
@@ -336,6 +338,8 @@ export class PersonalTaskService extends Context.Service<
     readonly ingestDomainEvent: (event: PersonalEngine.PersonalThreadEvent) => Effect.Effect<void>;
     /** Queues one sweep: heartbeat, expired leases, missed completions, backoff wakeups. */
     readonly sweep: Effect.Effect<void>;
+    /** Queues one live status pass; start() runs one every 5 s (taskLiveStatus.ts). */
+    readonly checkLiveStatus: Effect.Effect<void>;
     /** Resolves when every queued dispatcher step has finished. */
     readonly drain: Effect.Effect<void>;
     /**
@@ -424,6 +428,7 @@ export const make = Effect.gen(function* () {
   const settling = makeTaskSettling(core, dispatch);
   const { observeSession, resumeWaiting, settle, sweepOnce } = settling;
   const { checkStuck, stuckAlerts } = yield* makeTaskStuck(core, settling);
+  const liveStatus = makeTaskLiveStatus(core);
 
   const processItem = (item: WorkItem) =>
     lock
@@ -432,6 +437,18 @@ export const make = Effect.gen(function* () {
           switch (item.type) {
             case "pump":
               break;
+            case "liveStatus":
+              // Only reads and publishes: nothing here can free a slot, so no pump.
+              yield* liveStatus.checkLiveStatus().pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.failCause(cause)
+                    : Effect.logWarning("personal tasks live status check failed", {
+                        cause: Cause.pretty(cause).slice(0, 1_000),
+                      }),
+                ),
+              );
+              return;
             case "sweep":
               if (schedulersOff) return;
               yield* sweepOnce();
@@ -559,6 +576,19 @@ export const make = Effect.gen(function* () {
     function* () {
       const events = engine.events;
       yield* forkParked(Stream.runForEach(events, ingestDomainEvent));
+      // The live status lines only read and publish, so they run with the schedulers off too.
+      if (serverPerfOptimizationOn("task-live-status")) {
+        yield* forkParked(
+          Effect.gen(function* () {
+            yield* worker.enqueue({ type: "liveStatus" });
+            yield* worker.drain;
+          }).pipe(
+            withStallJob("job:task-live-status"),
+            Effect.repeat(Schedule.spaced(LIVE_STATUS_INTERVAL)),
+            Effect.asVoid,
+          ),
+        );
+      }
       if (schedulersOff) return;
       yield* forkParked(
         Effect.gen(function* () {
@@ -602,6 +632,7 @@ export const make = Effect.gen(function* () {
     start,
     ingestDomainEvent,
     sweep: worker.enqueue({ type: "sweep" }),
+    checkLiveStatus: worker.enqueue({ type: "liveStatus" }),
     drain: worker.drain,
     resolveCallerTask,
     ownsThreadTurn,

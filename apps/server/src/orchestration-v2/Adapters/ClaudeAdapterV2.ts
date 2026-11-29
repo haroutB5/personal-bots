@@ -3576,6 +3576,9 @@ function inputRecordValue(input: ClaudeNativeToolInput, key: string): unknown {
   return input.type === "record" ? input.value[key] : undefined;
 }
 
+/** Bash descriptions are a few words; a longer one is cut before it is stored. */
+const COMMAND_DESCRIPTION_MAX_CHARS = 300;
+
 function firstStringInputField(
   input: ClaudeNativeToolInput,
   keys: ReadonlyArray<string>,
@@ -6915,6 +6918,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const webSearchResults = webSearchResultsFromClaudeOutput(input.output);
           const webFetchUrl = firstStringInputField(input.toolInput, ["url"])?.trim();
           const outputValue = claudeNativeToolOutputValue(input.output);
+          // Bash's short "what this does" line, for the live status; the command stays in `input`.
+          const commandDescription =
+            itemType === "command_execution"
+              ? firstStringInputField(input.toolInput, ["description"])
+                  ?.trim()
+                  .slice(0, COMMAND_DESCRIPTION_MAX_CHARS)
+              : undefined;
           const outputText =
             itemType === "command_execution"
               ? claudeCommandOutputText(input.output)
@@ -6927,6 +6937,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ...itemBase,
                   type: "command_execution",
                   input: commandInputFromClaudeTool(input.toolName, input.toolInput),
+                  ...(commandDescription === undefined || commandDescription.length === 0
+                    ? {}
+                    : { description: commandDescription }),
                   ...(outputText.length === 0 ? {} : { output: outputText }),
                 }
               : itemType === "file_change"

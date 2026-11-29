@@ -55,6 +55,17 @@ export const PersonalTaskResult = Schema.Struct({
 });
 export type PersonalTaskResult = typeof PersonalTaskResult.Type;
 
+/**
+ * What a running task's bot is doing right now, for its row: one short line built by
+ * `liveStatusLine` from the current tool step's description or title, never from a
+ * command, its arguments or its output.
+ */
+export const PersonalTaskLiveStatus = Schema.Struct({
+  /** "Running: build APK". Already redacted and clipped. */
+  text: Schema.String,
+});
+export type PersonalTaskLiveStatus = typeof PersonalTaskLiveStatus.Type;
+
 export const PersonalTask = Schema.Struct({
   taskId: PersonalTaskId,
   rootTaskId: PersonalTaskId,
@@ -94,6 +105,12 @@ export const PersonalTask = Schema.Struct({
    * servers before stuck alerts, and whenever the task is making progress.
    */
   maybeStuckSince: Schema.optional(Schema.String),
+  /**
+   * Set while a running task is in a tool step: what it is doing. The server sends a
+   * change at most every 5 s per task. Absent from servers before live status, and
+   * whenever the task is not in a tool step.
+   */
+  liveStatus: Schema.optional(PersonalTaskLiveStatus),
 });
 export type PersonalTask = typeof PersonalTask.Type;
 

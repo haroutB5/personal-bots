@@ -32,7 +32,9 @@ export type ServerPerfOptimization =
   /** /ws sends large frames deflated to clients that ask with `frameDeflate` (socketFrames.ts). */
   | "socket-deflate"
   /** Frames of 32K characters or more are deflated on zlib's thread pool, not the event loop (socketFrames.ts). */
-  | "socket-deflate-off-loop";
+  | "socket-deflate-off-loop"
+  /** Send each running task's live status line ("Running: build APK"), checked every 5 s. */
+  | "task-live-status";
 
 export function serverPerfOptimizationOn(
   name: ServerPerfOptimization,

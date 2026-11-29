@@ -47,6 +47,7 @@ import {
   type CreateThreadInput,
   type OrchestrationThreadShellV1Wire,
   type PersonalActivitySignal,
+  type PersonalLiveToolStep,
   type PersonalActivityView,
   type PersonalAppendNoticeInput,
   type PersonalCompleteNoticeInput,
@@ -1047,6 +1048,52 @@ const make = Effect.gen(function* () {
     );
   };
 
+  // One query for every running task, every 5 s: the latest run of each chat, if it is live,
+  // and its newest unfinished step (a background monitor is not the step the bot is in).
+  const liveToolSteps = (
+    threadIds: ReadonlyArray<ThreadId>,
+  ): Effect.Effect<ReadonlyArray<PersonalLiveToolStep>, PersonalEngineError> => {
+    if (threadIds.length === 0) return Effect.succeed([]);
+    return sql<PersonalLiveToolStep>`
+      SELECT
+        r.thread_id AS "threadId",
+        i.type AS "type",
+        json_extract(i.payload_json, '$.title') AS "title",
+        json_extract(i.payload_json, '$.description') AS "description",
+        json_extract(i.payload_json, '$.toolName') AS "toolName"
+      FROM orchestration_v2_projection_runs r
+      JOIN orchestration_v2_projection_threads t
+        ON t.thread_id = r.thread_id AND t.deleted_at IS NULL
+      JOIN orchestration_v2_projection_turn_items i
+        ON i.turn_item_id = (
+          SELECT s.turn_item_id FROM orchestration_v2_projection_turn_items s
+          WHERE s.thread_id = r.thread_id AND s.run_id = r.run_id
+            AND s.type IN ('command_execution', 'dynamic_tool', 'subagent', 'approval_request',
+              'user_input_request')
+            AND s.status IN ('pending', 'running', 'waiting')
+            AND COALESCE(json_extract(s.payload_json, '$.monitor'), 0) = 0
+          ORDER BY s.ordinal DESC LIMIT 1
+        )
+      WHERE ${sql.in("r.thread_id", threadIds)}
+        AND r.status IN ('running', 'starting')
+        AND r.ordinal = (
+          SELECT MAX(rr.ordinal) FROM orchestration_v2_projection_runs rr
+          WHERE rr.thread_id = r.thread_id
+        )
+    `.pipe(
+      Effect.map((rows) =>
+        rows.map((row) => ({
+          threadId: row.threadId,
+          type: row.type,
+          title: typeof row.title === "string" ? row.title : null,
+          description: typeof row.description === "string" ? row.description : null,
+          toolName: typeof row.toolName === "string" ? row.toolName : null,
+        })),
+      ),
+      Effect.mapError(engineError("liveToolSteps")),
+    );
+  };
+
   const workingSnapshot = (
     threadIds: ReadonlyArray<ThreadId>,
   ): Effect.Effect<ReadonlyArray<PersonalWorkingRow>, PersonalEngineError> => {
@@ -1317,6 +1364,7 @@ const make = Effect.gen(function* () {
     threadUsedWeb,
     toolStepsSince,
     activitiesByIds,
+    liveToolSteps,
     workingSnapshot,
     liveTaskIds,
     activitySignals,

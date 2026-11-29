@@ -30,7 +30,7 @@ export const makeTaskQueries = (core: TaskCore) => {
     requireTask,
     toPublic,
     upserts,
-    withStuckBadge,
+    forClient,
     workRecordTainted,
     workStore,
     writeWorkRecord,
@@ -46,7 +46,7 @@ export const makeTaskQueries = (core: TaskCore) => {
       ]);
       const workRecord = yield* readWorkRecord(task.taskId).pipe(Effect.orElseSucceed(() => null));
       return {
-        task: withStuckBadge(task),
+        task: forClient(task),
         attempts: [...attempts],
         children: [...children],
         handoff: Option.getOrNull(handoff),
@@ -157,7 +157,7 @@ export const makeTaskQueries = (core: TaskCore) => {
 
   const list: PersonalTaskService["Service"]["list"] = (filter) =>
     repository.listTasks(filter).pipe(
-      Effect.map((tasks) => ({ tasks: tasks.map(withStuckBadge) })),
+      Effect.map((tasks) => ({ tasks: tasks.map(forClient) })),
       toPublic("list"),
     );
 
@@ -184,7 +184,7 @@ export const makeTaskQueries = (core: TaskCore) => {
       ).pipe(
         Stream.map((task) => ({
           type: "upsert" as const,
-          task: withStuckBadge(summaries ? toTaskSummary(task) : task),
+          task: forClient(summaries ? toTaskSummary(task) : task),
         })),
       );
     }),
@@ -213,7 +213,7 @@ export const makeTaskQueries = (core: TaskCore) => {
       })
       .pipe(
         Effect.map((tasks) => ({
-          tasks: tasks.map((task) => withStuckBadge(toTaskSummary(task))),
+          tasks: tasks.map((task) => forClient(toTaskSummary(task))),
         })),
         toPublic("related"),
       );

@@ -13198,6 +13198,102 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  it.effect("keeps a Bash call's short description beside its command, for the live status", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      const attemptId = RunAttemptId.make("attempt-claude-bash-description");
+      const describedId = "toolu_01BashDescribed";
+      const plainId = "toolu_01BashPlain";
+
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId,
+          text: "Build it.",
+          attachments: [],
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            model: "claude-sonnet-4-6",
+            id: "msg_bash_description",
+            type: "message",
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: describedId,
+                name: "Bash",
+                input: {
+                  command: "cd apps/mobile && TOKEN=abc ./gradlew assembleRelease",
+                  description: "  Build the APK  ",
+                },
+              },
+              { type: "tool_use", id: plainId, name: "Bash", input: { command: "git status" } },
+            ],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000793",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              { type: "tool_result", tool_use_id: describedId, content: "BUILD SUCCESSFUL" },
+              { type: "tool_result", tool_use_id: plainId, content: "On branch main" },
+            ],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000794",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000795", result: "Done." }),
+      );
+      yield* harness.awaitTerminal(1);
+
+      const commandItems = (toolUseId: string) =>
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === toolUseId &&
+          event.turnItem.type === "command_execution"
+            ? [event.turnItem]
+            : [],
+        );
+      const described = commandItems(describedId);
+      assert.isAbove(described.length, 0);
+      for (const item of described) {
+        assert.equal(item.description, "Build the APK");
+        assert.equal(item.input, "cd apps/mobile && TOKEN=abc ./gradlew assembleRelease");
+      }
+      const plain = commandItems(plainId);
+      assert.isAbove(plain.length, 0);
+      for (const item of plain) assert.isFalse("description" in item);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("stores a Bash result's stdout and stderr as command output", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;

@@ -867,6 +867,139 @@ describe("PersonalEngineV2 reads", () => {
     );
   });
 
+  it.effect("liveToolSteps reads the newest unfinished step of each chat's live run", () => {
+    const shells = new Map<string, OrchestrationV2ThreadShell>();
+    return withEngine(shells, (engine) =>
+      Effect.gen(function* () {
+        for (const threadId of ["thread-1", "thread-2", "thread-3", "thread-4"]) {
+          yield* insertThread({ threadId });
+        }
+        // thread-1: a finished step, the live step, and a newer background monitor.
+        yield* insertRun({
+          threadId: "thread-1",
+          runId: "run-1",
+          ordinal: 1,
+          status: "running",
+          requestedAt: "2026-11-06T09:00:00.000Z",
+        });
+        yield* insertItem({
+          id: "t1-done",
+          threadId: "thread-1",
+          runId: "run-1",
+          ordinal: 1,
+          type: "command_execution",
+          at: "2026-11-06T10:00:00.000Z",
+          payload: { input: "git status", description: "Check the tree" },
+        });
+        yield* insertItem({
+          id: "t1-live",
+          threadId: "thread-1",
+          runId: "run-1",
+          ordinal: 2,
+          type: "command_execution",
+          status: "running",
+          at: "2026-11-06T10:01:00.000Z",
+          payload: { input: "TOKEN=abc ./gradlew assembleRelease", description: "build APK" },
+        });
+        yield* insertItem({
+          id: "t1-monitor",
+          threadId: "thread-1",
+          runId: "run-1",
+          ordinal: 3,
+          type: "command_execution",
+          status: "running",
+          at: "2026-11-06T10:02:00.000Z",
+          payload: { input: "tail -f log", description: "Watch the log", monitor: true },
+        });
+        // thread-2: an older run's step is still open, but the latest run is not live.
+        yield* insertRun({
+          threadId: "thread-2",
+          runId: "run-2a",
+          ordinal: 1,
+          status: "running",
+          requestedAt: "2026-11-06T09:00:00.000Z",
+        });
+        yield* insertRun({
+          threadId: "thread-2",
+          runId: "run-2b",
+          ordinal: 2,
+          status: "completed",
+          requestedAt: "2026-11-06T09:30:00.000Z",
+        });
+        yield* insertItem({
+          id: "t2-stale",
+          threadId: "thread-2",
+          runId: "run-2a",
+          ordinal: 1,
+          type: "dynamic_tool",
+          status: "running",
+          at: "2026-11-06T10:00:00.000Z",
+          payload: { title: "Old step", toolName: "Read" },
+        });
+        // thread-3: live, between steps (its only step finished).
+        yield* insertRun({
+          threadId: "thread-3",
+          runId: "run-3",
+          ordinal: 1,
+          status: "running",
+          requestedAt: "2026-11-06T09:00:00.000Z",
+        });
+        yield* insertItem({
+          id: "t3-done",
+          threadId: "thread-3",
+          runId: "run-3",
+          ordinal: 1,
+          type: "dynamic_tool",
+          at: "2026-11-06T10:00:00.000Z",
+          payload: { title: "Done step", toolName: "Read" },
+        });
+        // thread-4: waiting on the owner's answer.
+        yield* insertRun({
+          threadId: "thread-4",
+          runId: "run-4",
+          ordinal: 1,
+          status: "starting",
+          requestedAt: "2026-11-06T09:00:00.000Z",
+        });
+        yield* insertItem({
+          id: "t4-ask",
+          threadId: "thread-4",
+          runId: "run-4",
+          ordinal: 1,
+          type: "user_input_request",
+          status: "waiting",
+          at: "2026-11-06T10:00:00.000Z",
+          payload: { title: null, requestId: "request-1", questions: [] },
+        });
+
+        const rows = yield* engine.liveToolSteps(
+          ["thread-1", "thread-2", "thread-3", "thread-4", "thread-9"].map((id) =>
+            ThreadId.make(id),
+          ),
+        );
+        expect(rows.toSorted((a, b) => a.threadId.localeCompare(b.threadId))).toEqual([
+          {
+            threadId: "thread-1",
+            type: "command_execution",
+            title: null,
+            description: "build APK",
+            toolName: null,
+          },
+          {
+            threadId: "thread-4",
+            type: "user_input_request",
+            title: null,
+            description: null,
+            toolName: null,
+          },
+        ]);
+        // The command itself is never read.
+        expect(JSON.stringify(rows)).not.toContain("gradlew");
+        expect(yield* engine.liveToolSteps([])).toEqual([]);
+      }),
+    );
+  });
+
   it.effect("workingSnapshot picks the waiting question over the tool that asked it", () => {
     const shells = new Map<string, OrchestrationV2ThreadShell>();
     return withEngine(shells, (engine) =>

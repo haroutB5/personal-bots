@@ -123,6 +123,25 @@ export const makeTaskCore = () =>
       }
       return { ...task, maybeStuckSince: new Date(entry.state.quietSinceMs).toISOString() };
     };
+    /**
+     * Task -> its live status line (taskLiveStatus.ts), read from the running attempt's chat
+     * every few seconds. In memory, like the stuck spells: a restart reads it again.
+     */
+    const liveByTask = new Map<string, string>();
+    /**
+     * The task as clients see it: the stuck badge, and the live status line while it runs.
+     * A task that is not running never carries a line, whatever the last check saw.
+     */
+    const forClient = (task: PersonalTask): PersonalTask => {
+      const badged = withStuckBadge(task);
+      const text = badged.status === "running" ? liveByTask.get(task.taskId) : undefined;
+      if (text === undefined) {
+        if (badged.liveStatus === undefined) return badged;
+        const { liveStatus: _dropped, ...rest } = badged;
+        return rest;
+      }
+      return { ...badged, liveStatus: { text } };
+    };
 
     const releaseThread = (threadId: string, nowMs: number) => {
       activeThreadIds.delete(threadId);
@@ -667,6 +686,8 @@ export const makeTaskCore = () =>
       returnToParent,
       settledThreadAtMs,
       stuckByTask,
+      liveByTask,
+      forClient,
       toPublic,
       upserts,
       withStuckBadge,

@@ -85,6 +85,8 @@ export type AttemptOutcome =
 export type WorkItem =
   | { readonly type: "pump" }
   | { readonly type: "sweep" }
+  /** Read each running task's live status line (taskLiveStatus.ts). */
+  | { readonly type: "liveStatus" }
   | {
       readonly type: "session";
       readonly threadId: ThreadId;
