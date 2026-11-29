@@ -1,8 +1,4 @@
-import {
-  filePreviewKind,
-  formatFileSize,
-  TEXT_PREVIEW_MAX_BYTES,
-} from "@hbots/personal-client/files/filesModel";
+import { filePreviewKind, formatFileSize } from "@hbots/personal-client/files/filesModel";
 import type { PersonalFile } from "@t3tools/contracts";
 import { IconDownload, IconExternalLink, IconTrash } from "../ui/icons";
 import { useEffect, useState } from "react";
@@ -17,6 +13,7 @@ import {
   View,
 } from "react-native";
 
+import { readPersonalFileText } from "./personalFileText";
 import { SheetShell } from "./SheetShell";
 import { tokens } from "../shell/tokens";
 
@@ -29,17 +26,12 @@ function useFileText(url: string | null): "loading" | "error" | { readonly text:
   useEffect(() => {
     if (url === null) return;
     const controller = new AbortController();
-    fetch(url, { signal: controller.signal, cache: "no-store" })
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.text();
-      })
-      .then((text) =>
-        setState({ url, status: "ready", text: text.slice(0, TEXT_PREVIEW_MAX_BYTES) }),
-      )
-      .catch(() => {
-        if (!controller.signal.aborted) setState({ url, status: "error" });
-      });
+    void readPersonalFileText(url, controller.signal).then((result) => {
+      if (result === null) return;
+      setState(
+        result === "error" ? { url, status: "error" } : { url, status: "ready", text: result.text },
+      );
+    });
     return () => controller.abort();
   }, [url]);
   if (url === null || state === null || state.url !== url) return "loading";
