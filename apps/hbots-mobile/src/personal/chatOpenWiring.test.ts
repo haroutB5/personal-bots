@@ -44,11 +44,9 @@ import { setPerfOff, resetPerfOffForTest } from "../perfFlags";
 import { takeChatOpenReport } from "./chatOpenPerf";
 import { holdChat, takeChatTap } from "./chatOpenIntent";
 import { onChatPress } from "./chatPress";
-import {
-  loadThreadSnapshot,
-  threadSnapshotLoader,
-} from "./threadSnapshotLoader";
+import { loadThreadSnapshot, threadSnapshotLoader } from "./threadSnapshotLoader";
 import type { StoredSession } from "../session";
+import { FetchBackedXhr } from "./testSupport/fetchBackedXhr";
 
 const IDLE_PATH = "/idle";
 
@@ -120,6 +118,7 @@ afterEach(async () => {
   resetPerfOffForTest();
   files.clear();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   for (const lab of labs.splice(0)) {
     lab.server.closeAllConnections();
     await new Promise((done) => lab.server.close(done));
@@ -128,6 +127,8 @@ afterEach(async () => {
 
 beforeEach(() => {
   resetPerfOffForTest();
+  // The snapshot request runs on the phone's XMLHttpRequest (stallRequest.ts); node has none.
+  vi.stubGlobal("XMLHttpRequest", FetchBackedXhr);
   counter += 1;
   A = ThreadId.make(`aaaaaaaa-0000-4000-8000-${String(counter).padStart(12, "0")}`);
   B = ThreadId.make(`bbbbbbbb-0000-4000-8000-${String(counter).padStart(12, "0")}`);

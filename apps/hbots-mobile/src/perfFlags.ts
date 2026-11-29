@@ -18,7 +18,9 @@ export type AndroidPerfOptimization =
   /** Ask for the socket's ticket beside the environment check instead of after it (pairing.ts). */
   | "android-parallel-socket-ticket"
   /** Warm an HTTP/1.1 connection for the socket while its ticket is fetched (networkReset.ts). */
-  | "android-socket-preconnect";
+  | "android-socket-preconnect"
+  /** A chat's snapshot request gives up after 15 s with no new bytes, not 20 s in all (threadSnapshotLoader.ts). */
+  | "android-snapshot-stall-timeout";
 
 let off: ReadonlySet<string> = new Set();
 

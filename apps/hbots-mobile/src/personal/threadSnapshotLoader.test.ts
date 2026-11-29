@@ -7,16 +7,20 @@ import { omitLocalVisibleTurnItems } from "@t3tools/shared/orchestrationV2Bounde
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("expo-secure-store", () => ({}));
 vi.mock("expo-crypto", () => ({}));
 
+import { resetPerfOffForTest, setPerfOff } from "../perfFlags";
 import type { StoredSession } from "../session";
 import serverBody from "./fixtures/boundedThreadSnapshot.json";
 import { takeChatOpenReport } from "./chatOpenPerf";
+import { FetchBackedXhr } from "./testSupport/fetchBackedXhr";
 import {
   PREFETCH_MAX_AGE_MS,
+  SNAPSHOT_MAX_MS,
+  SNAPSHOT_STALL_MS,
   SNAPSHOT_TIMEOUT_MS,
   loadThreadSnapshot,
   prefetchThreadSnapshot,
@@ -108,9 +112,15 @@ function compactBody(): unknown {
   });
 }
 
+beforeEach(() => {
+  FetchBackedXhr.made = [];
+  vi.stubGlobal("XMLHttpRequest", FetchBackedXhr);
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  resetPerfOffForTest();
 });
 
 /** A clock only the stubbed fetch moves: the request leaves at `now`, answers at `respondAt`, decodes by `decodedAt`. */
@@ -119,14 +129,13 @@ function stubClockedFetch(now: number, respondAt: number, decodedAt: number) {
   vi.spyOn(performance, "now").mockImplementation(() => clock.now);
   vi.stubGlobal("fetch", () => {
     clock.now = respondAt;
-    return Promise.resolve({
-      status: 200,
-      ok: true,
-      json: () => {
-        clock.now = decodedAt;
-        return Promise.resolve(serverBody);
-      },
-    });
+    return Promise.resolve(Response.json(serverBody));
+  });
+  const readJson = Response.prototype.json;
+  vi.spyOn(Response.prototype, "json").mockImplementation(async function (this: Response) {
+    const body: unknown = await readJson.call(this);
+    clock.now = decodedAt;
+    return body;
   });
 }
 
@@ -350,17 +359,47 @@ describe("loadThreadSnapshot", () => {
       return signals;
     };
 
+    /** A request the test plays by hand: headers, bytes now and then, then the body. */
+    class SlowXhr extends FetchBackedXhr {
+      override send() {}
+      headersIn(status = 200) {
+        this.status = status;
+        this.onreadystatechange?.();
+      }
+      bytesIn() {
+        this.onprogress?.();
+      }
+      bodyIn(body: unknown) {
+        this.response = new Blob([JSON.stringify(body)]);
+        this.onload?.();
+      }
+    }
+    const slowRequest = () => {
+      vi.stubGlobal("XMLHttpRequest", SlowXhr);
+      let result: unknown = null;
+      const pending = load().then((value) => (result = value));
+      return {
+        pending,
+        result: () => result,
+        xhr: async () => {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(FetchBackedXhr.made).toHaveLength(1);
+          return FetchBackedXhr.made[0] as SlowXhr;
+        },
+      };
+    };
+
     afterEach(() => {
       vi.useRealTimers();
     });
 
-    it("stops waiting after the deadline and aborts the request, so the open goes on over the socket", async () => {
+    it("stops waiting after 15 s with nothing back and aborts the request, so the open goes on over the socket", async () => {
       vi.useFakeTimers();
       const signals = stuckFetch();
       let result: unknown = null;
       void load().then((value) => (result = value));
 
-      await vi.advanceTimersByTimeAsync(SNAPSHOT_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_STALL_MS - 1);
       expect(result).toBeNull();
       await vi.advanceTimersByTimeAsync(1);
 
@@ -368,20 +407,86 @@ describe("loadThreadSnapshot", () => {
       expect(signals.map((signal) => signal.aborted)).toEqual([true]);
     });
 
-    it("keeps a slow answer that arrives just inside the deadline", async () => {
+    it("keeps a slow answer that arrives just inside the stall time", async () => {
       vi.useFakeTimers();
       let answer: (response: Response) => void = () => {};
       vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => (answer = resolve)));
       const pending = load();
 
-      await vi.advanceTimersByTimeAsync(SNAPSHOT_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_STALL_MS - 1);
       answer(Response.json(serverBody));
       await vi.advanceTimersByTimeAsync(1_000);
 
       expect((await pending)._tag).toBe("present");
     });
 
-    it("does not wait out a second deadline after the press's request ran out of time", async () => {
+    it("keeps a big thread that is still arriving past the old 20 s cap: one download, no second one", async () => {
+      vi.useFakeTimers();
+      const request = slowRequest();
+      const xhr = await request.xhr();
+      expect(xhr.responseType).toBe("blob");
+      expect(xhr.url).toBe(BOUNDED_URL);
+      expect(xhr.headers.authorization).toBe("Bearer token");
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      xhr.headersIn();
+      // A minute of bytes, each gap just under the stall time.
+      for (let gap = 0; gap < 4; gap += 1) {
+        await vi.advanceTimersByTimeAsync(SNAPSHOT_STALL_MS - 1);
+        expect(request.result()).toBeNull();
+        xhr.bytesIn();
+      }
+      xhr.bodyIn(serverBody);
+
+      expect((await request.pending)._tag).toBe("present");
+      expect(xhr.aborted).toBe(false);
+      expect(FetchBackedXhr.made).toHaveLength(1);
+    });
+
+    it("gives up 15 s after the last bytes when a download stalls midway, and aborts it", async () => {
+      vi.useFakeTimers();
+      const request = slowRequest();
+      const xhr = await request.xhr();
+      xhr.headersIn();
+      await vi.advanceTimersByTimeAsync(10_000);
+      xhr.bytesIn();
+
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_STALL_MS - 1);
+      expect(request.result()).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(request.result()).toEqual({ _tag: "unavailable" });
+      expect(xhr.aborted).toBe(true);
+    });
+
+    it("stops even a trickle of bytes at 120 s in all", async () => {
+      vi.useFakeTimers();
+      const request = slowRequest();
+      const xhr = await request.xhr();
+      xhr.headersIn();
+      for (let at = 10_000; at < SNAPSHOT_MAX_MS; at += 10_000) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(request.result()).toBeNull();
+        xhr.bytesIn();
+      }
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(request.result()).toEqual({ _tag: "unavailable" });
+      expect(xhr.aborted).toBe(true);
+    });
+
+    it("reports a request that fails before any answer as unavailable, at once", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Network request failed")));
+      let result: unknown = null;
+      void load().then((value) => (result = value));
+
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(result).toEqual({ _tag: "unavailable" });
+    });
+
+    it("does not wait out a second stall after the press's request stalled", async () => {
       vi.useFakeTimers();
       threadSnapshotLoader(STORED);
       const signals = stuckFetch();
@@ -390,10 +495,44 @@ describe("loadThreadSnapshot", () => {
       prefetchThreadSnapshot(THREAD_ID);
       const pending = load();
 
-      await vi.advanceTimersByTimeAsync(SNAPSHOT_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_STALL_MS);
 
       expect(await pending).toEqual({ _tag: "unavailable" });
       expect(signals).toHaveLength(1);
+    });
+
+    describe("with android-snapshot-stall-timeout off", () => {
+      beforeEach(() => {
+        setPerfOff(["android-snapshot-stall-timeout"]);
+      });
+
+      it("uses fetch with the old 20 s deadline on the whole request", async () => {
+        vi.useFakeTimers();
+        const signals = stuckFetch();
+        let result: unknown = null;
+        void load().then((value) => (result = value));
+
+        await vi.advanceTimersByTimeAsync(SNAPSHOT_TIMEOUT_MS - 1);
+        expect(result).toBeNull();
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(result).toEqual({ _tag: "unavailable" });
+        expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+        expect(FetchBackedXhr.made).toEqual([]);
+      });
+
+      it("still decodes the snapshot and times it", async () => {
+        const own = ThreadId.make("thread-timed-with-fetch");
+        stubClockedFetch(1_010, 1_052, 1_069);
+
+        await loadThreadSnapshot(STORED, own);
+
+        expect(takeChatOpenReport(String(own), 1_000, 1_100).body).toMatchObject({
+          responseMs: 42,
+          decodeMs: 17,
+        });
+        expect(FetchBackedXhr.made).toEqual([]);
+      });
     });
   });
 });

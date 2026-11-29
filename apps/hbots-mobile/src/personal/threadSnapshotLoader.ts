@@ -8,9 +8,11 @@ import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2Bounde
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { authorizedFetch } from "../authorizedRequest";
+import { authorizationHeaders, authorizedFetch } from "../authorizedRequest";
+import { androidPerfOptimizationOn } from "../perfFlags";
 import type { StoredSession } from "../session";
 import { noteRequestDone, noteRequestStart } from "./chatOpenPerf";
+import { getWithStallTimeout, type StallResponse } from "./stallRequest";
 
 const decodeBoundedSnapshot = Schema.decodeUnknownSync(OrchestrationV2ThreadBoundedSnapshot);
 
@@ -20,9 +22,17 @@ const COMPACT_QUERY = "compactTurnItems=1&dedupeBodies=1&compactIds=1&deferWork=
 /** A request started at the press is handed to the open that follows it within this time. */
 export const PREFETCH_MAX_AGE_MS = 5_000;
 /**
- * The snapshot must be in by then, headers and body (the phone's fetch buffers the whole body).
- * Past it the open stops waiting and goes on over the socket, which sends the same snapshot, so
- * a stuck request never leaves a chat loading. 20 s carries about 1 MB on a 400 kbps link.
+ * The open stops waiting when nothing of the snapshot has arrived for this long (no headers,
+ * no new bytes) and goes on over the socket, which sends the same snapshot, so a stuck request
+ * never leaves a chat loading. A big thread that is still arriving on 3G keeps going: a cap on
+ * the total re-downloaded it from the start over the socket (1.67.71 review).
+ */
+export const SNAPSHOT_STALL_MS = 15_000;
+/** Even bytes that keep trickling in stop here: 120 s carries about 6 MB at 400 kbps. */
+export const SNAPSHOT_MAX_MS = 120_000;
+/**
+ * With android-snapshot-stall-timeout off, the old deadline on the whole request instead
+ * (headers and body: the phone's fetch buffers the whole body).
  */
 export const SNAPSHOT_TIMEOUT_MS = 20_000;
 
@@ -30,7 +40,7 @@ interface Prefetch {
   readonly stored: StoredSession;
   readonly startedAt: number;
   readonly result: Promise<ThreadSnapshotLoadResult>;
-  /** The press's request ran out of time: asking again would wait out a second deadline. */
+  /** The press's request stalled or ran out of time: asking again would wait out a second deadline. */
   timedOut: boolean;
 }
 
@@ -91,6 +101,9 @@ function fetchThreadSnapshot(
   onTimeout?: () => void,
 ): Promise<ThreadSnapshotLoadResult> {
   noteRequestStart(threadId, startedAt, prefetch);
+  if (androidPerfOptimizationOn("android-snapshot-stall-timeout")) {
+    return requestWithStallTimeout(stored, threadId, startedAt, onTimeout);
+  }
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   // The deadline answers by itself, so it holds even for a fetch that ignores the abort.
@@ -105,6 +118,36 @@ function fetchThreadSnapshot(
   return Promise.race([request, deadline]).finally(() => clearTimeout(timer));
 }
 
+const snapshotUrl = (stored: StoredSession, threadId: ThreadId): URL =>
+  new URL(
+    `/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded?${COMPACT_QUERY}`,
+    stored.httpBaseUrl,
+  );
+
+const protocolHeaders = (): Record<string, string> =>
+  ({ ...withOrchestrationProtocolHeader({}) }) as Record<string, string>;
+
+async function requestWithStallTimeout(
+  stored: StoredSession,
+  threadId: ThreadId,
+  startedAt: number,
+  onTimeout?: () => void,
+): Promise<ThreadSnapshotLoadResult> {
+  try {
+    const url = snapshotUrl(stored, threadId).toString();
+    const outcome = await getWithStallTimeout(url, {
+      headers: { ...protocolHeaders(), ...(await authorizationHeaders(stored, "GET", url)) },
+      stallMs: SNAPSHOT_STALL_MS,
+      maxMs: SNAPSHOT_MAX_MS,
+    });
+    if (outcome._tag === "stalled") onTimeout?.();
+    if (outcome._tag !== "response") return { _tag: "unavailable" };
+    return await readSnapshot(threadId, startedAt, outcome.response);
+  } catch {
+    return { _tag: "unavailable" };
+  }
+}
+
 async function requestThreadSnapshot(
   stored: StoredSession,
   threadId: ThreadId,
@@ -112,46 +155,47 @@ async function requestThreadSnapshot(
   signal: AbortSignal,
 ): Promise<ThreadSnapshotLoadResult> {
   try {
-    const response = await authorizedFetch(
-      stored,
-      new URL(
-        `/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded?${COMPACT_QUERY}`,
-        stored.httpBaseUrl,
-      ),
-      {
-        cache: "no-store",
-        headers: { ...withOrchestrationProtocolHeader({}) } as Record<string, string>,
-        signal,
-      },
-    );
-    const respondedAt = performance.now();
-    if (response.status === 404) return { _tag: "missing" };
-    if (!response.ok) return { _tag: "unavailable" };
-    const {
-      turnItemsOmitLocalVisible,
-      idTable: _idTable,
-      ...bounded
-    } = decodeBoundedSnapshot((await response.json()) as unknown);
-    const projection = boundedSnapshotProjection({ ...bounded, turnItemsOmitLocalVisible });
-    noteRequestDone(threadId, startedAt, {
-      responseMs: respondedAt - startedAt,
-      decodeMs: performance.now() - respondedAt,
+    const response = await authorizedFetch(stored, snapshotUrl(stored, threadId), {
+      cache: "no-store",
+      headers: protocolHeaders(),
+      signal,
     });
-    return {
-      _tag: "present",
-      snapshot: {
-        ...bounded,
-        projection,
-      },
-      history: {
-        historyCursor: bounded.historyCursor,
-        hasMoreHistory: bounded.hasMoreHistory,
-        latestLocalTurnOrdinal: bounded.latestLocalTurnOrdinal,
-      },
-    };
+    return await readSnapshot(threadId, startedAt, response);
   } catch {
     return { _tag: "unavailable" };
   }
+}
+
+async function readSnapshot(
+  threadId: ThreadId,
+  startedAt: number,
+  response: StallResponse,
+): Promise<ThreadSnapshotLoadResult> {
+  const respondedAt = performance.now();
+  if (response.status === 404) return { _tag: "missing" };
+  if (!response.ok) return { _tag: "unavailable" };
+  const {
+    turnItemsOmitLocalVisible,
+    idTable: _idTable,
+    ...bounded
+  } = decodeBoundedSnapshot((await response.json()) as unknown);
+  const projection = boundedSnapshotProjection({ ...bounded, turnItemsOmitLocalVisible });
+  noteRequestDone(threadId, startedAt, {
+    responseMs: respondedAt - startedAt,
+    decodeMs: performance.now() - respondedAt,
+  });
+  return {
+    _tag: "present",
+    snapshot: {
+      ...bounded,
+      projection,
+    },
+    history: {
+      historyCursor: bounded.historyCursor,
+      hasMoreHistory: bounded.hasMoreHistory,
+      latestLocalTurnOrdinal: bounded.latestLocalTurnOrdinal,
+    },
+  };
 }
 
 export const threadSnapshotLoader = (stored: StoredSession): ThreadSnapshotLoader["Service"] => {
