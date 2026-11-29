@@ -271,7 +271,8 @@ import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
-import { socketFrameWrapper } from "./socketFrames.ts";
+import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
+import { rawPongSender, socketFrameWrapper } from "./socketFrames.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as RelayClient from "@t3tools/shared/relayClient";
@@ -3705,7 +3706,11 @@ export const layer = Layer.unwrap(
             ),
           ),
         );
-        const wrapSocket = socketFrameWrapper(url.value.searchParams);
+        const wrapSocket = socketFrameWrapper(
+          url.value.searchParams,
+          process.env,
+          rawPongSender(NodeHttpServerRequest.toIncomingMessage(request).socket),
+        );
         const framedRpcWebSocketHttpEffect =
           wrapSocket === null
             ? rpcWebSocketHttpEffect

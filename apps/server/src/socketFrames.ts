@@ -1,3 +1,4 @@
+import type * as NodeNet from "node:net";
 import * as NodeZlib from "node:zlib";
 
 import {
@@ -36,6 +37,66 @@ const deflateOffLoop = (text: string): Effect.Effect<Uint8Array, Error> =>
   });
 
 type Chunk = string | Uint8Array;
+
+/**
+ * Data written between two unasked-for pongs on a busy socket. 32 KB is under a second of 3G
+ * (384 kbit/s), and each pong costs 2 bytes.
+ */
+export const BUSY_PONG_EVERY_BYTES = 32 * 1024;
+
+const chunkBytes = (chunk: Chunk): number =>
+  typeof chunk === "string" ? chunk.length : chunk.byteLength;
+
+/** An unmasked pong with no body (FIN, opcode 0xA, length 0): a server-to-client control frame. */
+const EMPTY_PONG_FRAME = Buffer.from([0x8a, 0x00]);
+
+/**
+ * Writes a pong straight to the upgraded connection. `ws` writes each frame whole and at
+ * once, so this always lands between two frames, never inside one.
+ */
+export function rawPongSender(connection: NodeNet.Socket): () => void {
+  return () => {
+    if (connection.destroyed || !connection.writable) return;
+    connection.write(EMPTY_PONG_FRAME);
+  };
+}
+
+/**
+ * OkHttp drops a socket whose ping got no pong by the next one, and on 3G a big reply queues
+ * ahead of the server's pong. RFC 6455 allows an unasked-for pong and OkHttp counts any, so
+ * one goes between frames after each `everyBytes` of data. None after the socket closed.
+ */
+export function pongWhileBusy(
+  socket: Socket.Socket,
+  sendPong: () => void,
+  everyBytes = BUSY_PONG_EVERY_BYTES,
+): Socket.Socket {
+  let sinceLastPong = 0;
+  let closed = false;
+  const before = (chunk: Chunk | Socket.CloseEvent) =>
+    Effect.sync(() => {
+      if (Socket.isCloseEvent(chunk)) {
+        closed = true;
+        return;
+      }
+      if (closed) return;
+      if (sinceLastPong >= everyBytes) {
+        sinceLastPong = 0;
+        sendPong();
+      }
+      sinceLastPong += chunkBytes(chunk);
+    });
+  return Socket.make({
+    reader: socket.reader,
+    writer: Effect.map(socket.writer, (writer) => ({
+      write: (chunk) => Effect.andThen(before(chunk), writer.write(chunk)),
+      writeAll: (chunks) =>
+        Effect.forEach(chunks, (chunk) => Effect.andThen(before(chunk), writer.write(chunk)), {
+          discard: true,
+        }),
+    })),
+  });
+}
 
 /**
  * deflateLargeSocketFrames with the large frames deflated off the event loop. Writes still
@@ -89,13 +150,18 @@ export function deflateLargeSocketFramesOffLoop(
 export function socketFrameWrapper(
   params: URLSearchParams,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  sendPong?: () => void,
 ): ((socket: Socket.Socket) => Socket.Socket) | null {
   const split = params.has(SOCKET_FRAME_PARTS_QUERY_PARAM);
   const deflate =
     params.has(SOCKET_FRAME_DEFLATE_QUERY_PARAM) && serverPerfOptimizationOn("socket-deflate", env);
   if (!split && !deflate) return null;
   const offLoop = serverPerfOptimizationOn("socket-deflate-off-loop", env);
-  return (socket) => {
+  // Only the phone asks for parts; its OkHttp ping is what a long download starves.
+  const busyPong =
+    split && sendPong !== undefined && serverPerfOptimizationOn("socket-busy-pong", env);
+  return (raw) => {
+    const socket = busyPong ? pongWhileBusy(raw, sendPong) : raw;
     const deflated = !deflate
       ? socket
       : offLoop

@@ -33,6 +33,8 @@ export type ServerPerfOptimization =
   | "socket-deflate"
   /** Frames of 32K characters or more are deflated on zlib's thread pool, not the event loop (socketFrames.ts). */
   | "socket-deflate-off-loop"
+  /** /ws slips a pong in every 32 KB of frames to phone sockets, so a long download does not starve OkHttp's ping (socketFrames.ts). */
+  | "socket-busy-pong"
   /** Send each running task's live status line ("Running: build APK"), checked every 5 s. */
   | "task-live-status";
 
