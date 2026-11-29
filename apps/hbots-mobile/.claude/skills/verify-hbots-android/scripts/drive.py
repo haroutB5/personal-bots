@@ -1068,6 +1068,22 @@ class Run:
             time.sleep(0.6)
         return s, None
 
+    def restart_row_mid(self):
+        """The Restart laptop row, scrolled to mid-screen first. The hold hint shows under the row, and with the row near
+        the bottom edge the hint was drawn off screen, so the short-tap check failed though the app showed it (flow 11 flake)."""
+        s, row = self.restart_row()
+        if not row:
+            return s, None
+        h, mid = self.d.height, self.d.height // 2
+        y = row.center[1]
+        if abs(y - mid) > h // 8:
+            # A slow drag that starts off the row (so it is never a press on it) and moves the content by the row's offset.
+            start = int(h * 0.75) if y > mid else int(h * 0.25)
+            self.d.swipe(self.d.width // 2, start, self.d.width // 2, start - (y - mid), 700)
+            time.sleep(0.8)
+            s, row = self.restart_row()
+        return s, row
+
     def f11(self):
         """Restart laptop (1.67.50): Settings row, 2 s hold, confirm sheet, restarting state. Server runs with HBOTS_REBOOT_DRY_RUN=1."""
         self.to_chats()
@@ -1077,7 +1093,7 @@ class Run:
             return "FAIL", "no Settings button on Chats"
         self.d.tap(gear)
         time.sleep(1.2)
-        s, row = self.restart_row()
+        s, row = self.restart_row_mid()
         self.shot("f11-settings-row")
         if not row:
             return "FAIL", "Settings has no Restart laptop row for the owner phone"
