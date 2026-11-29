@@ -9,7 +9,9 @@
  *   `ScheduleWakeup`, `AskUserQuestion` (0 calls each in the last 150 Claude
  *   sessions; `Agent` was 5 and `PowerShell` 1,042, so both stay). The SDK
  *   `disallowedTools` option removes them from the model's tool schemas, which
- *   is the per-step saving (about 5-6k chars of the 18k tool block).
+ *   is the per-step saving (about 5-6k chars of the 18k tool block). 1.67.73
+ *   adds the session-only schedulers and the Claude Code app-only tools (see
+ *   `PERSONAL_BOT_DISALLOWED_TOOLS`), under the same switch.
  * - Bundled Claude Code skills bots never call: `skillOverrides` hides a
  *   bundled skill from the model's skills list while keeping `/name` typable,
  *   so nothing breaks hard when a bot or a command still asks for one.
@@ -30,15 +32,34 @@ const readEnv = (env: NodeJS.ProcessEnv, name: string): string | undefined =>
   env[`PERSONAL_${name}`] ?? env[`T3CODE_PERSONAL_${name}`];
 
 /**
- * Built-in tools a personal bot session does not get. All four took 0 calls in
+ * Built-in tools a personal bot session does not get. The first four took 0 calls in
  * the last 150 Claude transcripts; `AskUserQuestion` is also the one tool a bot
  * must not use (its questions go to the CTO in its result, never to Harout).
+ *
+ * 1.67.73: the rest do nothing durable, or the wrong thing, inside hbots. The session
+ * schedulers (`CronCreate`, `CronList`, `CronDelete`, and `ScheduleWakeup` above) live
+ * only as long as the session, so a reminder set with them never fires: reminders and
+ * schedules are `create_routine`. `PushNotification` is `notify_user`. The worktree, plan
+ * mode, project, remote-trigger and design-sync tools are Claude Code app features a bot
+ * session cannot use. `Monitor`, `TaskStop`, `SendMessage` and `ListAgents` work and stay.
  */
 export const PERSONAL_BOT_DISALLOWED_TOOLS = [
   "Workflow",
   "ReportFindings",
   "ScheduleWakeup",
   "AskUserQuestion",
+  "CronCreate",
+  "CronList",
+  "CronDelete",
+  "RemoteTrigger",
+  "PushNotification",
+  "EnterWorktree",
+  "ExitWorktree",
+  "EnterPlanMode",
+  "ExitPlanMode",
+  "SendToProject",
+  "SendToProjectContext",
+  "DesignSync",
 ] as const;
 
 /** Kill switch `PERSONAL_BOT_TOOL_TRIM=off`: every built-in tool is offered, as before. */

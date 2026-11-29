@@ -26,15 +26,36 @@ import {
 const longText = (chars: number) => "x".repeat(chars);
 
 describe("personalContextBudget: built-in tools", () => {
-  it("denies exactly the four tools no bot has called", () => {
+  it("denies the tools no bot has called, and the session-only and app-only built-ins (1.67.73)", () => {
     expect([...PERSONAL_BOT_DISALLOWED_TOOLS]).toEqual([
       "Workflow",
       "ReportFindings",
       "ScheduleWakeup",
       "AskUserQuestion",
+      "CronCreate",
+      "CronList",
+      "CronDelete",
+      "RemoteTrigger",
+      "PushNotification",
+      "EnterWorktree",
+      "ExitWorktree",
+      "EnterPlanMode",
+      "ExitPlanMode",
+      "SendToProject",
+      "SendToProjectContext",
+      "DesignSync",
     ]);
     // The tools bots do use stay available.
-    for (const kept of ["Agent", "PowerShell", "ListAgents", "Read", "Bash"]) {
+    for (const kept of [
+      "Agent",
+      "PowerShell",
+      "ListAgents",
+      "Read",
+      "Bash",
+      "Monitor",
+      "TaskStop",
+      "SendMessage",
+    ]) {
       expect(PERSONAL_BOT_DISALLOWED_TOOLS).not.toContain(kept);
     }
   });
@@ -46,7 +67,9 @@ describe("personalContextBudget: built-in tools", () => {
       expect(personalBotDisallowedTools({ PERSONAL_BOT_TOOL_TRIM: value })).toBeUndefined();
     }
     expect(personalBotDisallowedTools({ T3CODE_PERSONAL_BOT_TOOL_TRIM: "off" })).toBeUndefined();
-    expect(personalBotDisallowedTools({ PERSONAL_BOT_TOOL_TRIM: "on" })).toHaveLength(4);
+    expect(personalBotDisallowedTools({ PERSONAL_BOT_TOOL_TRIM: "on" })).toHaveLength(
+      PERSONAL_BOT_DISALLOWED_TOOLS.length,
+    );
   });
 
   it("trims the bundled skill list without hiding a skill a bot uses", () => {

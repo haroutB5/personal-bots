@@ -551,3 +551,15 @@ describe("bot-creatable webhook/event routines and delivery modes", () => {
       }),
   );
 });
+
+// 1.67.73: a bot asked for a reminder reached for a session-only scheduler; the routine tool's
+// own words now say it is the one for reminders and one-off or recurring jobs at a time.
+describe("create_routine is the reminder tool", () => {
+  it("names reminders, one-off and recurring jobs at a time, and how a reminder is set", () => {
+    const description = PersonalToolkit.tools.create_routine.description ?? "";
+    for (const words of ["reminder", "one-off", "recurring", "at a time", "frequency='once'"]) {
+      expect(description).toContain(words);
+    }
+    expect(description).toContain("delivery='relay'");
+  });
+});
