@@ -22,6 +22,7 @@ import { inflateSync, strFromU8 } from "fflate";
 import { SESSION_REVOKED_CLOSE_CODE } from "../failure";
 import { openSocketUrl } from "../pairing";
 import type { StoredSession } from "../session";
+import { preconnectSocket } from "./networkReset";
 
 export interface NativeSession {
   readonly session: RpcSession;
@@ -41,7 +42,10 @@ export async function connectNativeSession(
   onProviders?: (providers: ReadonlyArray<ServerProvider>) => void,
   signal?: AbortSignal,
 ): Promise<NativeSession> {
+  // Warms the socket's connection while the ticket is fetched, and waits for it after.
+  const warmed = preconnectSocket(stored.wsBaseUrl);
   const socketUrl = await openSocketUrl(stored, appVersion, signal);
+  await warmed();
   const disconnected = await Effect.runPromise(Deferred.make<never, ConnectionTransientError>());
   const hooks = RpcClient.ConnectionHooks.of({
     onConnect: Effect.void,

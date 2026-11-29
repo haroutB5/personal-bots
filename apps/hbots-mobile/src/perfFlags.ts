@@ -16,7 +16,9 @@ export type AndroidPerfOptimization =
   /** Ask the server to deflate large WebSocket frames (`frameDeflate`); the tunnel drops permessage-deflate. */
   | "android-socket-deflate"
   /** Ask for the socket's ticket beside the environment check instead of after it (pairing.ts). */
-  | "android-parallel-socket-ticket";
+  | "android-parallel-socket-ticket"
+  /** Warm an HTTP/1.1 connection for the socket while its ticket is fetched (networkReset.ts). */
+  | "android-socket-preconnect";
 
 let off: ReadonlySet<string> = new Set();
 

@@ -7,8 +7,26 @@ import { classifyFailure } from "../failure";
 import type { StoredSession } from "../session";
 import { connectNativeSession } from "./nativeSession";
 
+const steps = vi.hoisted(() => ({
+  log: [] as Array<string>,
+  warm: async () => {},
+}));
+
 vi.mock("../pairing", () => ({
-  openSocketUrl: async () => "wss://hbots.example.test/ws?wsTicket=ticket",
+  openSocketUrl: async () => {
+    steps.log.push("ticket");
+    return "wss://hbots.example.test/ws?wsTicket=ticket";
+  },
+}));
+
+vi.mock("./networkReset", () => ({
+  preconnectSocket: (wsBaseUrl: string) => {
+    steps.log.push(`preconnect ${wsBaseUrl}`);
+    return async () => {
+      await steps.warm();
+      steps.log.push("warm");
+    };
+  },
 }));
 
 interface SocketEvent {
@@ -27,6 +45,7 @@ class FakeWebSocket {
   private readonly listeners = new Map<string, Set<Listener>>();
 
   constructor(readonly url: string) {
+    steps.log.push("socket");
     FakeWebSocket.instances.push(this);
     queueMicrotask(() => this.emit("open", {}));
   }
@@ -176,6 +195,37 @@ describe("connectNativeSession liveness probe", () => {
     });
     socket.emit("message", { data: encode(exit) });
     await expect(probed).resolves.toBeUndefined();
+    await native.dispose();
+  });
+});
+
+describe("connectNativeSession warm connection", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    steps.log = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+  });
+
+  afterEach(() => {
+    steps.warm = async () => {};
+    vi.unstubAllGlobals();
+  });
+
+  it("warms the socket's host before the ticket, and opens the socket only once it is warm", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    steps.warm = () => held;
+    const connecting = connectNativeSession(stored, "1.67.71");
+    await vi.waitFor(() =>
+      expect(steps.log).toEqual(["preconnect wss://hbots.example.test", "ticket"]),
+    );
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    release();
+    const native = await connecting;
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    expect(steps.log).toEqual(["preconnect wss://hbots.example.test", "ticket", "warm", "socket"]);
     await native.dispose();
   });
 });

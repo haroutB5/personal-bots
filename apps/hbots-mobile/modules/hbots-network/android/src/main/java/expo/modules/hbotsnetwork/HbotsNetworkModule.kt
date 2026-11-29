@@ -5,16 +5,19 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import com.facebook.react.modules.network.OkHttpClientProvider
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import okhttp3.Call
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
@@ -48,6 +51,27 @@ class HbotsNetworkModule : Module() {
           .writeTimeout(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
           .build()
           .also { uploadClient = it }
+
+    /** A preconnect that cannot finish in this time leaves the socket to open its own. */
+    private const val PRECONNECT_TIMEOUT_SECONDS = 10L
+
+    /**
+     * OkHttp's WebSocket speaks HTTP/1.1 only, so it never shares the HTTP/2
+     * connection fetch holds and pays its own TCP and TLS handshakes on the
+     * live path: over a second on a slow radio link. This client has the
+     * WebSocket's exact connection address (RN builds the socket's client from
+     * the same shared one, and OkHttp then forces HTTP/1.1), so the connection
+     * its call leaves idle in the shared pool is the one the socket takes. Built
+     * per call, so it always has the shared client's current pool.
+     */
+    private fun preconnectClient(): OkHttpClient =
+      OkHttpClientProvider.getOkHttpClient()
+        .newBuilder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectTimeout(PRECONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(PRECONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .writeTimeout(PRECONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
   }
 
   private fun app(): Context? =
@@ -187,6 +211,34 @@ class HbotsNetworkModule : Module() {
     Function("cancelUpload") { uploadId: String ->
       rangeCalls[uploadId]?.cancel()
       true
+    }
+
+    /**
+     * GETs `url` (on the socket's host) over HTTP/1.1 and reads the whole
+     * answer, which puts that connection back in the shared pool idle, ready for
+     * the WebSocket. It runs on its own thread: this module's async functions
+     * share one queue, and a preconnect waiting on a slow link must not hold a
+     * reset or an upload behind it. Never rejects; false means no warm
+     * connection, and the socket opens its own as before.
+     */
+    AsyncFunction("preconnectSocket") { url: String, promise: Promise ->
+      thread(name = "hbots-socket-preconnect", isDaemon = true) {
+        val warmed =
+          try {
+            val request = Request.Builder().url(url).header("Cache-Control", "no-cache").build()
+            preconnectClient().newCall(request).execute().use { response ->
+              response.body?.bytes()
+              response.header("Connection")?.equals("close", ignoreCase = true) != true
+            }
+          } catch (_: Exception) {
+            false
+          }
+        try {
+          promise.resolve(warmed)
+        } catch (_: Exception) {
+          // The JS side is gone (a reload); a throw here would end the process.
+        }
+      }
     }
 
     AsyncFunction("reset") {

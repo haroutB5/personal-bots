@@ -1,6 +1,7 @@
 import { requireOptionalNativeModule } from "expo";
 
 import type { RangeAnswer } from "../chat/videoDrafts";
+import { androidPerfOptimizationOn } from "../perfFlags";
 
 interface NetworkResetModule {
   readonly reset: () => Promise<boolean>;
@@ -21,6 +22,7 @@ interface NetworkResetModule {
     uploadId: string,
   ) => Promise<RangeAnswer>;
   readonly cancelUpload?: (uploadId: string) => boolean;
+  readonly preconnectSocket?: (url: string) => Promise<boolean>;
   readonly addListener?: (
     event: "onUploadProgress",
     listener: (event: { readonly uploadId: string; readonly sent: number }) => void,
@@ -48,6 +50,48 @@ function settleWithin(work: Promise<unknown>): Promise<unknown> {
       setTimeout(resolve, RESET_TIMEOUT_MS);
     }),
   ]);
+}
+
+/**
+ * How long the socket waits, once its ticket is in hand, for the warm connection. Past it the
+ * socket opens its own, as it did before; on a link where even that is too slow the handshakes
+ * it saves would have taken longer anyway.
+ */
+const PRECONNECT_WAIT_MS = 3_000;
+
+const doneWaiting = async () => {};
+
+/**
+ * Starts a warm HTTP/1.1 connection to the socket's host (the WebSocket cannot share fetch's
+ * HTTP/2 one) so its handshakes overlap the ticket request; returns the wait for it. The wait
+ * never rejects and is bounded: a failed or stalled preconnect means the socket dials its own.
+ */
+export function preconnectSocket(wsBaseUrl: string): () => Promise<void> {
+  const preconnect = native?.preconnectSocket;
+  if (preconnect === undefined || !androidPerfOptimizationOn("android-socket-preconnect")) {
+    return doneWaiting;
+  }
+  let warming: Promise<unknown>;
+  try {
+    // The descriptor: tiny, public, and on the socket's own host and port.
+    const url = new URL("/.well-known/t3/environment", wsBaseUrl.replace(/^ws(s?):/i, "http$1:"));
+    warming = preconnect(url.toString()).catch(() => false);
+  } catch {
+    return doneWaiting;
+  }
+  return async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        warming,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, PRECONNECT_WAIT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 }
 
 export async function resetNetworkClient(): Promise<void> {
