@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { watchSocket, type InboundFrames } from "./socketWatchdog";
+import { untilSocketEnds, watchSocket, type InboundFrames } from "./socketWatchdog";
 
 // Fake time: vi.useFakeTimers fakes Date, and the watchdog reads it through this.
 const clock = vi.fn(() => Date.now());
@@ -164,6 +164,79 @@ describe("watchSocket", () => {
     watchdog.stop();
     await advance(10_000);
     expect(probes).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stop clears its timers at once, mid-wait and before the first probe (1.67.73)", async () => {
+    // The 1.67.72 tests counted timers only after advancing 60 s, when they had fired anyway.
+    const waiting = rig();
+    const mid = watchSocket(waiting.probe, waiting.frames, clock);
+    await advance(4_000);
+    expect(waiting.probes).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+    mid.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    const early = watchSocket(rig().probe, rig().frames, clock);
+    await advance(1_000);
+    expect(vi.getTimerCount()).toBe(1);
+    early.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("untilSocketEnds", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("stops the watchdog when the socket closes", async () => {
+    const { probes, probe, frames } = rig();
+    const watchdog = watchSocket(probe, frames, clock);
+    let close = () => {};
+    const closed = new Promise<void>((resolve) => {
+      close = resolve;
+    });
+    const ended = untilSocketEnds(watchdog, [closed]);
+    await advance(4_000);
+    probes[0]?.answer();
+    close();
+    await ended;
+    expect(vi.getTimerCount()).toBe(0);
+    await advance(30_000);
+    expect(probes).toHaveLength(1);
+  });
+
+  it("stops the watchdog when the wait itself fails (1.67.73: it kept probing a dead session)", async () => {
+    const { probes, probe, frames } = rig();
+    const watchdog = watchSocket(probe, frames, clock);
+    let fail = (_cause: Error) => {};
+    const closed = new Promise<void>((_resolve, reject) => {
+      fail = reject;
+    });
+    const ended = untilSocketEnds(watchdog, [closed]);
+    const outcome = ended.then(
+      () => "resolved",
+      (cause: Error) => cause.message,
+    );
+    fail(new Error("close failed"));
+    expect(await outcome).toBe("close failed");
+    expect(vi.getTimerCount()).toBe(0);
+    await advance(30_000);
+    expect(probes).toHaveLength(0);
+  });
+
+  it("returns when the watchdog calls the socket dead", async () => {
+    const { probes, probe, frames } = rig();
+    const watchdog = watchSocket(probe, frames, clock);
+    const ended = untilSocketEnds(watchdog, [new Promise<void>(() => {})]);
+    await advance(4_000);
+    probes[0]?.fail();
+    await settle();
+    await ended;
     expect(vi.getTimerCount()).toBe(0);
   });
 });

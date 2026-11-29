@@ -79,7 +79,7 @@ import { createNativePorts, type NativeBlob } from "../platform/nativePorts";
 import { createNativeEnvironmentCache } from "./nativeCache";
 import { subscribeConnectedPhase } from "./connectionSubscription";
 import { connectWithDeadline } from "./connectDeadline";
-import { watchSocket } from "./socketWatchdog";
+import { untilSocketEnds, watchSocket } from "./socketWatchdog";
 import { threadSnapshotLoader } from "./threadSnapshotLoader";
 import { phoneHasInternet, resetNetworkClient } from "./networkReset";
 import { shouldResetNetworkClient } from "./reconnectPolicy";
@@ -510,18 +510,19 @@ export function createNativePersonal(
         // A probe answer that queues behind a big download on 3G is waited for while frames
         // keep arriving (socketWatchdog.ts).
         const watchdog = watchSocket(() => Effect.runPromise(next.session.probe), next.frames);
-        await Promise.race([
-          Effect.runPromise(next.closed),
-          disposedPromise,
-          retrySignal.promise,
-          watchdog.dead,
-        ]);
-        socketAlive = false;
-        if (restartStatusTimer !== null) {
-          clearTimeout(restartStatusTimer);
-          restartStatusTimer = null;
+        try {
+          await untilSocketEnds(watchdog, [
+            Effect.runPromise(next.closed),
+            disposedPromise,
+            retrySignal.promise,
+          ]);
+        } finally {
+          socketAlive = false;
+          if (restartStatusTimer !== null) {
+            clearTimeout(restartStatusTimer);
+            restartStatusTimer = null;
+          }
         }
-        watchdog.stop();
         // A session that drops within ten seconds is part of the same outage.
         if (Date.now() - connectedAt >= 10_000) {
           unstable = 0;

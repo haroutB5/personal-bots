@@ -108,3 +108,18 @@ export function watchSocket(
     },
   };
 }
+
+/**
+ * Waits until the socket ends (the first of `ends`, or the watchdog calls it dead) and stops the
+ * watchdog however the wait ends, a rejected `ends` included, so no probe outlives its socket.
+ */
+export async function untilSocketEnds(
+  watchdog: SocketWatchdog,
+  ends: ReadonlyArray<Promise<unknown>>,
+): Promise<void> {
+  try {
+    await Promise.race([...ends, watchdog.dead]);
+  } finally {
+    watchdog.stop();
+  }
+}
