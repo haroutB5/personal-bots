@@ -11,3 +11,21 @@ data class WindowShield(val flagSecure: Boolean, val recentsScreenshotAllowed: B
  */
 fun shieldFor(secureScreen: Boolean, appLockOn: Boolean): WindowShield =
   WindowShield(flagSecure = secureScreen || appLockOn, recentsScreenshotAllowed = !appLockOn)
+
+/**
+ * Puts [shield] on every Modal window, then on the activity's window when there is one.
+ * The Modals come first and do not wait for an activity: a shield turned on while none
+ * is in front (a config change, a relaunch) must still reach a Modal opened after it.
+ */
+fun <W : Any> applyShield(
+  shield: WindowShield,
+  activityWindow: W?,
+  extraWindows: ExtraWindows<W>,
+  setSecure: (W, Boolean) -> Unit,
+  setRecentsScreenshotAllowed: ((Boolean) -> Unit)?,
+) {
+  extraWindows.apply(shield.flagSecure)
+  if (activityWindow == null) return
+  setSecure(activityWindow, shield.flagSecure)
+  setRecentsScreenshotAllowed?.invoke(shield.recentsScreenshotAllowed)
+}

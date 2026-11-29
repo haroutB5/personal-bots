@@ -44,6 +44,44 @@ class ExtraWindowsTest {
     assertTrue(sheet.secure)
   }
 
+  @Test fun aShieldTurnedOnWithNoActivityStillReachesTheNextModal() {
+    val tracker = windows()
+    var recentsCalls = 0
+
+    applyShield(
+      shield = shieldFor(secureScreen = true, appLockOn = false),
+      activityWindow = null,
+      extraWindows = tracker,
+      setSecure = { window, on -> window.secure = on },
+      setRecentsScreenshotAllowed = { recentsCalls++ },
+    )
+    val fullScreen = FakeWindow("full screen")
+    tracker.created(fullScreen)
+
+    assertTrue(fullScreen.secure)
+    assertEquals(0, recentsCalls)
+  }
+
+  @Test fun theActivityWindowAndOpenModalsGetTheSameShield() {
+    val tracker = windows()
+    val sheet = FakeWindow("sheet")
+    tracker.created(sheet)
+    val activity = FakeWindow("activity")
+    val recents = mutableListOf<Boolean>()
+
+    applyShield(
+      shield = shieldFor(secureScreen = false, appLockOn = true),
+      activityWindow = activity,
+      extraWindows = tracker,
+      setSecure = { window, on -> window.secure = on },
+      setRecentsScreenshotAllowed = { recents.add(it) },
+    )
+
+    assertTrue(activity.secure)
+    assertTrue(sheet.secure)
+    assertEquals(listOf(false), recents)
+  }
+
   @Test fun aClosedModalIsLeftAlone() {
     val tracker = windows()
     val sheet = FakeWindow("sheet")

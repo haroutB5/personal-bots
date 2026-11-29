@@ -29,6 +29,16 @@ describe("FLAG_SECURE surfaces", () => {
     expect(live).toContain("liveViewPasswordOpen({ keyboardOpen, field })");
   });
 
+  it("the live view's password field holds the flag from its own focus", () => {
+    const live = source("../computer/ComputerLiveView.tsx");
+    expect(live).toContain('import { holdSecureScreen } from "../platform/secureScreen";');
+    expect(live).toContain("createPasswordShield(holdSecureScreen)");
+    expect(live).toMatch(/onFocus=\{\(\) => \{[^}]*?passwordShield\.focus\(field\);\s*\}\}/);
+    expect(live).toMatch(
+      /onBlur=\{\(\) => \{[\s\S]*?if \(field === "password"\) passwordShield\.end\(\);/,
+    );
+  });
+
   it("settings screens do not unconditionally block screenshots with useSecureScreen(true)", () => {
     for (const file of [
       "../settings/SettingsScreen.tsx",

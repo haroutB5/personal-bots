@@ -12,7 +12,15 @@ import {
   IconKeyboard,
   IconLock,
 } from "../ui/icons";
-import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import {
   Keyboard,
   PanResponder,
@@ -27,6 +35,7 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 
+import { holdSecureScreen } from "../platform/secureScreen";
 import { SheetAction, SheetShell } from "../sheets/SheetShell";
 import { tokens } from "../shell/tokens";
 import {
@@ -64,6 +73,7 @@ import {
   toggleSticky,
   type SoftEnterSource,
 } from "./desktopKeys";
+import { createPasswordShield } from "./passwordShield";
 import { createWheelBatcher, type WheelBatcher, type WheelSchedule } from "./wheelBatcher";
 
 const DEFAULT_ASPECT = 390 / 560;
@@ -593,6 +603,14 @@ export function ComputerLiveView({
   }, []);
 
   const passwordOpen = interactive && liveViewPasswordOpen({ keyboardOpen, field });
+  // FLAG_SECURE from the password field's focus itself (and before paint when it
+  // opens without a new focus); the screen's own hold (onPasswordField) comes later.
+  const [passwordShield] = useState(() => createPasswordShield(holdSecureScreen));
+  useLayoutEffect(() => {
+    if (passwordOpen) passwordShield.focus("password");
+    else passwordShield.end();
+  }, [passwordOpen, passwordShield]);
+  useEffect(() => () => passwordShield.end(), [passwordShield]);
   const onPasswordFieldRef = useRef(onPasswordField);
   // eslint-disable-next-line react/refs -- latest-value ref read by the effect cleanup
   onPasswordFieldRef.current = onPasswordField;
@@ -808,9 +826,12 @@ export function ComputerLiveView({
             onFocus={() => {
               keyboardOpenRef.current = true;
               setKeyboardOpen(true);
+              passwordShield.focus(field);
             }}
             onBlur={() => {
               if (keyboardOpenRef.current) keyboardClosedAt.current = Date.now();
+              // This input's own kind: a replaced text field's late blur keeps the hold.
+              if (field === "password") passwordShield.end();
               keyboardOpenRef.current = false;
               keyboardPinned.current = false;
               setKeyboardOpen(false);

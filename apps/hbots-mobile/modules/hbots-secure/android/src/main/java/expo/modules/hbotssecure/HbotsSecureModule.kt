@@ -2,6 +2,8 @@ package expo.modules.hbotssecure
 
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.Window
 import android.view.WindowManager
 import com.facebook.react.bridge.ReactContext
@@ -38,16 +40,18 @@ private object CacheQueues {
  * encrypts the offline cache (see [CacheCrypto]).
  */
 class HbotsSecureModule : Module() {
-  private var secure = false
-  private var blankInRecents = false
-  private val extraWindows =
-    ExtraWindows<Window> { window, on ->
-      if (on) {
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-      } else {
-        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-      }
+  // Written on the JS thread, read on the UI thread.
+  @Volatile private var secure = false
+  @Volatile private var blankInRecents = false
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val setWindowSecure: (Window, Boolean) -> Unit = { window, on ->
+    if (on) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
+  }
+  private val extraWindows = ExtraWindows(setWindowSecure)
   private val windowListener =
     object : ExtraWindowEventListener {
       override fun onExtraWindowCreate(window: Window) = extraWindows.created(window)
@@ -55,21 +59,27 @@ class HbotsSecureModule : Module() {
       override fun onExtraWindowDestroy(window: Window) = extraWindows.destroyed(window)
     }
 
+  /**
+   * On the UI thread, with the newest state read there, so two quick calls cannot land
+   * out of order. Runs with no activity too: the Modals' shield must still follow.
+   */
   private fun apply() {
-    val activity = appContext.currentActivity ?: return
-    val shield = shieldFor(secureScreen = secure, appLockOn = blankInRecents)
-    activity.runOnUiThread {
-      if (shield.flagSecure) {
-        activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-      } else {
-        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-      }
-      // An open Modal (full screen, a sheet) is a window of its own and follows too.
-      extraWindows.apply(shield.flagSecure)
-      if (Build.VERSION.SDK_INT >= 33) {
-        activity.setRecentsScreenshotEnabled(shield.recentsScreenshotAllowed)
-      }
+    val run = Runnable {
+      val activity = appContext.currentActivity
+      applyShield(
+        shield = shieldFor(secureScreen = secure, appLockOn = blankInRecents),
+        activityWindow = activity?.window,
+        extraWindows = extraWindows,
+        setSecure = setWindowSecure,
+        setRecentsScreenshotAllowed =
+          if (activity != null && Build.VERSION.SDK_INT >= 33) {
+            { allowed -> activity.setRecentsScreenshotEnabled(allowed) }
+          } else {
+            null
+          },
+      )
     }
+    if (Looper.myLooper() == Looper.getMainLooper()) run.run() else mainHandler.post(run)
   }
 
   private fun open(uri: String): InputStream {
