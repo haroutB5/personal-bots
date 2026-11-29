@@ -22,10 +22,13 @@ import {
 import { SERVER_STATS_SCRIPT } from "./serverStatsScript.ts";
 
 const MEM = "16036124 10341828";
+const SWAP = "8388604 7340028";
 const DISK = "509943480320 255529635840";
+/** Uptime, the three load averages, cores and the CPU temperature. */
+const EXTRA = "93784.51 0.52 0.58 1.25 8 47000";
 /** One reading line: user and idle jiffies vary, the rest is fixed. */
-const hbs = (user: number, idle: number, mem = MEM, disk = DISK) =>
-  `hbs1 ${user} 0 0 ${idle} 0 0 0 0 ${mem} ${disk}`;
+const hbs = (user: number, idle: number, mem = MEM, disk = DISK, extra = EXTRA, swap = SWAP) =>
+  `hbs2 ${user} 0 0 ${idle} 0 0 0 0 ${mem} ${swap} ${disk} ${extra}`;
 
 /** Lines whose CPU between neighbours is 12% (120 busy of every 1000 jiffies). */
 const ticker = () => {
@@ -133,11 +136,26 @@ describe("the fixed ssh command", () => {
     ]) {
       expect(SERVER_STATS_SCRIPT).not.toContain(writer);
     }
-    // The only redirections: read /proc/stat, drop df's errors.
+    // The only redirections: reads of /proc and the temperature sensor, and
+    // nproc's and df's errors dropped.
     const redirections = SERVER_STATS_SCRIPT.match(/\d?[<>]+\s*\S+/g) ?? [];
-    expect(redirections.toSorted()).toEqual(["2>/dev/null", "< /proc/stat"]);
+    expect([...new Set(redirections)].toSorted()).toEqual([
+      "2>/dev/null",
+      "2>/dev/null)",
+      '< "$tz"',
+      '< "$z/type"',
+      "< /proc/loadavg",
+      "< /proc/stat",
+      "< /proc/uptime",
+    ]);
     const files = SERVER_STATS_SCRIPT.match(/\/(proc|sys|etc|home|var|tmp)\/[\w/]*/g) ?? [];
-    expect([...new Set(files)].toSorted()).toEqual(["/proc/meminfo", "/proc/stat"]);
+    expect([...new Set(files)].toSorted()).toEqual([
+      "/proc/loadavg",
+      "/proc/meminfo",
+      "/proc/stat",
+      "/proc/uptime",
+      "/sys/class/thermal/thermal_zone",
+    ]);
   });
 });
 
@@ -145,7 +163,7 @@ describe("parseServerLine (the Linux reading)", () => {
   it("parses a real line from omarchy-old", () => {
     expect(
       parseServerLine(
-        "hbs1 1990765 237018 1032661 285929975 482906 466595 256254 0 16036124 10341828 509943480320 255529635840",
+        "hbs2 1990765 237018 1032661 285929975 482906 466595 256254 0 16036124 10341828 8388604 7340028 509943480320 255529635840 93784.51 0.52 0.58 1.25 8 47000",
       ),
     ).toEqual({
       cpuTotal: 1990765 + 237018 + 1032661 + 285929975 + 482906 + 466595 + 256254 + 0,
@@ -154,6 +172,23 @@ describe("parseServerLine (the Linux reading)", () => {
       memAvailKb: 10341828,
       diskTotalBytes: 509943480320,
       diskAvailBytes: 255529635840,
+      swapTotalKb: 8388604,
+      swapFreeKb: 7340028,
+      uptimeS: 93784.51,
+      load: [0.52, 0.58, 1.25],
+      cores: 8,
+      cpuTempMilliC: 47000,
+    });
+  });
+
+  it("keeps parts the server could not read as null, and the rest of the reading", () => {
+    expect(parseServerLine(hbs(1, 2, MEM, DISK, "- - - - - -", "0 0"))).toMatchObject({
+      memTotalKb: 16036124,
+      swapTotalKb: 0,
+      uptimeS: null,
+      load: null,
+      cores: null,
+      cpuTempMilliC: null,
     });
   });
 
@@ -167,8 +202,9 @@ describe("parseServerLine (the Linux reading)", () => {
   it.each([
     ["empty", ""],
     ["not a reading", "Welcome to omarchy"],
-    ["the wrong tag", hbs(1, 2).replace("hbs1", "hbs2")],
-    ["a missing field", hbs(1, 2).split(" ").slice(0, 12).join(" ")],
+    ["the old tag", hbs(1, 2).replace("hbs2", "hbs1")],
+    ["the old line", "hbs1 1 0 0 2 0 0 0 0 16036124 10341828 509943480320 255529635840"],
+    ["a missing field", hbs(1, 2).split(" ").slice(0, 20).join(" ")],
     ["an extra field", `${hbs(1, 2)} 7`],
     ["a negative counter", hbs(1, 2).replace(" 1 ", " -1 ")],
     ["a decimal", hbs(1, 2, "16036124.5 10341828")],
@@ -176,15 +212,24 @@ describe("parseServerLine (the Linux reading)", () => {
     ["a half disk", hbs(1, 2, MEM, "- 5")],
     ["a zero-size disk", hbs(1, 2, MEM, "0 0")],
     ["a counter past 2^53", hbs(1, 2).replace(" 1 ", " 99999999999999999 ")],
-    ["shell output", "hbs1 $(id) 0 0 0 0 0 0 0 1 1 1 1"],
+    ["shell output", "hbs2 $(id) 0 0 0 0 0 0 0 1 1 0 0 1 1 - - - - - -"],
+    ["a negative temperature", hbs(1, 2, MEM, DISK, "1 0.1 0.1 0.1 8 -5000")],
+    ["a load in another notation", hbs(1, 2, MEM, DISK, "1 1e3 0.1 0.1 8 47000")],
+    ["a half swap", hbs(1, 2, MEM, DISK, EXTRA, "- 5")],
   ])("refuses %s", (_name, line) => {
     expect(parseServerLine(line)).toBeNull();
   });
 
-  it("caps available memory and disk at their totals", () => {
-    const sample = parseServerLine(hbs(1, 2, "100 900", "1000 5000"));
+  it("caps available memory, swap and disk at their totals", () => {
+    const sample = parseServerLine(hbs(1, 2, "100 900", "1000 5000", EXTRA, "10 50"));
     expect(sample?.memAvailKb).toBe(100);
     expect(sample?.diskAvailBytes).toBe(1000);
+    expect(sample?.swapFreeKb).toBe(10);
+  });
+
+  it("drops a core count that is not a whole positive number", () => {
+    expect(parseServerLine(hbs(1, 2, MEM, DISK, "1 0.1 0.1 0.1 0 47000"))?.cores).toBeNull();
+    expect(parseServerLine(hbs(1, 2, MEM, DISK, "1 0.1 0.1 0.1 2.5 47000"))?.cores).toBeNull();
   });
 });
 
@@ -198,8 +243,8 @@ describe("cpuPctBetween", () => {
   });
 
   it("counts iowait as idle", () => {
-    const prev = parseServerLine("hbs1 100 0 0 800 100 0 0 0 1 1 - -")!;
-    const next = parseServerLine("hbs1 200 0 0 1600 200 0 0 0 1 1 - -")!;
+    const prev = parseServerLine("hbs2 100 0 0 800 100 0 0 0 1 1 0 0 - - - - - - - -")!;
+    const next = parseServerLine("hbs2 200 0 0 1600 200 0 0 0 1 1 0 0 - - - - - - - -")!;
     expect(cpuPctBetween(prev, next)).toBe(10);
   });
 
@@ -281,6 +326,14 @@ const ON_12 = {
   memUsedPct: 36,
   diskFreeGB: 238,
   diskTotalGB: 474.9,
+  swapUsedGB: 1,
+  swapTotalGB: 8,
+  uptimeS: 93784,
+  load1: 0.52,
+  load5: 0.58,
+  load15: 1.25,
+  cores: 8,
+  cpuTempC: 47,
 } as const;
 
 describe("the server link state machine", () => {
@@ -346,7 +399,7 @@ describe("the server link state machine", () => {
     h.reader.touch(h.at());
     h.open(h.links[0]!);
     h.links[0]!.emit("not a reading");
-    h.links[0]!.emit("hbs1 x");
+    h.links[0]!.emit("hbs2 x");
     expect(h.reader.current(h.at())).toMatchObject(ON_12);
     expect(h.logs).toEqual(["server stats: skipped a line that is not a reading"]);
   });
@@ -541,7 +594,7 @@ const SERVER_STATS_MODULE = new URL("./serverStats.ts", import.meta.url).pathnam
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe.skipIf(process.platform !== "linux")("the real script on this Linux machine", () => {
-  it("prints readings this parser accepts, from the real /proc and df", async () => {
+  it("prints readings this parser accepts, from the real /proc, df and sensors", async () => {
     const child = NodeChildProcess.spawn("sh", ["-s"], { stdio: ["pipe", "pipe", "ignore"] });
     child.stdin.end(SERVER_STATS_SCRIPT);
     child.stdout.setEncoding("utf8");
@@ -563,6 +616,9 @@ describe.skipIf(process.platform !== "linux")("the real script on this Linux mac
     expect(second).not.toBeNull();
     expect(first!.memTotalKb).toBeGreaterThan(0);
     expect(first!.diskTotalBytes).toBeGreaterThan(0);
+    expect(first!.uptimeS).toBeGreaterThan(0);
+    expect(first!.load).not.toBeNull();
+    expect(first!.cores).toBeGreaterThan(0);
     const cpu = cpuPctBetween(first!, second!);
     expect(cpu === null || (cpu >= 0 && cpu <= 100)).toBe(true);
   });

@@ -35,6 +35,7 @@ import {
 import {
   PERSONAL_SYSTEM_SUMMARY_PATH,
   diskLabelOf,
+  hostExtrasFrom,
   makePersonalSystemSummaryRouteLayer,
   systemSummaryFrom,
 } from "./systemSummaryRoute.ts";
@@ -156,6 +157,7 @@ describe("the PC summary under the Bots header", () => {
 });
 
 const BODY_KEYS = [
+  "cores",
   "cpuPct",
   "cpuTempC",
   "diskFreeGB",
@@ -163,9 +165,15 @@ const BODY_KEYS = [
   "diskTempC",
   "diskTotalGB",
   "fans",
+  "load1",
+  "load15",
+  "load5",
   "memTotalGB",
   "memUsedGB",
   "memUsedPct",
+  "swapTotalGB",
+  "swapUsedGB",
+  "uptimeS",
 ];
 
 const fakeStats = (overrides: Partial<ServerStatsReader> = {}): ServerStatsReader => ({
@@ -219,6 +227,14 @@ describe("the server key in the summary", () => {
       memUsedPct: 35,
       diskFreeGB: 238,
       diskTotalGB: 474.9,
+      swapUsedGB: 1,
+      swapTotalGB: 8,
+      uptimeS: 93_784,
+      load1: 0.52,
+      load5: 0.58,
+      load15: 1.25,
+      cores: 8,
+      cpuTempC: 47,
       ageMs: 1200,
     } as const;
     const handler = fixture({
@@ -391,6 +407,64 @@ describe("the serverApps key in the summary", () => {
     expect(body.serverApps).toEqual({ state: "unreachable" });
     expect(fetches).toBe(0);
     expect(logs).toEqual(["Coolify health unreachable: COOLIFY_API_TOKEN is not saved"]);
+  });
+});
+
+describe("hostExtrasFrom", () => {
+  const MEMINFO = [
+    "MemTotal:       16036124 kB",
+    "SwapTotal:       8388604 kB",
+    "SwapFree:        7340028 kB",
+  ].join("\n");
+
+  it("reads uptime, load, cores and swap on Linux", () => {
+    expect(
+      hostExtrasFrom({
+        linux: true,
+        uptimeS: 93784.9,
+        loadavg: [0.524, 0.58, 1.25],
+        cores: 8,
+        meminfo: MEMINFO,
+      }),
+    ).toEqual({
+      uptimeS: 93784,
+      load1: 0.52,
+      load5: 0.58,
+      load15: 1.25,
+      cores: 8,
+      swapUsedGB: 1,
+      swapTotalGB: 8,
+    });
+  });
+
+  it("has no load or swap where they mean nothing: Windows, no swap, no meminfo", () => {
+    const windows = hostExtrasFrom({
+      linux: false,
+      uptimeS: 10,
+      loadavg: [0, 0, 0],
+      cores: 4,
+      meminfo: MEMINFO,
+    });
+    expect(windows).toMatchObject({ load1: null, swapTotalGB: null, uptimeS: 10, cores: 4 });
+    const noSwap = hostExtrasFrom({
+      linux: true,
+      uptimeS: 10,
+      loadavg: [1, 1, 1],
+      cores: 4,
+      meminfo: "SwapTotal:       0 kB\nSwapFree:        0 kB",
+    });
+    expect(noSwap).toMatchObject({ swapUsedGB: null, swapTotalGB: null, load1: 1 });
+    expect(
+      hostExtrasFrom({ linux: true, uptimeS: 0, loadavg: [], cores: 0, meminfo: null }),
+    ).toEqual({
+      uptimeS: null,
+      load1: null,
+      load5: null,
+      load15: null,
+      cores: null,
+      swapUsedGB: null,
+      swapTotalGB: null,
+    });
   });
 });
 

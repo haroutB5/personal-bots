@@ -72,6 +72,17 @@ export type ServerStatsWire =
       /** Null when `df /` gave nothing. */
       readonly diskFreeGB: number | null;
       readonly diskTotalGB: number | null;
+      /** Null when the server has no swap. */
+      readonly swapUsedGB: number | null;
+      readonly swapTotalGB: number | null;
+      /** Seconds since the server booted. */
+      readonly uptimeS: number | null;
+      readonly load1: number | null;
+      readonly load5: number | null;
+      readonly load15: number | null;
+      readonly cores: number | null;
+      /** CPU package temperature; null when the server has no such sensor. */
+      readonly cpuTempC: number | null;
       readonly ageMs: number;
     };
 
@@ -87,6 +98,12 @@ export interface ServerSample {
   readonly memAvailKb: number;
   readonly diskTotalBytes: number | null;
   readonly diskAvailBytes: number | null;
+  readonly swapTotalKb: number;
+  readonly swapFreeKb: number;
+  readonly uptimeS: number | null;
+  readonly load: readonly [number, number, number] | null;
+  readonly cores: number | null;
+  readonly cpuTempMilliC: number | null;
 }
 
 const COUNTER = /^\d{1,19}$/;
@@ -97,14 +114,24 @@ const counter = (text: string): number | null => {
   return Number.isSafeInteger(value) ? value : null;
 };
 
+const DECIMAL = /^\d{1,12}(\.\d{1,3})?$/;
+
+/** A plain decimal, `-` (not read) as null, anything else undefined (refuse the line). */
+const decimal = (text: string): number | null | undefined => {
+  if (text === "-") return null;
+  return DECIMAL.test(text) ? Number(text) : undefined;
+};
+
 /**
  * Boundary: one stdout line from the server to a raw sample, or null.
- * `hbs1` then 8 CPU counters, MemTotal and MemAvailable in kB, then the disk
- * size and available bytes of `/` (or `- -`).
+ * `hbs2` then 8 CPU counters, MemTotal, MemAvailable, SwapTotal and SwapFree
+ * in kB, the disk size and available bytes of `/` (or `- -`), then uptime,
+ * the three load averages, the core count and the CPU temperature in m°C,
+ * each `-` when the server could not read it.
  */
 export function parseServerLine(line: string): ServerSample | null {
   const fields = line.trim().split(" ");
-  if (fields.length !== 13 || fields[0] !== "hbs1") return null;
+  if (fields.length !== 21 || fields[0] !== "hbs2") return null;
   const cpu: number[] = [];
   for (const field of fields.slice(1, 9)) {
     const value = counter(field);
@@ -114,13 +141,33 @@ export function parseServerLine(line: string): ServerSample | null {
   const memTotalKb = counter(fields[9]!);
   const memAvailKb = counter(fields[10]!);
   if (memTotalKb === null || memAvailKb === null || memTotalKb <= 0) return null;
+  const swapTotalKb = counter(fields[11]!);
+  const swapFreeKb = counter(fields[12]!);
+  if (swapTotalKb === null || swapFreeKb === null) return null;
   let diskTotalBytes: number | null = null;
   let diskAvailBytes: number | null = null;
-  if (!(fields[11] === "-" && fields[12] === "-")) {
-    diskTotalBytes = counter(fields[11]!);
-    diskAvailBytes = counter(fields[12]!);
+  if (!(fields[13] === "-" && fields[14] === "-")) {
+    diskTotalBytes = counter(fields[13]!);
+    diskAvailBytes = counter(fields[14]!);
     if (diskTotalBytes === null || diskAvailBytes === null || diskTotalBytes <= 0) return null;
   }
+  const extras: Array<number | null> = [];
+  for (const field of fields.slice(15)) {
+    const value = decimal(field);
+    if (value === undefined) return null;
+    extras.push(value);
+  }
+  const [
+    uptimeS = null,
+    load1 = null,
+    load5 = null,
+    load15 = null,
+    cores = null,
+    cpuTempMilliC = null,
+  ] = extras;
+  const load =
+    load1 === null || load5 === null || load15 === null ? null : ([load1, load5, load15] as const);
+  const coreCount = cores !== null && Number.isInteger(cores) && cores > 0 ? cores : null;
   const [user, nice, system, idle, iowait, irq, softirq, steal] = cpu as [
     number,
     number,
@@ -138,6 +185,12 @@ export function parseServerLine(line: string): ServerSample | null {
     memAvailKb: Math.min(memAvailKb, memTotalKb),
     diskTotalBytes,
     diskAvailBytes: diskAvailBytes === null ? null : Math.min(diskAvailBytes, diskTotalBytes!),
+    swapTotalKb,
+    swapFreeKb: Math.min(swapFreeKb, swapTotalKb),
+    uptimeS,
+    load,
+    cores: coreCount,
+    cpuTempMilliC,
   };
 }
 
@@ -172,6 +225,20 @@ export function serverStatsWireFrom(
     memUsedPct: Math.min(100, Math.round((usedKb / sample.memTotalKb) * 100)),
     diskFreeGB: sample.diskAvailBytes === null ? null : round1(sample.diskAvailBytes / GB),
     diskTotalGB: sample.diskTotalBytes === null ? null : round1(sample.diskTotalBytes / GB),
+    swapUsedGB:
+      sample.swapTotalKb > 0
+        ? round1(((sample.swapTotalKb - sample.swapFreeKb) * 1024) / GB)
+        : null,
+    swapTotalGB: sample.swapTotalKb > 0 ? round1((sample.swapTotalKb * 1024) / GB) : null,
+    uptimeS: sample.uptimeS === null ? null : Math.floor(sample.uptimeS),
+    load1: sample.load?.[0] ?? null,
+    load5: sample.load?.[1] ?? null,
+    load15: sample.load?.[2] ?? null,
+    cores: sample.cores,
+    cpuTempC:
+      sample.cpuTempMilliC === null || sample.cpuTempMilliC <= 0
+        ? null
+        : Math.round(sample.cpuTempMilliC / 100) / 10,
     ageMs,
   };
 }

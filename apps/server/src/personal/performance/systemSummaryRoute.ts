@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Effect FileSystem has no statfs, the one call that reads free space.
+// @effect-diagnostics nodeBuiltinImport:off - Effect FileSystem has no statfs (free space), and uptime and load come from node:os.
 /**
  * `GET /api/personal/performance/summary`: the PC's CPU, RAM and disk in one
  * small answer, for the line under the Bots page header (web
@@ -21,6 +21,7 @@
  *   round only and never appears in this answer.
  */
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 
 import { AuthOrchestrationReadScope } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -73,11 +74,24 @@ export interface SystemSummary {
   readonly fans: ReadonlyArray<{ readonly label: string; readonly rpm: number }>;
 }
 
+/** Uptime, load and swap, as `top` shows them beside CPU and memory. Null where the host has none. */
+export interface HostExtras {
+  readonly uptimeS: number | null;
+  readonly load1: number | null;
+  readonly load5: number | null;
+  readonly load15: number | null;
+  readonly cores: number | null;
+  /** Null when the host has no swap. */
+  readonly swapUsedGB: number | null;
+  readonly swapTotalGB: number | null;
+}
+
 /** The answer body: an absent `server` or `serverApps` key means that part is not configured. */
-export type SystemSummaryBody = SystemSummary & {
-  readonly server?: ServerStatsWire | null;
-  readonly serverApps?: CoolifyHealthWire | null;
-};
+export type SystemSummaryBody = SystemSummary &
+  HostExtras & {
+    readonly server?: ServerStatsWire | null;
+    readonly serverApps?: CoolifyHealthWire | null;
+  };
 
 interface DiskReading {
   readonly label: string;
@@ -86,6 +100,52 @@ interface DiskReading {
 }
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
+
+const SWAP_TOTAL = /^SwapTotal:\s+(\d+)\s+kB$/m;
+const SWAP_FREE = /^SwapFree:\s+(\d+)\s+kB$/m;
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+/** Load averages mean nothing on Windows (node reports zeros) and swap is read from Linux's meminfo. */
+export function hostExtrasFrom(input: {
+  readonly linux: boolean;
+  readonly uptimeS: number;
+  readonly loadavg: ReadonlyArray<number>;
+  readonly cores: number;
+  readonly meminfo: string | null;
+}): HostExtras {
+  const kb = (pattern: RegExp): number | null => {
+    const digits = input.meminfo === null ? undefined : pattern.exec(input.meminfo)?.[1];
+    return digits === undefined ? null : Number(digits);
+  };
+  const swapTotal = input.linux ? kb(SWAP_TOTAL) : null;
+  const swapFree = input.linux ? kb(SWAP_FREE) : null;
+  const swap =
+    swapTotal !== null && swapFree !== null && swapTotal > 0
+      ? { total: swapTotal, used: swapTotal - Math.min(swapFree, swapTotal) }
+      : null;
+  const [l1, l5, l15] = input.loadavg;
+  const load =
+    input.linux &&
+    [l1, l5, l15].every((value) => value !== undefined && Number.isFinite(value) && value >= 0)
+      ? [round2(l1!), round2(l5!), round2(l15!)]
+      : null;
+  return {
+    uptimeS: Number.isFinite(input.uptimeS) && input.uptimeS > 0 ? Math.floor(input.uptimeS) : null,
+    load1: load?.[0] ?? null,
+    load5: load?.[1] ?? null,
+    load15: load?.[2] ?? null,
+    cores: Number.isInteger(input.cores) && input.cores > 0 ? input.cores : null,
+    swapUsedGB: swap === null ? null : round1((swap.used * 1024) / GB),
+    swapTotalGB: swap === null ? null : round1((swap.total * 1024) / GB),
+  };
+}
+
+const IS_LINUX = process.platform === "linux";
+
+const readMeminfo = Effect.tryPromise(() => NodeFSP.readFile("/proc/meminfo", "utf8")).pipe(
+  Effect.timeout("2 seconds"),
+  Effect.orElseSucceed(() => null),
+);
 
 /** "C:\\" -> "C:", "/" -> "/". */
 export function diskLabelOf(root: string): string {
@@ -145,6 +205,8 @@ export const makePersonalSystemSummaryRouteLayer = (
   const sensorCacheMs = options.sensorCacheMs ?? SENSOR_CACHE_MS;
   let diskAt: number | null = null;
   let disk: DiskReading | null = null;
+  let meminfoAt: number | null = null;
+  let meminfo: string | null = null;
   const sensorReader = makeHostSensorReader({ staleAfterMs: sensorCacheMs });
   // Warm the cache at startup so the first phone poll already has a reading.
   sensorReader.revalidate(0);
@@ -165,6 +227,10 @@ export const makePersonalSystemSummaryRouteLayer = (
         const baseDir = config._tag === "Some" ? config.value.baseDir : ".";
         disk = yield* readDisk(path.parse(path.resolve(baseDir)).root);
         diskAt = nowMs;
+      }
+      if (IS_LINUX && (meminfoAt === null || nowMs - meminfoAt >= sensorCacheMs)) {
+        meminfo = yield* readMeminfo;
+        meminfoAt = nowMs;
       }
       // Serve the last reading and let a stale cache refresh in the background;
       // a request never waits on `/sys`.
@@ -198,8 +264,16 @@ export const makePersonalSystemSummaryRouteLayer = (
         disk,
         sensors,
       });
+      const extras = hostExtrasFrom({
+        linux: IS_LINUX,
+        uptimeS: NodeOS.uptime(),
+        loadavg: NodeOS.loadavg(),
+        cores: NodeOS.availableParallelism(),
+        meminfo,
+      });
       const body: SystemSummaryBody = {
         ...summary,
+        ...extras,
         ...(serverStats.enabled ? { server: serverStats.current(nowMs) } : {}),
         ...(serverApps.enabled ? { serverApps: serverApps.current(nowMs) } : {}),
       };
