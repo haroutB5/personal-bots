@@ -37,6 +37,7 @@ import {
   type PersonalPushSubscribeInput,
   type PersonalGroupRound,
   type PersonalGroupRoundStatus,
+  type PersonalProject,
   type PersonalTask,
   ThreadId,
 } from "@t3tools/contracts";
@@ -520,6 +521,21 @@ export function deepSeekBalancePushPayload(input: {
  * where the banner says the same and offers a fresh check. One tag, so a
  * second problem replaces the first on the lock screen.
  */
+/** "Waiting on you", "<goal>: <step>", opening the goal's chat (or the bots list without one). */
+export function goalWaitingPushPayload(
+  project: Pick<PersonalProject, "projectId" | "name" | "leadBotId" | "threadId">,
+  stepLabel: string,
+  bot: PushBotIdentity,
+): PersonalPushPayload {
+  return {
+    title: "Waiting on you",
+    body: `${project.name}: ${stepLabel}`.slice(0, 240),
+    url: project.threadId === null ? "/bots" : chatPath(project.leadBotId, project.threadId),
+    tag: `goal-waiting-${project.projectId}`,
+    ...avatarFields(bot),
+  };
+}
+
 export function systemHealthPushPayload(text: {
   readonly title: string;
   readonly body: string;
@@ -719,6 +735,17 @@ export class PersonalPushService extends Context.Service<
     readonly notifySystemHealth: (input: {
       readonly fresh: ReadonlyArray<SystemHealthCheck>;
       readonly at: string;
+    }) => Effect.Effect<void>;
+    /**
+     * Queues the one "Waiting on you" reminder for a goal step that waits on
+     * the owner. The caller owns the one-reminder rule and records it on the
+     * step; `since` (when the wait or its snooze began) makes each wait its own
+     * outbox event.
+     */
+    readonly notifyGoalWaiting: (input: {
+      readonly project: PersonalProject;
+      readonly stepLabel: string;
+      readonly since: string;
     }) => Effect.Effect<void>;
     /** Queues one pass: send due messages, expire and prune old rows. */
     /**
@@ -2076,6 +2103,37 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  // A goal step that waits on the owner is a bot needing them, so it rides the
+  // "needs your input" switch. The keeper never sends one in quiet hours.
+  const notifyGoalWaiting: PersonalPushService["Service"]["notifyGoalWaiting"] = (input) =>
+    Effect.gen(function* () {
+      const preferences = yield* readPreferences;
+      if (!preferences[PREFERENCE_FOR.task_needs_input]) return;
+      const { project } = input;
+      const bot = yield* botRepository.getBotById({ botId: project.leadBotId });
+      const payload = goalWaitingPushPayload(project, input.stepLabel, botIdentity(bot));
+      yield* deliver(`goal-waiting:${project.projectId}:${input.since}`, payload, {
+        bot,
+        // The phone titles it with the lead's name, so the words carry the wait.
+        phone: {
+          kind: "goal",
+          botId: project.leadBotId,
+          threadId: project.threadId ?? "",
+          requestId: null,
+          text: `${payload.title} · ${payload.body}`,
+        },
+      });
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("personal notifications could not queue a goal reminder", {
+              projectId: input.project.projectId,
+              cause: Cause.pretty(cause),
+            }),
+      ),
+    );
+
   // A low prepaid balance stops the bots on that account, so it rides the same
   // "hit a problem" preference. The once-per-spell rule is the caller's (it
   // persists the warned flag), so the event id is per decision: a second drop
@@ -2198,6 +2256,7 @@ export const make = Effect.gen(function* () {
     notifyProviderBroken,
     notifyDeepSeekBalanceLow,
     notifySystemHealth,
+    notifyGoalWaiting,
     notifyTeamBotChange,
     sentSince: asRead(sentSince),
     sweep: kick,

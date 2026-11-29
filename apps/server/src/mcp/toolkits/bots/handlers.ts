@@ -16,11 +16,13 @@ import {
   type PersonalBot,
   type PersonalBotId,
   type PersonalDelegationBrief,
+  type PersonalProjectId,
   type PersonalTask,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 
 import { PersonalEngine } from "../../../personal/engine/PersonalEngine.ts";
 import { PERSONAL_TASK_MESSAGE_ID_PREFIX } from "../../../personal/personalThreadTitles.ts";
@@ -30,6 +32,7 @@ import * as PersonalGroupService from "../../../personal/groups/PersonalGroupSer
 import { isOwnerMessageId } from "../../../personal/leadBots/leadBotConfirm.ts";
 import * as PersonalLeadBotService from "../../../personal/leadBots/PersonalLeadBotService.ts";
 import * as PersonalProjectRepository from "../../../personal/projects/PersonalProjectRepository.ts";
+import { autoGoalOf } from "../../../personal/projects/autoGoal.ts";
 import { projectLine } from "../../../personal/projects/projectText.ts";
 import * as PersonalSecretService from "../../../personal/secrets/PersonalSecretService.ts";
 import {
@@ -400,6 +403,35 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const autoGoalLock = yield* Semaphore.make(1);
+  /**
+   * The goal a lead's delegation joins when it names none and its request has
+   * none: the lead's open goal of that name, else a new one (autoGoal.ts).
+   */
+  const autoGoal = Effect.fn("BotsToolkit.autoGoal")(function* (
+    caller: {
+      readonly botId: PersonalBotId;
+      readonly threadId: ThreadId;
+      readonly task: PersonalTask;
+    },
+    title: string,
+  ) {
+    const goal = autoGoalOf(title, caller.task.taskId);
+    const open = yield* projects
+      .findOpen({ leadBotId: caller.botId, name: goal.name })
+      .pipe(Effect.mapError(readable));
+    if (open !== null) return { project: open, created: false };
+    const project = yield* projects
+      .update({
+        leadBotId: caller.botId,
+        threadId: caller.threadId,
+        name: goal.name,
+        steps: goal.steps,
+      })
+      .pipe(Effect.mapError(readable));
+    return { project, created: true };
+  });
+
   const callerRoot = Effect.fn("BotsToolkit.callerRoot")(function* () {
     const caller = yield* callerBot();
     return yield* tasks.rootTaskIdForThread(caller.threadId).pipe(Effect.mapError(readable));
@@ -624,23 +656,55 @@ const make = Effect.gen(function* () {
         );
         const continueThreadId =
           input.continueChatId === undefined ? undefined : ThreadId.make(input.continueChatId);
-        const project =
+        const named =
           input.project === undefined ? undefined : yield* callerProject(caller, input.project);
-        const child = yield* tasks
-          .delegate({
-            parentTaskId: caller.task.taskId,
-            targetBotId: target.botId,
-            brief: briefOf(input),
-            idempotencyKey: delegationIdempotencyKey(
-              caller.turnId,
-              target.botId,
-              input.objective,
-              input.continueChatId,
-            ),
-            ...(continueThreadId === undefined ? {} : { continueThreadId }),
-            ...(project === undefined ? {} : { projectId: project.projectId }),
-          })
-          .pipe(Effect.mapError(readable));
+        const brief = briefOf(input);
+        const handOut = (projectId: PersonalProjectId | undefined) =>
+          tasks
+            .delegate({
+              parentTaskId: caller.task.taskId,
+              targetBotId: target.botId,
+              brief,
+              idempotencyKey: delegationIdempotencyKey(
+                caller.turnId,
+                target.botId,
+                input.objective,
+                input.continueChatId,
+              ),
+              ...(continueThreadId === undefined ? {} : { continueThreadId }),
+              ...(projectId === undefined ? {} : { projectId }),
+            })
+            .pipe(Effect.mapError(readable));
+        const child =
+          named !== undefined || !caller.lead || (caller.task.projectId ?? null) !== null
+            ? yield* handOut(named?.projectId)
+            : // One at a time, so delegations made side by side in one turn share one goal.
+              yield* autoGoalLock.withPermits(1)(
+                Effect.gen(function* () {
+                  const current = yield* tasks.get({ taskId: caller.task.taskId }).pipe(
+                    Effect.map((detail) => detail.task.projectId ?? null),
+                    Effect.orElseSucceed(() => null),
+                  );
+                  // An earlier delegation of this request made its goal: the child inherits it.
+                  if (current !== null) return yield* handOut(undefined);
+                  const auto = yield* autoGoal(caller, brief.title);
+                  return yield* handOut(auto.project.projectId).pipe(
+                    // A goal made for a delegation that never happened is dropped again.
+                    Effect.tapError(() =>
+                      auto.created
+                        ? projects
+                            .update({
+                              leadBotId: caller.botId,
+                              threadId: caller.threadId,
+                              name: auto.project.name,
+                              close: "dropped",
+                            })
+                            .pipe(Effect.ignore)
+                        : Effect.void,
+                    ),
+                  );
+                }),
+              );
         return {
           childTaskId: child.taskId,
           targetBotId: target.botId,
@@ -715,7 +779,15 @@ const make = Effect.gen(function* () {
             leadBotId: caller.botId,
             threadId: caller.threadId,
             name: input.name,
-            ...(input.steps === undefined ? {} : { steps: input.steps }),
+            ...(input.steps === undefined
+              ? {}
+              : {
+                  steps: input.steps.map((step) => ({
+                    label: step.label,
+                    state: step.state,
+                    ...(step.waitsOnYou === true ? { waitsOnOwner: true } : {}),
+                  })),
+                }),
             ...(input.minutesLeft === undefined ? {} : { minutesLeft: input.minutesLeft }),
             ...(input.why === undefined ? {} : { why: input.why }),
             ...(input.close === undefined ? {} : { close: input.close }),

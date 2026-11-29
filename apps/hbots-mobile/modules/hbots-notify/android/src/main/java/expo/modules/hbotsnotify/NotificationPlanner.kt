@@ -97,7 +97,8 @@ object NotificationPlanner {
 
   /** Ids pass the parser's character check, so the path needs no encoding. */
   internal fun deepLinkFor(payload: PushPayload, content: NotificationContent?): String? {
-    if (!payload.kind.needsChat || payload.botId.isEmpty() || payload.threadId.isEmpty()) return null
+    // A kind that may come without a chat (a goal reminder) opens its chat when it names one.
+    if (payload.botId.isEmpty() || payload.threadId.isEmpty()) return null
     val base = "hbots://chat/${payload.botId}/${payload.threadId}"
     val request = content?.question?.requestId.orEmpty()
     return if (request.isNotEmpty() && SAFE_REQUEST.matches(request)) "$base?request=$request" else base

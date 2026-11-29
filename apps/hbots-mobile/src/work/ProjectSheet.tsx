@@ -5,6 +5,10 @@ import {
   type ProjectCard,
 } from "@hbots/personal-client/work/projectCards";
 import {
+  goalOwnerActions,
+  type GoalOwnerActionOption,
+} from "@hbots/personal-client/work/goalOwnerActions";
+import {
   buildGoalTimeline,
   goalTimelineTime,
   GOAL_TIMELINE_SHOWN,
@@ -15,12 +19,14 @@ import type {
   PersonalBot,
   PersonalProject,
   PersonalProjectHistoryResult,
+  PersonalProjectOwnerAction,
   PersonalTask,
 } from "@t3tools/contracts";
 import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { confirmDestructive } from "../components/confirmDestructive";
 import { SheetAction, SheetShell } from "../sheets/SheetShell";
 import { tokens } from "../shell/tokens";
 import { GoalOwnerLine, GoalRow } from "./ProjectCards";
@@ -51,6 +57,7 @@ export function ProjectSheet({
   onClose,
   onOpenTask,
   onOpenChat,
+  onOwnerAction,
 }: {
   readonly card: ProjectCard | undefined;
   /** The full project, for the timeline's opening and closing lines. */
@@ -67,6 +74,11 @@ export function ProjectSheet({
   readonly onClose: () => void;
   readonly onOpenTask: (taskId: string) => void;
   readonly onOpenChat: (botId: string, threadId: string) => void;
+  /** Done, Snooze 1 day or Drop: null once the server took it, else what to show. */
+  readonly onOwnerAction: (
+    projectId: string,
+    action: PersonalProjectOwnerAction,
+  ) => Promise<string | null>;
 }) {
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
@@ -74,6 +86,34 @@ export function ProjectSheet({
   const fold = foldForProject(lastFold, card?.projectId ?? null);
   if (fold !== lastFold) setFold(fold);
   const { showAll, tasksOpen } = fold;
+  // Both are kept per goal, so a reply for one goal never shows on another.
+  const [pending, setPending] = useState<string | null>(null);
+  const [ownerError, setOwnerError] = useState<{
+    readonly projectId: string;
+    readonly message: string;
+  } | null>(null);
+  const ownerActions =
+    card === undefined ? [] : goalOwnerActions(card, (untilMs) => clock(untilMs), nowMs);
+  const shownError =
+    ownerError !== null && ownerError.projectId === card?.projectId ? ownerError.message : null;
+  const busy = pending !== null && pending === card?.projectId;
+  const runOwnerAction = async (option: GoalOwnerActionOption) => {
+    if (card === undefined || pending !== null) return;
+    const projectId = card.projectId;
+    if (option.confirm !== null) {
+      const confirmed = await confirmDestructive(
+        option.confirm.message,
+        option.confirm.confirmLabel,
+      );
+      if (!confirmed) return;
+    }
+    setPending(projectId);
+    setOwnerError(null);
+    const message = await onOwnerAction(projectId, option.action);
+    setPending(null);
+    if (message === null) onClose();
+    else setOwnerError({ projectId, message });
+  };
   const lead = card === undefined ? undefined : botMap.get(card.leadBotId);
   const owner =
     card === undefined
@@ -132,12 +172,50 @@ export function ProjectSheet({
             <Text style={styles.estimate} maxFontSizeMultiplier={1.6}>
               {card.estimateLabel}
             </Text>
+            {card.ownerWait === null ? null : (
+              <Text style={styles.waitLine} maxFontSizeMultiplier={1.6} testID="project-sheet-wait">
+                {`“${card.ownerWait.stepLabel}” needs you`}
+                {card.ownerWait.sinceMs === null
+                  ? ""
+                  : ` · since ${goalTimelineTime(card.ownerWait.sinceMs, nowMs)}`}
+                {card.ownerWait.snoozedUntilMs === null
+                  ? ""
+                  : ` · snoozed until ${clock(card.ownerWait.snoozedUntilMs)}`}
+              </Text>
+            )}
             {card.estimate === null ? null : (
               <Text style={styles.line} maxFontSizeMultiplier={1.6}>
                 Due {clock(card.estimate.dueMs)} · estimated{" "}
                 {formatSpan(nowMs - card.estimate.estimatedMs)} ago
               </Text>
             )}
+          </View>
+          {ownerActions.length === 0 ? null : (
+            <View testID="project-sheet-owner-actions">
+              {ownerActions.map((option) => (
+                <SheetAction
+                  key={option.action}
+                  label={busy ? `${option.label}…` : option.label}
+                  detail={option.detail}
+                  danger={option.danger}
+                  disabled={busy}
+                  testID={`project-sheet-${option.action}`}
+                  onPress={() => void runOwnerAction(option)}
+                />
+              ))}
+              {shownError === null ? null : (
+                <Text
+                  style={styles.ownerError}
+                  maxFontSizeMultiplier={1.6}
+                  accessibilityLiveRegion="polite"
+                  testID="project-sheet-owner-error"
+                >
+                  {shownError}
+                </Text>
+              )}
+            </View>
+          )}
+          <View style={styles.detail}>
             {card.why === null ? null : (
               <View style={styles.block}>
                 <Text style={styles.heading} maxFontSizeMultiplier={1.3}>
@@ -280,6 +358,8 @@ const styles = StyleSheet.create({
   scrollBody: { paddingBottom: 8 },
   line: { color: tokens.textSecondary, fontSize: 13 },
   estimate: { color: tokens.text, fontSize: 15, fontWeight: "600" },
+  waitLine: { color: tokens.reviewText, fontSize: 13 },
+  ownerError: { color: tokens.danger, fontSize: 13, paddingHorizontal: 20, paddingVertical: 6 },
   block: { marginTop: 10, gap: 4 },
   heading: { color: tokens.text, fontSize: 13, fontWeight: "700" },
   body: { color: tokens.textSecondary, fontSize: 14 },

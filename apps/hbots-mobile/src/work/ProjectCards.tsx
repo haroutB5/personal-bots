@@ -22,6 +22,7 @@ const ESTIMATE_COLOR: Record<ProjectEstimateTone, string> = {
   secondary: tokens.textSecondary,
   tertiary: tokens.textTertiary,
   overdue: tokens.reviewText,
+  owner: tokens.reviewText,
 };
 
 function Segments({ steps }: { readonly steps: ReadonlyArray<PersonalProjectStepState> }) {

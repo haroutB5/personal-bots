@@ -17,8 +17,17 @@ import {
   PersonalTasksError,
   ThreadId,
   type PersonalProject,
+  type PersonalProjectOwnerAction,
   type PersonalProjectState,
 } from "@t3tools/contracts";
+
+import {
+  carryStepWaits,
+  type LinkedTask,
+  ownerActionSteps,
+  settleSteps,
+  stepsReminded,
+} from "./goalWaits.ts";
 
 export const PROJECT_NAME_MAX = 48;
 export const PROJECT_STEP_LABEL_MAX = 40;
@@ -178,6 +187,11 @@ const historyAfterUpdate = (
 
 const fail = (message: string) => new PersonalTasksError({ message });
 
+const encodeSteps = Schema.encodeSync(Schema.Array(PersonalProjectStep));
+/** steps_json: the steps with their times as ISO strings, as the row decodes them. */
+const stepsJson = (steps: ReadonlyArray<PersonalProjectStep>) => JSON.stringify(encodeSteps(steps));
+const encodeHistory = Schema.encodeSync(Schema.Array(PersonalProjectHistoryEntry));
+
 /** Why the input cannot be stored, or null. Checked before any write. */
 export const projectInputProblem = (input: PersonalProjectUpdateInput): string | null => {
   const name = input.name.trim();
@@ -237,6 +251,23 @@ export class PersonalProjectRepository extends Context.Service<
       projectId: PersonalProjectId,
     ) => Effect.Effect<ReadonlyArray<PersonalProjectHistoryEntry>, PersonalTasksError>;
     readonly removeForLead: (leadBotId: PersonalBotId) => Effect.Effect<void, PersonalTasksError>;
+    /** The owner's Done, Snooze 1 day or Drop on an open goal (see goalWaits.ownerActionSteps). */
+    readonly ownerAction: (input: {
+      readonly projectId: PersonalProjectId;
+      readonly action: PersonalProjectOwnerAction;
+    }) => Effect.Effect<PersonalProject, PersonalTasksError>;
+    /**
+     * Brings an open goal up to date with its linked tasks (goalWaits.settleSteps):
+     * steps tied to a completed task are done, and a goal the server made
+     * closes once its work is over. Null when nothing changed.
+     */
+    readonly settle: (
+      projectId: PersonalProjectId,
+    ) => Effect.Effect<PersonalProject | null, PersonalTasksError>;
+    /** Records that the waiting step's one reminder went out. */
+    readonly markReminded: (
+      projectId: PersonalProjectId,
+    ) => Effect.Effect<void, PersonalTasksError>;
   }
 >()("t3/personal/projects/PersonalProjectRepository") {}
 
@@ -303,7 +334,12 @@ const make = Effect.gen(function* () {
       const problem = projectInputProblem(input);
       if (problem !== null) return yield* fail(problem);
       const name = input.name.trim();
-      const steps = input.steps?.map((step) => ({ label: step.label.trim(), state: step.state }));
+      const steps = input.steps?.map((step): PersonalProjectStep => ({
+        label: step.label.trim(),
+        state: step.state,
+        ...(step.waitsOnOwner === true ? { waitsOnOwner: true } : {}),
+        ...(step.taskId === undefined ? {} : { taskId: step.taskId }),
+      }));
       const why =
         input.why === undefined
           ? undefined
@@ -342,32 +378,32 @@ const make = Effect.gen(function* () {
                 )
                 VALUES (
                   ${created}, ${input.leadBotId}, ${input.threadId}, ${name},
-                  ${JSON.stringify(steps)}, ${estimate?.dueAt ?? null},
+                  ${stepsJson(carryStepWaits([], steps, now))}, ${estimate?.dueAt ?? null},
                   ${estimate?.estimatedAt ?? null}, 'open', NULL, ${at}, ${at},
                   ${why ?? null}, '[]'
                 )
               `.pipe(Effect.mapError(sqlFailure("save")));
               return created;
             }
+            const nextSteps =
+              steps === undefined ? undefined : carryStepWaits(existing.project.steps, steps, now);
             const nextHistory = historyAfterUpdate(
               existing.history,
               existing.project.steps,
-              steps,
+              nextSteps,
               at,
             );
             yield* sql`
               UPDATE personal_projects
               SET thread_id = COALESCE(${input.threadId}, thread_id),
-                  steps_json = ${steps === undefined ? sql`steps_json` : JSON.stringify(steps)},
+                  steps_json = ${nextSteps === undefined ? sql`steps_json` : stepsJson(nextSteps)},
                   due_at = ${estimate === undefined ? sql`due_at` : estimate.dueAt},
                   estimated_at = ${estimate === undefined ? sql`estimated_at` : estimate.estimatedAt},
                   state = ${input.close ?? "open"},
                   closed_at = ${input.close === undefined ? null : at},
                   updated_at = ${at},
                   why = ${why === undefined ? sql`why` : why},
-                  history_json = ${JSON.stringify(
-                    Schema.encodeSync(Schema.Array(PersonalProjectHistoryEntry))(nextHistory),
-                  )}
+                  history_json = ${JSON.stringify(encodeHistory(nextHistory))}
               WHERE project_id = ${existing.project.projectId}
             `.pipe(Effect.mapError(sqlFailure("save")));
             return existing.project.projectId;
@@ -451,6 +487,100 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(sqlFailure("remove")));
 
+  /**
+   * Writes new steps (and a close) to an open goal in one transaction, from
+   * what `change` makes of its current record. Null from `change` writes
+   * nothing. A missing or closed goal fails when `owner` asked, else is null.
+   * `touch` false keeps the goal's activity time (a reminder is not activity).
+   */
+  const rewriteOpen = (
+    projectId: PersonalProjectId,
+    mode: { readonly owner: boolean; readonly touch: boolean },
+    change: (
+      record: ProjectRecord,
+      now: DateTime.Utc,
+    ) => Effect.Effect<
+      {
+        readonly steps: ReadonlyArray<PersonalProjectStep>;
+        readonly close: PersonalProjectClose | null;
+      } | null,
+      PersonalTasksError
+    >,
+  ) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const at = DateTime.formatIso(now);
+      const written = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const record = (yield* selectById(projectId))[0];
+            if (record === undefined || record.project.state.kind !== "open") {
+              if (!mode.owner) return false;
+              return yield* fail(
+                record === undefined
+                  ? "That goal is gone."
+                  : `The goal "${record.project.name}" is already closed.`,
+              );
+            }
+            const next = yield* change(record, now);
+            if (next === null) return false;
+            const history = historyAfterUpdate(
+              record.history,
+              record.project.steps,
+              next.steps,
+              at,
+            );
+            yield* sql`
+              UPDATE personal_projects
+              SET steps_json = ${stepsJson(next.steps)},
+                  state = ${next.close ?? "open"},
+                  closed_at = ${next.close === null ? null : at},
+                  updated_at = ${mode.touch ? at : sql`updated_at`},
+                  history_json = ${JSON.stringify(encodeHistory(history))}
+              WHERE project_id = ${projectId} AND state = 'open'
+            `;
+            return true;
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "PersonalTasksError" ? error : sqlFailure("save")(error),
+          ),
+        );
+      if (!written) return null;
+      const stored = (yield* selectById(projectId))[0];
+      if (stored === undefined) return yield* fail("The goal could not be read after saving.");
+      return stored.project;
+    });
+
+  const ownerAction: PersonalProjectRepository["Service"]["ownerAction"] = (input) =>
+    rewriteOpen(input.projectId, { owner: true, touch: true }, (record, now) => {
+      const outcome = ownerActionSteps(record.project.steps, input.action, now);
+      return outcome._tag === "Refused"
+        ? Effect.fail(fail(outcome.message))
+        : Effect.succeed({ steps: outcome.steps, close: outcome.close });
+    }).pipe(
+      Effect.flatMap((project) =>
+        project === null ? Effect.fail(fail("That goal did not change.")) : Effect.succeed(project),
+      ),
+    );
+
+  const linkedTasks = (projectId: PersonalProjectId) =>
+    sql<LinkedTask>`
+      SELECT task_id AS "taskId", status AS "status"
+      FROM personal_tasks WHERE project_id = ${projectId}
+    `.pipe(Effect.mapError(sqlFailure("read")));
+
+  const settle: PersonalProjectRepository["Service"]["settle"] = (projectId) =>
+    rewriteOpen(projectId, { owner: false, touch: true }, (record) =>
+      linkedTasks(projectId).pipe(Effect.map((tasks) => settleSteps(record.project.steps, tasks))),
+    );
+
+  const markReminded: PersonalProjectRepository["Service"]["markReminded"] = (projectId) =>
+    rewriteOpen(projectId, { owner: false, touch: false }, (record, now) =>
+      Effect.succeed({ steps: stepsReminded(record.project.steps, now), close: null }),
+    ).pipe(Effect.asVoid);
+
   return {
     update,
     get,
@@ -459,6 +589,9 @@ const make = Effect.gen(function* () {
     list,
     history,
     removeForLead,
+    ownerAction,
+    settle,
+    markReminded,
   } satisfies PersonalProjectRepository["Service"];
 });
 

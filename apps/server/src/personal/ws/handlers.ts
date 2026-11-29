@@ -507,6 +507,12 @@ export const makePersonalWsHandlers = (deps: PersonalWsHandlerDeps) =>
           personalProjects.list().pipe(Effect.map((projects) => ({ projects }))),
           { "rpc.aggregate": "server" },
         ),
+      [WS_METHODS.personalProjectsOwnerAction]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.personalProjectsOwnerAction,
+          personalProjects.ownerAction(input),
+          { "rpc.aggregate": "server" },
+        ),
       [WS_METHODS.personalProjectsHistory]: (input) =>
         observeRpcEffect(
           WS_METHODS.personalProjectsHistory,

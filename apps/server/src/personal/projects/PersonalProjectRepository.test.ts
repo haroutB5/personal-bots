@@ -1,4 +1,4 @@
-import { PersonalBotId, ThreadId } from "@t3tools/contracts";
+import { PersonalBotId, PersonalProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -428,4 +428,219 @@ describe("PersonalProjectRepository.list", () => {
       expect(chatsOf(detached.projectId)).toEqual(["thread-helper"]);
     }).pipe(Effect.provide(layer));
   });
+});
+
+describe("PersonalProjectRepository goal waits", () => {
+  const WAITING = [
+    { label: "Build", state: "done" as const },
+    { label: "Test on your phone", state: "doing" as const, waitsOnOwner: true },
+    { label: "Ship", state: "todo" as const },
+  ];
+
+  const insertTask = (taskId: string, projectId: string, status: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO personal_tasks (
+          task_id, root_task_id, bot_id, thread_id, title, objective, status, source,
+          idempotency_key, depth, max_depth, max_children, project_id, created_at, updated_at
+        )
+        VALUES (
+          ${taskId}, ${taskId}, 'bot-builder', ${`thread-${taskId}`}, 'Task', 'Do it.',
+          ${status}, 'delegation', ${taskId}, 1, 3, 5, ${projectId},
+          '2026-11-15T08:00:00.000Z', '2026-11-15T08:00:00.000Z'
+        )
+      `;
+    });
+
+  const setStatus = (taskId: string, status: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE personal_tasks SET status = ${status} WHERE task_id = ${taskId}`;
+    });
+
+  const storedRow = (projectId: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ readonly stepsJson: string; readonly updatedAt: string }>`
+        SELECT steps_json AS "stepsJson", updated_at AS "updatedAt"
+        FROM personal_projects WHERE project_id = ${projectId}
+      `;
+      return rows[0]!;
+    });
+
+  it.effect("keeps when a wait began across the lead's rewrites, and forgets it once done", () =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      yield* TestClock.adjust("1 hour");
+      const began = yield* DateTime.now;
+      const created = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "hbots 1.67.70",
+        steps: WAITING,
+      });
+      expect(created.steps[1]).toEqual({
+        label: "Test on your phone",
+        state: "doing",
+        waitsOnOwner: true,
+        waitingSince: began,
+      });
+      // Stored with its time as an ISO string, as the row decodes it.
+      expect(JSON.parse((yield* storedRow(created.projectId)).stepsJson)[1]).toEqual({
+        label: "Test on your phone",
+        state: "doing",
+        waitsOnOwner: true,
+        waitingSince: DateTime.formatIso(began),
+      });
+
+      yield* TestClock.adjust("2 hours");
+      const rewritten = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "hbots 1.67.70",
+        steps: WAITING,
+      });
+      expect(rewritten.steps[1]?.waitingSince).toEqual(began);
+
+      const done = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "hbots 1.67.70",
+        steps: [WAITING[0]!, { ...WAITING[1]!, state: "done" }, { ...WAITING[2]!, state: "doing" }],
+      });
+      expect(done.steps[1]).toEqual({ label: "Test on your phone", state: "done" });
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("Done finishes the waiting step and Snooze holds the reminder a day", () =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      yield* TestClock.adjust("1 hour");
+      const goal = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "Waiting goal",
+        steps: WAITING,
+      });
+      yield* projects.markReminded(goal.projectId);
+      const reminded = yield* projects.get(goal.projectId);
+      expect(reminded?.steps[1]?.remindedAt).toBeDefined();
+
+      const snoozed = yield* projects.ownerAction({ projectId: goal.projectId, action: "snooze" });
+      const now = yield* DateTime.now;
+      expect(snoozed.state.kind).toBe("open");
+      expect(snoozed.steps[1]?.snoozedUntil).toEqual(DateTime.add(now, { hours: 24 }));
+      expect(snoozed.steps[1]?.remindedAt).toBeUndefined();
+
+      const done = yield* projects.ownerAction({ projectId: goal.projectId, action: "done" });
+      expect(done.state.kind).toBe("open");
+      expect(done.steps.map((step) => step.state)).toEqual(["done", "done", "todo"]);
+      expect(done.steps[1]).toEqual({ label: "Test on your phone", state: "done" });
+      const history = yield* projects.history(goal.projectId);
+      expect(history[0]).toMatchObject({
+        kind: "step",
+        label: "Test on your phone",
+        state: "done",
+      });
+
+      const refused = yield* projects
+        .ownerAction({ projectId: goal.projectId, action: "snooze" })
+        .pipe(Effect.flip);
+      expect(refused.message).toBe("Nothing in this goal waits on you.");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("Drop closes the goal, and a closed or missing goal refuses the owner", () =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      const goal = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "Dropped goal",
+        steps: WAITING,
+      });
+      const dropped = yield* projects.ownerAction({ projectId: goal.projectId, action: "drop" });
+      expect(dropped.state.kind).toBe("dropped");
+      expect(yield* projects.findOpen({ leadBotId: LEAD, name: "Dropped goal" })).toBeNull();
+
+      const again = yield* projects
+        .ownerAction({ projectId: goal.projectId, action: "done" })
+        .pipe(Effect.flip);
+      expect(again.message).toBe('The goal "Dropped goal" is already closed.');
+      const gone = yield* projects
+        .ownerAction({
+          projectId: PersonalProjectId.make("missing"),
+          action: "drop",
+        })
+        .pipe(Effect.flip);
+      expect(gone.message).toBe("That goal is gone.");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a reminder is recorded without counting as activity on the goal", () =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      const goal = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "Quiet reminder",
+        steps: WAITING,
+      });
+      const before = (yield* storedRow(goal.projectId)).updatedAt;
+      yield* TestClock.adjust("5 hours");
+      yield* projects.markReminded(goal.projectId);
+      const after = yield* storedRow(goal.projectId);
+      expect(after.updatedAt).toBe(before);
+      expect(JSON.parse(after.stepsJson)[1].remindedAt).toBe(
+        DateTime.formatIso(yield* DateTime.now),
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("settle closes a one-task goal once the request and its helpers finish", () =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      const goal = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "Build the APK",
+        steps: [{ label: "Build the APK", state: "doing", taskId: "task-root" }],
+      });
+      yield* insertTask("task-root", goal.projectId, "running");
+      yield* insertTask("task-child", goal.projectId, "running");
+      expect(yield* projects.settle(goal.projectId)).toBeNull();
+
+      yield* setStatus("task-root", "completed");
+      const ticked = yield* projects.settle(goal.projectId);
+      expect(ticked?.state.kind).toBe("open");
+      expect(ticked?.steps[0]).toEqual({
+        label: "Build the APK",
+        state: "done",
+        taskId: "task-root",
+      });
+
+      yield* setStatus("task-child", "completed");
+      const closed = yield* projects.settle(goal.projectId);
+      expect(closed?.state.kind).toBe("done");
+      // A closed goal is left alone.
+      expect(yield* projects.settle(goal.projectId)).toBeNull();
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("settle leaves a goal the lead planned open, and a missing goal is nothing", () =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      const goal = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "Planned goal",
+        steps: [{ label: "Build", state: "done" }],
+      });
+      yield* insertTask("task-planned", goal.projectId, "completed");
+      expect(yield* projects.settle(goal.projectId)).toBeNull();
+      expect((yield* projects.get(goal.projectId))?.state.kind).toBe("open");
+      expect(yield* projects.settle(PersonalProjectId.make("missing"))).toBeNull();
+    }).pipe(Effect.provide(layer)),
+  );
 });

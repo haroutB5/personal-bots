@@ -2,6 +2,8 @@ import * as DateTime from "effect/DateTime";
 
 import type { PersonalProject } from "@t3tools/contracts";
 
+import { waitingStepIndex } from "./goalWaits.ts";
+
 export const OPEN_PROJECTS_CONTEXT_MAX = 6;
 
 const MINUTE = 60_000;
@@ -35,11 +37,28 @@ const estimatePart = (project: PersonalProject, nowMs: number): string => {
     : `about ${formatSpan(dueMs - nowMs)} left, ${age}`;
 };
 
-/** One line a lead reads: name, step, estimate and how long it has been quiet. */
+/** The step that waits on the user, how long, and their snooze; null when none waits. */
+const waitPart = (project: PersonalProject, nowMs: number): string | null => {
+  const step = project.steps[waitingStepIndex(project.steps)];
+  if (step === undefined || step.waitingSince === undefined) return null;
+  const since = formatSpan(nowMs - DateTime.toEpochMillis(step.waitingSince));
+  const snoozed =
+    step.snoozedUntil !== undefined && DateTime.toEpochMillis(step.snoozedUntil) > nowMs
+      ? `, snoozed by them for ${formatSpan(DateTime.toEpochMillis(step.snoozedUntil) - nowMs)}`
+      : "";
+  return `"${step.label}" waits on the user (${since}${snoozed})`;
+};
+
+/**
+ * One line a lead reads: name, step, estimate and how long it has been quiet.
+ * A goal held on the user says so in place of the estimate, which cannot run
+ * out while it waits.
+ */
 export const projectLine = (project: PersonalProject, nowMs: number): string => {
+  const quiet = `quiet ${formatSpan(nowMs - DateTime.toEpochMillis(project.lastActivityAt))}`;
   const state =
     project.state.kind === "open"
-      ? `${estimatePart(project, nowMs)}; quiet ${formatSpan(nowMs - DateTime.toEpochMillis(project.lastActivityAt))}`
+      ? `${waitPart(project, nowMs) ?? estimatePart(project, nowMs)}; ${quiet}`
       : project.state.kind;
   return `${project.name}: ${stepPart(project)}; ${state}`;
 };

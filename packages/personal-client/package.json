@@ -237,6 +237,10 @@
       "types": "./src/work/projectCards.ts",
       "import": "./src/work/projectCards.ts"
     },
+    "./work/goalOwnerActions": {
+      "types": "./src/work/goalOwnerActions.ts",
+      "import": "./src/work/goalOwnerActions.ts"
+    },
     "./work/nowLine": {
       "types": "./src/work/nowLine.ts",
       "import": "./src/work/nowLine.ts"

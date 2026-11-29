@@ -156,6 +156,7 @@ export const DONE_ITEMS: readonly string[] = [
   "rpc:personalTasksHistory",
   "rpc:personalProjectsList",
   "rpc:personalProjectsHistory",
+  "rpc:personalProjectsOwnerAction",
   "rpc:personalWorkSince",
   "rpc:personalWorkQuestions",
   "rpc:personalWorkAnswer",

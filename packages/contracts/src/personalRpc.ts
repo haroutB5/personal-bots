@@ -189,7 +189,12 @@ import {
   PersonalRoutineRunNowResult,
   PersonalRoutineUpdateInput,
 } from "./personalRoutines.ts";
-import { PersonalProjectHistoryInput, PersonalProjectListResult } from "./personalProjects.ts";
+import {
+  PersonalProject,
+  PersonalProjectHistoryInput,
+  PersonalProjectListResult,
+  PersonalProjectOwnerActionInput,
+} from "./personalProjects.ts";
 import { PersonalProjectHistoryResult } from "./personalProjectHistory.ts";
 import {
   PersonalWorkAnswerInput,
@@ -523,6 +528,11 @@ const WsPersonalProjectsListRpc = Rpc.make(WS_METHODS.personalProjectsList, {
 const WsPersonalProjectsHistoryRpc = Rpc.make(WS_METHODS.personalProjectsHistory, {
   payload: PersonalProjectHistoryInput,
   success: PersonalProjectHistoryResult,
+  error: PersonalTasksRpcError,
+});
+const WsPersonalProjectsOwnerActionRpc = Rpc.make(WS_METHODS.personalProjectsOwnerAction, {
+  payload: PersonalProjectOwnerActionInput,
+  success: PersonalProject,
   error: PersonalTasksRpcError,
 });
 const WsPersonalWorkSinceRpc = Rpc.make(WS_METHODS.personalWorkSince, {
@@ -1281,6 +1291,7 @@ export const WsPersonalRpcGroup = RpcGroup.make(
   WsPersonalRoutinesListRpc,
   WsPersonalProjectsListRpc,
   WsPersonalProjectsHistoryRpc,
+  WsPersonalProjectsOwnerActionRpc,
   WsPersonalWorkSinceRpc,
   WsPersonalWorkQuestionsRpc,
   WsPersonalWorkAnswerRpc,

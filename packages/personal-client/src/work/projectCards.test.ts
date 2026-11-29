@@ -135,6 +135,104 @@ describe("buildProjectCards estimate label", () => {
   });
 });
 
+describe("buildProjectCards waiting on you", () => {
+  const waitingSteps = (
+    extra: Partial<PersonalProjectStep> = {},
+  ): ReadonlyArray<PersonalProjectStep> => [
+    { label: "Build", state: "done" },
+    {
+      label: "Test on your phone",
+      state: "doing",
+      waitsOnOwner: true,
+      waitingSince: iso(NOW - 3 * HOUR),
+      ...extra,
+    },
+    { label: "Ship", state: "todo" },
+  ];
+
+  it("a step waiting on you reads Waiting on you in amber, never Overdue", () => {
+    const card = cardOf([
+      project({ id: "a", steps: waitingSteps(), dueInMs: -5 * HOUR, estimatedAgoMs: 9 * HOUR }),
+    ]);
+    expect([card.estimateLabel, card.estimateTone]).toEqual(["Waiting on you", "owner"]);
+    expect(card.ownerWait).toEqual({
+      stepLabel: "Test on your phone",
+      sinceMs: NOW - 3 * HOUR,
+      snoozedUntilMs: null,
+    });
+    // The sheet still shows the estimate's own times.
+    expect(card.estimate).toEqual({ dueMs: NOW - 5 * HOUR, estimatedMs: NOW - 9 * HOUR });
+  });
+
+  it("while a snooze runs it says how long is left, quietly; once over it waits again", () => {
+    const snoozed = cardOf([
+      project({ id: "a", steps: waitingSteps({ snoozedUntil: iso(NOW + 20 * HOUR) }) }),
+    ]);
+    expect([snoozed.estimateLabel, snoozed.estimateTone]).toEqual([
+      "Waiting on you · snoozed 20 h",
+      "tertiary",
+    ]);
+    expect(snoozed.ownerWait?.snoozedUntilMs).toBe(NOW + 20 * HOUR);
+    const over = cardOf([
+      project({ id: "a", steps: waitingSteps({ snoozedUntil: iso(NOW - MIN) }) }),
+    ]);
+    expect([over.estimateLabel, over.estimateTone, over.ownerWait?.snoozedUntilMs]).toEqual([
+      "Waiting on you",
+      "owner",
+      null,
+    ]);
+  });
+
+  it("only the step holding the goal counts: a later step that will need you does not", () => {
+    const later = cardOf([
+      project({
+        id: "a",
+        steps: [
+          { label: "Build", state: "doing" },
+          { label: "Test on your phone", state: "todo", waitsOnOwner: true },
+        ],
+      }),
+    ]);
+    expect([later.estimateLabel, later.ownerWait]).toEqual(["No estimate yet", null]);
+    const next = cardOf([
+      project({
+        id: "a",
+        steps: [
+          { label: "Build", state: "done" },
+          { label: "Test on your phone", state: "todo", waitsOnOwner: true },
+        ],
+      }),
+    ]);
+    expect(next.ownerWait).toEqual({
+      stepLabel: "Test on your phone",
+      sinceMs: null,
+      snoozedUntilMs: null,
+    });
+  });
+
+  it("a goal waiting on you sorts before idle goals so it never folds behind +N more", () => {
+    const summary = buildProjectCards({
+      projects: [
+        project({ id: "fresh-1", lastActivityAgoMs: HOUR }),
+        project({ id: "fresh-2", lastActivityAgoMs: HOUR }),
+        project({ id: "fresh-3", lastActivityAgoMs: HOUR }),
+        project({ id: "fresh-4", lastActivityAgoMs: HOUR }),
+        project({ id: "yours", steps: waitingSteps(), lastActivityAgoMs: 10 * HOUR }),
+        project({
+          id: "snoozed",
+          steps: waitingSteps({ snoozedUntil: iso(NOW + HOUR) }),
+          lastActivityAgoMs: 20 * HOUR,
+        }),
+      ],
+      tasks: [],
+      nowMs: NOW,
+      botName,
+    });
+    expect(summary.cards[0]?.projectId).toBe("yours");
+    expect(summary.more.map((card) => card.projectId)).toContain("snoozed");
+  });
+});
+
 describe("buildProjectCards who and step lines", () => {
   it("names the working bot first, with the step under way", () => {
     const card = cardOf(

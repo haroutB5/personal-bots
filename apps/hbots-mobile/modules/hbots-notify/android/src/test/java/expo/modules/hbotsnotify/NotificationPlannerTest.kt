@@ -149,6 +149,23 @@ class NotificationPlannerTest {
     assertFalse(PushIngest.wantsContent(NotifyPolicy.FAIL_CLOSED, notice))
   }
 
+  @Test fun aGoalReminderIsTheLeadsAndOpensTheGoalsChatWhenItHasOne() {
+    val words = content(PushKind.GOAL, "Ship the app: Test on your phone")
+    val plan = NotificationPlanner.plan(payload(PushKind.GOAL), words, policy())
+    assertEquals("bot.bot-1", plan.channelId)
+    assertEquals("Juno", plan.title)
+    assertEquals("Ship the app: Test on your phone", plan.text)
+    assertEquals("hbots://chat/bot-1/t1", plan.deepLink)
+    assertNull(plan.groupKey)
+    assertTrue(plan.actions.isEmpty())
+    val noChat = PushPayload(PushKind.GOAL, "goal-waiting:g1", "bot-1", "")
+    assertNull(NotificationPlanner.plan(noChat, words, policy()).deepLink)
+    // The goal and step are the lead's words: its hidden previews and the app lock both hide them.
+    assertEquals("Waiting on you", NotificationPlanner.plan(payload(PushKind.GOAL), words, policy(hide = true)).text)
+    assertEquals("Waiting on you", NotificationPlanner.plan(payload(PushKind.GOAL), words, policy(lock = true)).text)
+    assertFalse(PushIngest.wantsContent(policy(hide = true), payload(PushKind.GOAL)))
+  }
+
   @Test fun aRequestIdWithUnsafeCharactersIsLeftOutOfTheLink() {
     val c = content(PushKind.QUESTION, null, QuestionContent("a&b=c", "Q?", null))
     assertEquals("hbots://chat/bot-1/t1", NotificationPlanner.plan(payload(PushKind.QUESTION), c, policy()).deepLink)

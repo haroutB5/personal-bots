@@ -172,6 +172,7 @@ export function SheetAction({
   disabled = false,
   onPress,
   accessibilityLabel,
+  testID,
 }: {
   readonly label: string;
   readonly detail?: string | undefined;
@@ -179,6 +180,7 @@ export function SheetAction({
   readonly disabled?: boolean;
   readonly onPress: () => void;
   readonly accessibilityLabel?: string;
+  readonly testID?: string;
 }) {
   return (
     <Pressable
@@ -186,6 +188,7 @@ export function SheetAction({
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
+      testID={testID}
       android_ripple={{ color: "rgba(255,255,255,0.08)" }}
       style={({ pressed }) => [
         styles.row,

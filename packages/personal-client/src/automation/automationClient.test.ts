@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, PersonalProjectId } from "@t3tools/contracts";
 import * as Layer from "effect/Layer";
 import { Atom } from "effect/reactivity";
 
@@ -25,6 +25,19 @@ describe("refreshPersonalWorkQuestions", () => {
     const refreshed: unknown[] = [];
     client.refreshPersonalWorkQuestions({ refresh: (atom) => refreshed.push(atom) }, null);
     expect(refreshed).toEqual([]);
+  });
+});
+
+describe("refreshPersonalGoal", () => {
+  it("refreshes the goals list and that goal's history", () => {
+    const client = makeClient();
+    const refreshed: unknown[] = [];
+    const projectId = "goal-1" as PersonalProjectId;
+    client.refreshPersonalGoal({ refresh: (atom) => refreshed.push(atom) }, ENV, projectId);
+    expect(refreshed).toEqual([
+      client.personalProjectsList({ environmentId: ENV, input: {} }),
+      client.personalProjectsHistory({ environmentId: ENV, input: { projectId } }),
+    ]);
   });
 });
 

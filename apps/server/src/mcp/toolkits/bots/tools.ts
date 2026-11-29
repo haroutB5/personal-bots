@@ -108,7 +108,7 @@ export const DelegateTaskInput = Schema.Struct({
   project: Schema.optional(
     TrimmedNonEmptyString.annotate({
       description:
-        "Leads only: one of your open projects (update_project). Left out, the task joins this request's project, if any.",
+        "Leads only: one of your open projects. Left out: this request's project, else a new one named after the task.",
     }),
   ),
 });
@@ -241,6 +241,11 @@ export const UpdateProjectInput = Schema.Struct({
           description: "At most 40 characters, e.g. 'Verify on emulator'.",
         }),
         state: Schema.Literals(["done", "doing", "todo"]),
+        waitsOnYou: Schema.optional(
+          Schema.Boolean.annotate({
+            description: "true if it waits on the user (a test, a decision).",
+          }),
+        ),
       }),
     )
       .check(Schema.isMinLength(1), Schema.isMaxLength(8))
@@ -251,8 +256,7 @@ export const UpdateProjectInput = Schema.Struct({
   ),
   minutesLeft: Schema.optional(
     Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10_080 }))).annotate({
-      description:
-        "Your estimate of minutes until it ships, 1 to 10080. null clears; left out keeps.",
+      description: "Minutes until it ships, 1 to 10080. null clears; left out keeps.",
     }),
   ),
   why: Schema.optional(
@@ -721,7 +725,7 @@ const UpdateWorkRecordTool = Tool.make("update_work_record", {
   .annotate(Tool.OpenWorld, false);
 
 const UpdateProjectTool = Tool.make("update_project", {
-  description: `${LEAD_ONLY} Keep a project that spans more than one task. The user sees its steps, your estimate and who works on it. Call again when a step moves or the estimate changes, and close it when it ships or stops. The same name updates, never duplicates. Link tasks with project on delegate_task; this call also links the task you are running.`,
+  description: `${LEAD_ONLY} The user sees a project's steps, your estimate and who works on it. Update it when a step moves or the estimate changes; close it when it ships or stops. The same name updates, never duplicates. This call also links the task you are running.`,
   parameters: UpdateProjectInput,
   success: UpdateProjectResult,
   failure: BotsToolFailure,

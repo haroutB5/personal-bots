@@ -74,6 +74,8 @@ export const PERSONAL_RPC_REQUIRED_SCOPES = {
   [WS_METHODS.personalTasksList]: AuthOrchestrationReadScope,
   [WS_METHODS.personalProjectsList]: AuthOrchestrationReadScope,
   [WS_METHODS.personalProjectsHistory]: AuthOrchestrationReadScope,
+  // Done, snooze and drop change a goal, so they need the operate scope.
+  [WS_METHODS.personalProjectsOwnerAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.personalTasksGet]: AuthOrchestrationReadScope,
   [WS_METHODS.personalTasksSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.personalTasksHistory]: AuthOrchestrationReadScope,

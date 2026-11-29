@@ -13,6 +13,7 @@ import type { NativePersonal } from "../personal/nativePersonalClient";
 import { useBotShells } from "../personal/useBotShells";
 import { useWorkingThreads } from "../working/useWorkingThreads";
 import { ProjectSheet } from "./ProjectSheet";
+import { useGoalOwnerAction } from "./useGoalOwnerAction";
 
 const NO_TASKS: ReadonlyMap<string, PersonalTask> = new Map();
 const NO_ROWS: ReadonlyArray<GoalNowRow> = [];
@@ -52,6 +53,7 @@ export function GoalSheetHost({
   const projectsQuery = native.automation.usePersonalProjects(environmentId);
   const history = native.automation.usePersonalProjectHistory(environmentId, projectId);
   const now = useMinuteNow();
+  const ownerAction = useGoalOwnerAction(native);
 
   const bots = botsQuery.data?.bots;
   const links = botsQuery.data?.threads;
@@ -120,6 +122,7 @@ export function GoalSheetHost({
       onClose={onClose}
       onOpenTask={onOpenTask}
       onOpenChat={onOpenChat}
+      onOwnerAction={ownerAction}
     />
   );
 }

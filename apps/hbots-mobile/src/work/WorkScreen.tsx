@@ -58,6 +58,7 @@ import { EmptyText, ScreenScroll, SmallBotAvatar, StuckPill } from "../tasks/Tas
 import { useWorkingThreads } from "../working/useWorkingThreads";
 import { ProjectCards } from "./ProjectCards";
 import { ProjectSheet } from "./ProjectSheet";
+import { useGoalOwnerAction } from "./useGoalOwnerAction";
 import { QuestionCard, type QuestionPhase } from "./QuestionCard";
 import { ensureSeenAtLoaded, saveSeenAt, useSeenAt, useSeenAtLoaded } from "./seenAt";
 import { SinceLooked } from "./SinceLooked";
@@ -333,6 +334,7 @@ export function WorkScreen({
   const answerQuestion = native.client.useAtomCommand(native.automation.personalWorkAnswer, {
     reportFailure: false,
   });
+  const goalOwnerAction = useGoalOwnerAction(native);
   const workQuestions = native.automation.usePersonalWorkQuestions(environmentId);
   const [questionPhases, setQuestionPhases] = useState<Readonly<Record<string, QuestionPhase>>>({});
   const questionCommandIds = useRef(new Map<string, string>());
@@ -858,6 +860,7 @@ export function WorkScreen({
         onClose={() => setProjectId(null)}
         onOpenTask={onOpenTask}
         onOpenChat={onOpenChat}
+        onOwnerAction={goalOwnerAction}
       />
     </View>
   );

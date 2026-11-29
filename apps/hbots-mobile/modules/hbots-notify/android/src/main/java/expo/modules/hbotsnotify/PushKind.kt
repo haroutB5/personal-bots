@@ -12,6 +12,7 @@ enum class ChannelClass { BOT, ACCOUNT }
  * content fetch failed. It names the kind, never the content.
  * `serverText` marks a notice in the server's own words rather than a bot's (a laptop problem):
  * it has no bot whose preview setting could hide it, so only the app lock does.
+ * A goal reminder is the lead's: it rides the lead's channel and opens the goal's chat when it has one.
  */
 enum class PushKind(
   val wire: String,
@@ -29,7 +30,8 @@ enum class PushKind(
   FAILURE("failure", ChannelClass.BOT, listOf(InlineAction.OPEN), "Something failed"),
   TASK("task", ChannelClass.BOT, listOf(InlineAction.OPEN), "Task finished"),
   TEST("test", ChannelClass.ACCOUNT, listOf(InlineAction.OPEN), "Test notification", needsChat = false),
-  SYSTEM("system", ChannelClass.ACCOUNT, listOf(InlineAction.OPEN), "Laptop problem", needsChat = false, serverText = true);
+  SYSTEM("system", ChannelClass.ACCOUNT, listOf(InlineAction.OPEN), "Laptop problem", needsChat = false, serverText = true),
+  GOAL("goal", ChannelClass.BOT, listOf(InlineAction.OPEN), "Waiting on you", needsChat = false);
 
   companion object {
     fun fromWire(value: String?): PushKind? = values().firstOrNull { it.wire == value }

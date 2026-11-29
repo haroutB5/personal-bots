@@ -155,6 +155,26 @@ export function createPersonalAutomationClient<R, ER>(
       ),
     );
 
+  /** Redraws the goals list and one goal's history, as an owner's move on it changes both. */
+  const refreshPersonalGoal = (
+    registry: Registry,
+    environmentId: EnvironmentId,
+    projectId: PersonalProjectId,
+  ): void => {
+    registry.refresh(personalProjectsList({ environmentId, input: {} }) as never);
+    registry.refresh(personalProjectsHistory({ environmentId, input: { projectId } }) as never);
+  };
+
+  /** Done, Snooze 1 day or Drop on a goal. */
+  const personalProjectOwnerAction = createEnvironmentRpcCommand(runtime, {
+    label: "personal-projects:owner-action",
+    tag: WS_METHODS.personalProjectsOwnerAction,
+    onSuccess: (target, registry) =>
+      Effect.sync(() =>
+        refreshPersonalGoal(registry, target.environmentId, target.input.projectId),
+      ),
+  });
+
   const personalTaskCancel = createEnvironmentRpcCommand(runtime, {
     label: "personal-tasks:cancel",
     tag: WS_METHODS.personalTasksCancel,
@@ -353,6 +373,8 @@ export function createPersonalAutomationClient<R, ER>(
     personalWorkQuestions,
     refreshPersonalWorkQuestions,
     personalWorkAnswer,
+    personalProjectOwnerAction,
+    refreshPersonalGoal,
     personalTaskCancel,
     personalTaskRetry,
     personalRoutineCreate,

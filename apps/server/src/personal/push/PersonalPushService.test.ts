@@ -3051,6 +3051,102 @@ it.effect(
   },
 );
 
+it.effect(
+  "a goal waiting on the owner reaches the phone once as the lead's, opening the goal's chat",
+  () => {
+    const calls = newFcmCalls();
+    return Effect.gen(function* () {
+      const push = yield* setupChat;
+      yield* storeServiceAccount();
+      yield* push.registerFcm({ token: "tok-1", appVersion: "1", sessionId: "session-a" });
+      const since = "2026-09-18T05:00:00.000Z";
+      const project = {
+        projectId: "goal-1",
+        leadBotId: BOT,
+        threadId: CHAT,
+        name: "hbots 1.67.70",
+        steps: [{ label: "Test on your phone", state: "doing" }],
+        estimate: null,
+        state: { kind: "open" },
+      } as never;
+
+      yield* push.notifyGoalWaiting({ project, stepLabel: "Test on your phone", since });
+      // A replay of the same wait sends nothing more.
+      yield* push.notifyGoalWaiting({ project, stepLabel: "Test on your phone", since });
+
+      const eventId = `goal-waiting:goal-1:${since}`;
+      expect(sendPosts(calls).map((post) => JSON.parse(post.body).message.data)).toEqual([
+        { kind: "goal", notificationId: eventId, botId: BOT, threadId: CHAT, v: "1" },
+      ]);
+      expect(yield* phoneRows).toEqual([
+        {
+          notificationId: eventId,
+          kind: "goal",
+          body: "Waiting on you · hbots 1.67.70: Test on your phone",
+        },
+      ]);
+
+      // A goal with no chat of its own still names its lead.
+      yield* push.notifyGoalWaiting({
+        project: { ...(project as object), projectId: "goal-2", threadId: null } as never,
+        stepLabel: "Decide",
+        since,
+      });
+      expect(sendPosts(calls).map((post) => JSON.parse(post.body).message.data.threadId)).toEqual([
+        CHAT,
+        "",
+      ]);
+
+      // Hidden previews keep the goal's words off the phone; the switch for
+      // "needs your input" off sends nothing at all.
+      yield* hideBotPreviews(true);
+      yield* push.notifyGoalWaiting({
+        project: { ...(project as object), projectId: "goal-3" } as never,
+        stepLabel: "Secret step",
+        since,
+      });
+      expect((yield* phoneRows).at(-1)).toMatchObject({
+        notificationId: `goal-waiting:goal-3:${since}`,
+        body: null,
+      });
+      yield* push.setPreferences({
+        taskCompleted: true,
+        taskNeedsInput: false,
+        taskFailed: true,
+        routineResult: true,
+        chatReply: true,
+      });
+      yield* push.notifyGoalWaiting({
+        project: { ...(project as object), projectId: "goal-4" } as never,
+        stepLabel: "Decide",
+        since,
+      });
+      expect(yield* phoneRows).toHaveLength(3);
+    }).pipe(Effect.provide(phoneLayer(calls)));
+  },
+);
+
+it("a goal reminder's payload names the wait and opens the goal's chat", () => {
+  const project = {
+    projectId: "goal-1" as never,
+    name: "hbots 1.67.70",
+    leadBotId: "bot-lead" as never,
+    threadId: "thread-lead" as never,
+  };
+  const lead = { name: "Opusito", avatar: { shape: "blob", color: "#1A73E8" } } as const;
+  expect(PersonalPushService.goalWaitingPushPayload(project, "Test on your phone", lead)).toEqual({
+    title: "Waiting on you",
+    body: "hbots 1.67.70: Test on your phone",
+    url: PersonalPushService.chatPath("bot-lead", "thread-lead"),
+    tag: "goal-waiting-goal-1",
+    avatarShape: "blob",
+    avatarColor: "#1A73E8",
+  });
+  expect(
+    PersonalPushService.goalWaitingPushPayload({ ...project, threadId: null }, "Decide", lead).url,
+  ).toBe("/bots");
+});
+
 const REPLY_TEXT = `## Booked\nThe **table** for four is at 8pm, [details](https://x.test).\n\n\`\`\`json\n{"id": 7}\n\`\`\`\nShall I add it to the calendar? ${"More words follow here. ".repeat(30)}`;
 
 it.effect(

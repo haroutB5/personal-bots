@@ -215,6 +215,7 @@ export const WS_METHODS = {
   personalTasksList: "personalTasks.list",
   personalProjectsList: "personalProjects.list",
   personalProjectsHistory: "personalProjects.history",
+  personalProjectsOwnerAction: "personalProjects.ownerAction",
   personalWorkSince: "personalWork.since",
   personalWorkQuestions: "personalWork.questions",
   personalWorkAnswer: "personalWork.answer",

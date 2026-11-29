@@ -1,4 +1,10 @@
-import { EnvironmentId, PersonalBotId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  PersonalBotId,
+  PersonalTasksError,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -37,19 +43,37 @@ const STEPS = [
   { label: "Release", state: "todo" as const },
 ];
 
-function harness(input: { readonly lead: boolean }) {
+function harness(input: {
+  readonly lead: boolean;
+  readonly requestProjectId?: string;
+  readonly delegateFails?: boolean;
+}) {
   const delegated: Array<PersonalTaskDelegateInput> = [];
+  // The request's goal as stored; the caller's snapshot of it is taken before any link.
+  let requestProjectId: string | null = input.requestProjectId ?? null;
+  const snapshot = requestProjectId;
   const bot = (botId: PersonalBotId, name: string, lead: boolean) =>
     ({ botId, name, lead, enabled: true, team: "pstack", deletedAt: null }) as never;
   const layer = BotsToolkitHandlersLive.pipe(
     Layer.provide(
       Layer.mock(PersonalTaskService)({
-        resolveCallerTask: () => Effect.succeed({ taskId: "task-lead" } as never),
+        resolveCallerTask: () =>
+          Effect.succeed({ taskId: "task-lead", projectId: snapshot } as never),
         taskForThread: () => Effect.succeed(Option.none()),
-        delegate: (request) => {
-          delegated.push(request);
-          return Effect.succeed({ taskId: "task-child", status: "queued" } as never);
-        },
+        get: () =>
+          Effect.succeed({ task: { taskId: "task-lead", projectId: requestProjectId } } as never),
+        delegate: (request) =>
+          Effect.suspend(() => {
+            if (input.delegateFails === true) {
+              return Effect.fail(new PersonalTasksError({ message: "Builder was removed." }));
+            }
+            delegated.push(request);
+            // As the task service does: a goal given links the request when it has none.
+            if (request.projectId !== undefined && requestProjectId === null) {
+              requestProjectId = request.projectId;
+            }
+            return Effect.succeed({ taskId: "task-child", status: "queued" } as never);
+          }),
       }),
     ),
     Layer.provide(
@@ -201,6 +225,145 @@ describe("delegate_task with a project", () => {
         expect(reason).toContain("Matchday optimisation");
         expect(reason).toContain("hbots changes");
         expect(delegated).toHaveLength(0);
+      }),
+    );
+  });
+});
+
+describe("delegate_task without a project", () => {
+  const goals = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{
+      readonly projectId: string;
+      readonly name: string;
+      readonly state: string;
+      readonly stepsJson: string;
+    }>`
+      SELECT project_id AS "projectId", name, state, steps_json AS "stepsJson"
+      FROM personal_projects ORDER BY created_at, name
+    `;
+    return rows.map((row) => ({ ...row, steps: JSON.parse(row.stepsJson) as unknown }));
+  });
+
+  it.effect("a lead's delegation makes a one-task goal named after the task", () => {
+    const { run, call, delegated } = harness({ lead: true });
+    return run(
+      Effect.gen(function* () {
+        yield* call("delegate_task", {
+          targetBot: "Builder",
+          title: "Build the 1.67.70 APK",
+          objective: "Build and stage the APK.",
+        });
+        const [goal, ...others] = yield* goals;
+        expect(others).toEqual([]);
+        expect(goal).toMatchObject({
+          name: "Build the 1.67.70 APK",
+          state: "open",
+          steps: [{ label: "Build the 1.67.70 APK", state: "doing", taskId: "task-lead" }],
+        });
+        expect(delegated.map((entry) => entry.projectId)).toEqual([goal?.projectId]);
+      }),
+    );
+  });
+
+  it.effect("more delegations of the same request join its goal, side by side too", () => {
+    const { run, call, delegated } = harness({ lead: true });
+    return run(
+      Effect.gen(function* () {
+        yield* Effect.all(
+          [
+            call("delegate_task", { targetBot: "Builder", objective: "Build the APK." }),
+            call("delegate_task", { targetBot: "Builder", objective: "Write the handoff." }),
+          ],
+          { concurrency: 2 },
+        );
+        const rows = yield* goals;
+        expect(rows).toHaveLength(1);
+        // The second inherits the goal from the request it was handed out from.
+        expect(delegated.map((entry) => entry.projectId)).toEqual([rows[0]?.projectId, undefined]);
+      }),
+    );
+  });
+
+  it.effect("joins the lead's open goal of that name without changing its steps", () => {
+    const { run, call, delegated } = harness({ lead: true });
+    return run(
+      Effect.gen(function* () {
+        yield* call("update_project", { name: "Port the settings screen", steps: STEPS });
+        yield* call("delegate_task", {
+          targetBot: "Builder",
+          objective: "Port the settings screen\nKeep the layout.",
+        });
+        const rows = yield* goals;
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.steps).toEqual(STEPS);
+        expect(delegated.map((entry) => entry.projectId)).toEqual([rows[0]?.projectId]);
+      }),
+    );
+  });
+
+  it.effect("makes none for a non-lead or a request that already has a goal", () =>
+    Effect.gen(function* () {
+      const member = harness({ lead: false });
+      yield* member.run(
+        Effect.gen(function* () {
+          yield* member.call("delegate_task", { targetBot: "Builder", objective: "Build it." });
+          expect(yield* goals).toEqual([]);
+          expect(member.delegated.map((entry) => entry.projectId)).toEqual([undefined]);
+        }),
+      );
+      const linked = harness({ lead: true, requestProjectId: "project-existing" });
+      yield* linked.run(
+        Effect.gen(function* () {
+          yield* linked.call("delegate_task", { targetBot: "Builder", objective: "Build it." });
+          expect(yield* goals).toEqual([]);
+          expect(linked.delegated.map((entry) => entry.projectId)).toEqual([undefined]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("a delegation that fails drops the goal it made", () => {
+    const { run, call } = harness({ lead: true, delegateFails: true });
+    return run(
+      Effect.gen(function* () {
+        const refusal = yield* Effect.flip(
+          call("delegate_task", { targetBot: "Builder", objective: "Build it." }),
+        );
+        expect(refusal).toMatchObject({ reason: "Builder was removed." });
+        expect((yield* goals).map((row) => [row.name, row.state])).toEqual([
+          ["Build it.", "dropped"],
+        ]);
+      }),
+    );
+  });
+});
+
+describe("update_project waitsOnYou", () => {
+  it.effect("marks the step as waiting on the user, from the call's time", () => {
+    const { run, call } = harness({ lead: true });
+    return run(
+      Effect.gen(function* () {
+        const result = yield* call("update_project", {
+          name: "hbots 1.67.70",
+          steps: [
+            { label: "Build", state: "done" },
+            { label: "Test on your phone", state: "doing", waitsOnYou: true },
+          ],
+        });
+        expect(result).toContain('"Test on your phone\\" waits on the user');
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql<{ readonly stepsJson: string }>`
+          SELECT steps_json AS "stepsJson" FROM personal_projects
+        `;
+        const steps = JSON.parse(rows[0]!.stepsJson) as ReadonlyArray<Record<string, unknown>>;
+        expect(steps[0]).toEqual({ label: "Build", state: "done" });
+        expect(steps[1]).toMatchObject({
+          label: "Test on your phone",
+          state: "doing",
+          waitsOnOwner: true,
+        });
+        expect(typeof steps[1]?.waitingSince).toBe("string");
       }),
     );
   });

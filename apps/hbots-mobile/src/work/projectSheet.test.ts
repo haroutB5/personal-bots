@@ -24,6 +24,20 @@ describe("the goal sheet body", () => {
     expect(source).toContain("useSafeAreaInsets()");
   });
 
+  it("puts Done, Snooze and Drop right under the estimate, above the plan", () => {
+    const body = scrollBody();
+    const actions = body.indexOf('testID="project-sheet-owner-actions"');
+    expect(actions).toBeGreaterThan(body.indexOf("{card.estimateLabel}"));
+    expect(actions).toBeLessThan(body.indexOf("Plan"));
+    expect(body).toContain("testID={`project-sheet-${option.action}`}");
+  });
+
+  it("closes only once the server took the move, and keeps a failure on its own goal", () => {
+    expect(source).toContain("if (message === null) onClose();");
+    expect(source).toContain("else setOwnerError({ projectId, message });");
+    expect(source).toContain("ownerError.projectId === card?.projectId");
+  });
+
   it("keys the folds to the open goal, so a new goal opens folded", () => {
     expect(source).toMatch(/foldForProject\(\s*lastFold,\s*card\?\.projectId \?\? null,?\s*\)/);
     expect(source).toMatch(/if \(fold !== lastFold\)\s*setFold\(fold\)/);

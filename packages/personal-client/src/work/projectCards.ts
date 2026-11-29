@@ -1,6 +1,7 @@
 import {
   hidesBotPreviews,
   PERSONAL_TASK_TERMINAL_STATUSES,
+  personalProjectWaitingStepIndex,
   type PersonalProject,
   type PersonalProjectStep,
   type PersonalProjectStepState,
@@ -15,8 +16,21 @@ const FRESH_ESTIMATE_MS = 2 * 60 * 60_000;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-/** secondary: a fresh estimate. tertiary: an old one, or none. overdue: past dueAt (amber). */
-export type ProjectEstimateTone = "secondary" | "tertiary" | "overdue";
+/**
+ * secondary: a fresh estimate. tertiary: an old one, none, or a snoozed wait.
+ * overdue: past dueAt (amber). owner: a step waits on you (amber, and it says
+ * so instead of an overdue count that keeps growing).
+ */
+export type ProjectEstimateTone = "secondary" | "tertiary" | "overdue" | "owner";
+
+/** The step that holds a goal on you, as the card and sheet show it. */
+export interface ProjectOwnerWait {
+  readonly stepLabel: string;
+  /** When the wait began; null when the server did not say. */
+  readonly sinceMs: number | null;
+  /** While a snooze runs, when it ends; else null. */
+  readonly snoozedUntilMs: number | null;
+}
 /** working: a linked task runs. waiting: one waits on a bot or on you. idle: none is active. */
 export type ProjectWhoTone = "working" | "waiting" | "idle";
 
@@ -33,6 +47,8 @@ export interface ProjectCard {
   readonly estimateTone: ProjectEstimateTone;
   /** The estimate's own times, for the sheet; null without one. */
   readonly estimate: { readonly dueMs: number; readonly estimatedMs: number } | null;
+  /** The step waiting on you, or null when none holds the goal. */
+  readonly ownerWait: ProjectOwnerWait | null;
   readonly whoLine: string;
   readonly whoTone: ProjectWhoTone;
   /** The bot the avatar shows: the first working one, else the first waiting one. */
@@ -128,16 +144,44 @@ const namesOf = (botIds: ReadonlyArray<string>, botName: (botId: string) => stri
     : `${names.slice(0, 2).join(", ")} +${names.length - 2}`;
 };
 
+const ownerWaitOf = (project: PersonalProject, nowMs: number): ProjectOwnerWait | null => {
+  const step = project.steps[personalProjectWaitingStepIndex(project.steps)];
+  if (step === undefined) return null;
+  const snoozedUntilMs =
+    step.snoozedUntil === undefined ? null : DateTime.toEpochMillis(step.snoozedUntil);
+  return {
+    stepLabel: step.label,
+    sinceMs: step.waitingSince === undefined ? null : DateTime.toEpochMillis(step.waitingSince),
+    snoozedUntilMs: snoozedUntilMs !== null && snoozedUntilMs > nowMs ? snoozedUntilMs : null,
+  };
+};
+
 const estimateOf = (
   project: PersonalProject,
   nowMs: number,
+  ownerWait: ProjectOwnerWait | null,
 ): Pick<ProjectCard, "estimateLabel" | "estimateTone" | "estimate"> => {
-  if (project.estimate === null) {
-    return { estimateLabel: "No estimate yet", estimateTone: "tertiary", estimate: null };
+  const estimate =
+    project.estimate === null
+      ? null
+      : {
+          dueMs: DateTime.toEpochMillis(project.estimate.dueAt),
+          estimatedMs: DateTime.toEpochMillis(project.estimate.estimatedAt),
+        };
+  // A goal held on you says so: its estimate cannot move until you do.
+  if (ownerWait !== null) {
+    return ownerWait.snoozedUntilMs === null
+      ? { estimateLabel: "Waiting on you", estimateTone: "owner", estimate }
+      : {
+          estimateLabel: `Waiting on you · snoozed ${formatTimeLeft(ownerWait.snoozedUntilMs - nowMs)}`,
+          estimateTone: "tertiary",
+          estimate,
+        };
   }
-  const dueMs = DateTime.toEpochMillis(project.estimate.dueAt);
-  const estimatedMs = DateTime.toEpochMillis(project.estimate.estimatedAt);
-  const estimate = { dueMs, estimatedMs };
+  if (estimate === null) {
+    return { estimateLabel: "No estimate yet", estimateTone: "tertiary", estimate };
+  }
+  const { dueMs, estimatedMs } = estimate;
   if (nowMs >= dueMs) {
     return {
       estimateLabel: `Overdue by ${formatSpan(nowMs - dueMs)}`,
@@ -422,6 +466,7 @@ export function buildProjectCards(input: {
         (a, b) => DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt),
       );
     const active = linked.filter(isActive);
+    const ownerWait = ownerWaitOf(project, nowMs);
     const lastActivityMs = Math.max(
       DateTime.toEpochMillis(project.lastActivityAt),
       ...linked.map((task) => DateTime.toEpochMillis(task.updatedAt)),
@@ -434,7 +479,8 @@ export function buildProjectCards(input: {
       why: project.why ?? null,
       steps: project.steps,
       segments: project.steps.map((step) => step.state),
-      ...estimateOf(project, nowMs),
+      ...estimateOf(project, nowMs, ownerWait),
+      ownerWait,
       ...whoOf(
         active,
         tasks,
@@ -452,10 +498,14 @@ export function buildProjectCards(input: {
       lastActivityMs,
     });
   }
-  // Live work first. An overdue goal outranks every idle one so it can never
-  // be the card that folds behind "+N more".
+  // Live work first. A goal overdue or waiting on you outranks every idle one
+  // so it can never be the card that folds behind "+N more".
   const rank = (card: ProjectCard) =>
-    card.activeTaskIds.length > 0 ? 0 : card.estimateTone === "overdue" ? 1 : 2;
+    card.activeTaskIds.length > 0
+      ? 0
+      : card.estimateTone === "overdue" || card.estimateTone === "owner"
+        ? 1
+        : 2;
   const byActivity = (a: ProjectCard, b: ProjectCard) =>
     rank(a) - rank(b) || b.lastActivityMs - a.lastActivityMs;
   // Only a project with nothing left to do folds as quiet, so every project the

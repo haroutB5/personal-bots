@@ -20,6 +20,7 @@ import * as WhatsAppSession from "./connections/whatsapp/session.ts";
 import * as DeepSeekBalanceWatcher from "./deepseek/DeepSeekBalanceWatcher.ts";
 import * as PersonalDesktop from "./desktop/PersonalDesktop.ts";
 import * as PersonalSystemHealth from "./health/PersonalSystemHealth.ts";
+import * as PersonalGoalKeeper from "./projects/PersonalGoalKeeper.ts";
 import * as PersonalBrowser from "./browser/PersonalBrowser.ts";
 import * as PersonalBrowserLease from "./browser/BrowserLease.ts";
 import * as PersonalBrowserLeaseRepository from "./browser/PersonalBrowserLeaseRepository.ts";
@@ -109,6 +110,9 @@ const PersonalReactorsLive = Layer.effectDiscard(
     // Checks the laptop itself every 5 min (service manager, disk, crashes,
     // failed units) and notifies once when a check newly fails.
     yield* (yield* PersonalSystemHealth.PersonalSystemHealth).start();
+    // Closes a one-task goal when its task completes, and sends the one
+    // "Waiting on you" reminder for a goal step that waits on the owner.
+    yield* (yield* PersonalGoalKeeper.PersonalGoalKeeper).start();
     // Sets up the Updates bot and its nightly 04:00 update run (the routine service runs it).
     yield* (yield* PersonalClaudeCodeReview.PersonalClaudeCodeReview).start();
     // Re-runs a bot reply that died on a transient provider fault. Subscribes
@@ -153,6 +157,7 @@ const PersonalLayerLive = PersonalReactorsLive.pipe(
       DeepSeekBalanceWatcher.layer,
       PersonalApprovalTimeout.layer,
       PersonalSystemHealth.layer,
+      PersonalGoalKeeper.layer,
     ),
   ),
   // Consumes the routine service and the bot service/repository below.
