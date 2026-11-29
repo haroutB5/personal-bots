@@ -1019,6 +1019,72 @@ else console.log('Tests 1 passed (1)');`);
   assert.equal(sibAlive,true,'a process of the outer scope survives the run');
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });
+test('a second stop signal while the collector is stopping still ends in the scope sweep',async()=>{
+ // 1.67.69: a run stopped with a group kill and then a pid kill. process.once had put SIGTERM
+ // back to its default before the stop handler ran, so the second signal ended the collector
+ // before its sweep, and an e2e throwaway server outlived the run by nine hours. Here the
+ // background build takes about 4 s to stop, which holds the handler open for the second one.
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'hbots-gate-resig-'));
+ const leftover=path.join(root,'leftover.pid'),cgroup=path.join(root,'collector.cgroup'),ready=path.join(root,'bg.ready'),bgPid=path.join(root,'bg.pid');
+ let collector=null,owner=0;
+ const pause=(ms)=>new Promise((r)=>setTimeout(r,ms));
+ try{
+  const repo=path.join(root,'repo'),releases=path.join(root,'releases');
+  fs.mkdirSync(repo);installScope(repo);
+  const git=(...args)=>{const r=run('git',['-C',repo,...args]);assert.equal(r.status,0,r.stderr);return r.stdout.trim()};
+  git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
+  fs.writeFileSync(path.join(repo,'source'),'fixture');git('add','.');git('commit','-qm','fixture');
+  const release=git('rev-parse','HEAD').slice(0,12),dir=path.join(releases,release);
+  fs.mkdirSync(path.join(dir,'dist'),{recursive:true});fs.writeFileSync(path.join(dir,'dist/bin.mjs'),'fixture artifact');
+  fs.writeFileSync(path.join(dir,'VERSION'),`version=1.2.3\nsha=${release}\ndirty=false\n`);
+  fs.writeFileSync(path.join(releases,'current.txt'),`${release}\n`);
+  const fixture=path.join(root,'command.mjs');
+  // server-tests leaves a process in a new session (outside its group, as a throwaway server
+  // is), notes the collector's scope, and keeps the run going.
+  fs.writeFileSync(fixture,`import {spawn} from 'node:child_process';import fs from 'node:fs';
+const kind=process.argv[2];
+if(kind==='server-tests'){const c=spawn('sleep',['300'],{detached:true,stdio:'ignore'});c.unref();fs.writeFileSync(${JSON.stringify(leftover)},String(c.pid));
+ fs.writeFileSync(${JSON.stringify(cgroup)},fs.readFileSync('/proc/self/cgroup','utf8'));await new Promise(r=>setTimeout(r,60000))}
+if(kind==='e2e') console.log(JSON.stringify({failed:0,journeys:(process.argv[3]||'j0').split(',').map(id=>({id,ok:true}))}));
+else console.log('Tests 1 passed (1)');`);
+  const defs=withExtra(Object.entries({'server-tests':'vitest','server-tsc':'tsc','web-tests':'vitest','web-tsc':'tsc',e2e:'e2e'}).map(([id,kind])=>({id,kind,cwd:'.',commands:[`node '${fixture}' ${id}${id==='e2e'?' {args}':''}`]})),id=>`node '${fixture}' ${id}`);
+  const defFile=path.join(root,'gates.json');fs.writeFileSync(defFile,JSON.stringify(defs));
+  const args=['--version','1.2.3','--release',release,'--repo-root',repo,'--releases-dir',releases,'--gates-json',defFile,'--skip-notes'];
+  // A build in its own scope that ignores SIGTERM: systemctl stop waits TimeoutStopSec, then kills it.
+  const build=`echo $$ > '${bgPid}'; exec systemd-run --user --scope --quiet --collect --unit=heavy-job-$$ -p TimeoutStopSec=4 -- bash -c "trap '' TERM; echo up > '${ready}'; while :; do sleep 0.2; done"`;
+  const out=[];
+  collector=spawn(process.execPath,[path.join(here,'gate-evidence.mjs'),...args],{env:jobEnv(lockBase(),{HEAVY_JOB_MEMORY_HIGH:'8G',GATE_MEM_RESERVE_MB:'0',GATE_SKIP_PREFLIGHT:'1',GATE_ANDROID_BUILD:build,GATE_ANDROID_BUILD_AFTER:'preflight'}),stdio:['ignore','pipe','pipe']});
+  collector.stdout.on('data',(d)=>out.push(String(d)));collector.stderr.on('data',(d)=>out.push(String(d)));
+  const exited=new Promise((res)=>collector.once('exit',(code,signal)=>res({code,signal})));
+  const until=async(check,what)=>{const end=Date.now()+30000;while(!check()){if(Date.now()>end)throw new Error(`no ${what}: ${out.join('').slice(-1500)}`);await pause(100)}};
+  await until(()=>fs.existsSync(leftover)&&fs.existsSync(cgroup)&&fs.existsSync(ready),'gate and background build');
+  owner=Number(fs.readFileSync(cgroup,'utf8').match(/\/heavy-job-(\d+)\.scope$/m)?.[1]);
+  assert.ok(owner>0,'the gate runs in the collector scope');
+  process.kill(owner,'SIGTERM');
+  await until(()=>out.join('').includes('arm64 build (background): stopping it'),'stop handler');
+  process.kill(owner,'SIGTERM');
+  const end=await Promise.race([exited,pause(40000).then(()=>null)]);
+  const text=out.join('');
+  assert.ok(end,'the collector ended: '+text.slice(-1500));
+  assert.match(text,/^scope sweep \(SIGTERM\): stopped \d+ leftover process(es)?$/m);
+  assert.equal(end.code,130,text.slice(-1500));
+  const pid=Number(fs.readFileSync(leftover,'utf8'));
+  let alive=true;for(let i=0;i<20&&alive;i++){try{process.kill(pid,0);await pause(100)}catch{alive=false}}
+  assert.equal(alive,false,'the leftover sleep is gone');
+ }finally{
+  // Whatever the outcome, stop only what this test started: the collector (its scope, or the
+  // inner collector when it never got one), the background build's scope and the leftover.
+  const pidIn=(file)=>{try{return Number(fs.readFileSync(file,'utf8'))||0}catch{return 0}};
+  const live=collector&&collector.exitCode===null&&collector.signalCode===null;
+  let inner=[];
+  if(live)try{inner=fs.readFileSync(`/proc/${collector.pid}/task/${collector.pid}/children`,'utf8').trim().split(/\s+/).map(Number).filter(Boolean)}catch{}
+  const units=[owner,pidIn(bgPid)].filter((pid)=>pid>0).map((pid)=>`heavy-job-${pid}.scope`);
+  if(units.length)spawnSync('systemctl',['--user','stop',...units],{stdio:'ignore',timeout:30000});
+  for(const pid of [...inner,pidIn(leftover)].filter((pid)=>pid>0))try{process.kill(pid,'SIGKILL')}catch{}
+  if(live)try{collector.kill('SIGKILL')}catch{}
+  fs.rmSync(root,{recursive:true,force:true});
+ }
+});
 test('release slots: a lease per task, switch cleans untracked files but keeps ignored caches, only slot paths',()=>{
  const root=fs.mkdtempSync('/tmp/hbots-slot-test.');
  try{

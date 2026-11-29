@@ -321,7 +321,12 @@ try {
     if(left.length)console.log(`scope sweep (${why}): stopped ${left.length} leftover process${left.length===1?'':'es'}`);
     return left.length;
   };
-  for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{killAll();onStop();sweepScope(signal);process.exit(130)});
+  // process.on, not once: once drops the listener before it runs, which puts the signal back
+  // to its default, so a second SIGTERM during the stop (a group kill and then a pid kill, or
+  // the background build's systemctl stop taking seconds) ended the collector before the sweep
+  // (1.67.69: an e2e throwaway server outlived its run by nine hours). A repeat is ignored.
+  let stopping=false;
+  for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{if(stopping)return;stopping=true;killAll();onStop();sweepScope(signal);process.exit(130)});
   const runJob=(job)=>new Promise((resolve)=>{
     const fd=fs.openSync(job.log,'w');
     const stdio=['ignore',fd,fd,'ignore','ignore','ignore','ignore','ignore','ignore','ignore'];
