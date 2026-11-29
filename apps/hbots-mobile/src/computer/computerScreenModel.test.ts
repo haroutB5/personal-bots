@@ -810,6 +810,24 @@ describe("liveKeyboardStep", () => {
       { kind: "keyboardHidden" },
       { command: null, pinned: false, field: "text" },
     ],
+    [
+      "a text report after the lock key keeps password mode, so typing stays hidden",
+      { open: true, pinned: true, field: "password", passwordLocked: true },
+      { kind: "focusReport", editable: true, field: "text" },
+      { command: null, pinned: true, field: "password" },
+    ],
+    [
+      "a report without a kind after the lock key keeps password mode too",
+      { open: false, pinned: true, field: "password", passwordLocked: true },
+      { kind: "focusReport", editable: true },
+      { command: "focus", pinned: true, field: "password" },
+    ],
+    [
+      "a password the PC reported, not locked, gives way to the next text field",
+      { open: true, pinned: false, field: "password", passwordLocked: false },
+      { kind: "focusReport", editable: true, field: "text" },
+      { command: "focus", pinned: false, field: "text" },
+    ],
   ] as const)("%s", (_name, state, event, expected) => {
     expect(liveKeyboardStep(state, event)).toEqual(expected);
   });

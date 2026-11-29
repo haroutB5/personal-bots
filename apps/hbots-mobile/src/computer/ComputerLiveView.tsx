@@ -55,10 +55,12 @@ import {
 import {
   DESKTOP_MORE_KEYS,
   MODIFIER_ORDER,
+  createSoftEnterFilter,
   desktopKey,
   desktopTextInputs,
   softKeyName,
   toggleSticky,
+  type SoftEnterSource,
 } from "./desktopKeys";
 import { createWheelBatcher, type WheelBatcher, type WheelSchedule } from "./wheelBatcher";
 
@@ -142,6 +144,8 @@ export function ComputerLiveView({
   const keyboardOpenRef = useRef(false);
   const keyboardPinned = useRef(false);
   const fieldKind = useRef("text");
+  const passwordLocked = useRef(false);
+  const softEnter = useRef<((source: SoftEnterSource) => boolean) | null>(null);
   const focusWhenBuilt = useRef(false);
   const focusSeqRef = useRef(0);
   const failures = useRef(0);
@@ -258,6 +262,11 @@ export function ComputerLiveView({
       const movesFocus = input._tag === "Keys" || input.text.includes("\n");
       sendDesktop(movesFocus ? { ...input, seq: nextFocusSeq() } : input);
     }
+  };
+
+  const softEnterPasses = (source: SoftEnterSource) => {
+    softEnter.current ??= createSoftEnterFilter(Date.now);
+    return softEnter.current(source);
   };
 
   /** The phone keyboard's Backspace, Enter, Tab or Esc, for whichever socket this is. */
@@ -510,6 +519,7 @@ export function ComputerLiveView({
         open: keyboardOpenRef.current,
         pinned: keyboardPinned.current,
         field: fieldKind.current,
+        passwordLocked: passwordLocked.current,
       },
       event,
     );
@@ -546,7 +556,11 @@ export function ComputerLiveView({
       { open: false, pinned: keyboardPinned.current, field: fieldKind.current },
       { kind: "released" },
     ).pinned;
-    // Losing control unmounts the field without an onBlur.
+    // Losing control unmounts the field without an onBlur, so password mode ends here
+    // too: the next Take control starts with the plain keyboard.
+    passwordLocked.current = false;
+    fieldKind.current = "text";
+    setField("text");
     setKeyboardOpen(false);
     // eslint-disable-next-line react/exhaustive-effect-dependencies -- only refs and setters besides interactive
   }, [interactive]);
@@ -693,6 +707,7 @@ export function ComputerLiveView({
 
   const togglePasswordLock = () => {
     const locking = fieldKind.current !== "password";
+    passwordLocked.current = locking;
     keyboardPinned.current = true;
     stepKeyboard({ kind: "focusReport", editable: true, field: locking ? "password" : "text" });
     if (locking) showToast("Password mode: typing is hidden and screenshots are off.");
@@ -777,6 +792,7 @@ export function ComputerLiveView({
               setKeyboardOpen(false);
               // The desktop's password mode lasts while its keyboard is up.
               if (mode === "desktop" && field === "password" && fieldKind.current === "password") {
+                passwordLocked.current = false;
                 fieldKind.current = "text";
                 setField("text");
               }
@@ -788,11 +804,14 @@ export function ComputerLiveView({
             }}
             onKeyPress={(event) => {
               const key = event.nativeEvent.key;
+              if (key === "Enter" && !softEnterPasses("keyPress")) return;
               if (key === "Backspace" || key === "Enter" || key === "Tab" || key === "Escape") {
                 pressSoftKey(key);
               }
             }}
-            onSubmitEditing={() => pressSoftKey("Enter")}
+            onSubmitEditing={() => {
+              if (softEnterPasses("submit")) pressSoftKey("Enter");
+            }}
             submitBehavior={mode === "desktop" ? "submit" : undefined}
             keyboardType={keyboardType(field)}
             secureTextEntry={field === "password"}

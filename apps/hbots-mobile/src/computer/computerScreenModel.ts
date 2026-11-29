@@ -509,6 +509,8 @@ export interface LiveKeyboardState {
   readonly open: boolean;
   readonly pinned: boolean;
   readonly field: string;
+  /** The lock key turned password mode on: it holds until the lock is turned off. */
+  readonly passwordLocked?: boolean;
 }
 
 export interface LiveKeyboardStep {
@@ -534,7 +536,9 @@ export function liveKeyboardStep(
         : { command: "focus", pinned: true, field };
     case "focusReport":
       if (event.editable) {
-        const reported = event.field ?? "text";
+        // The PC often can't tell a password box from a text box, so a later "text"
+        // report must not undo the lock and show what is typed.
+        const reported = state.passwordLocked === true ? "password" : (event.field ?? "text");
         if (reported !== field) return { command: "focus", pinned: state.pinned, field: reported };
         return { command: state.open ? null : "focus", pinned: state.pinned, field };
       }

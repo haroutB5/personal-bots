@@ -58,6 +58,29 @@ export function softKeyName(key: string): string | null {
  * pressed as a combination (Ctrl, then "c", is Ctrl+C) and the rest is typed;
  * long text goes in chunks the server accepts. A newline presses Enter.
  */
+/** How close together a key press and a submit must be to be one Enter. */
+export const SOFT_ENTER_TWIN_MS = 150;
+
+export type SoftEnterSource = "keyPress" | "submit";
+
+/**
+ * Android can report one press of the keyboard's Enter twice: as a key press and as
+ * the field's submit. The second of a pair from different sources is dropped; two
+ * presses from the same source are two Enters.
+ */
+export function createSoftEnterFilter(
+  now: () => number,
+  twinMs: number = SOFT_ENTER_TWIN_MS,
+): (source: SoftEnterSource) => boolean {
+  let last: { readonly source: SoftEnterSource; readonly at: number } | null = null;
+  return (source) => {
+    const at = now();
+    const twin = last !== null && last.source !== source && at - last.at < twinMs;
+    last = twin ? null : { source, at };
+    return !twin;
+  };
+}
+
 export function desktopTextInputs(
   text: string,
   sticky: ReadonlySet<PersonalDesktopModifier> = new Set(),

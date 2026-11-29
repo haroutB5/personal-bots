@@ -21,6 +21,20 @@ describe("ComputerLiveView keyboard wiring", () => {
     expect(openingTag(SOURCE, "TextInput")).toContain('secureTextEntry={field === "password"}');
   });
 
+  it("ends password mode when control ends, since the field unmounts without a blur", () => {
+    const reset = SOURCE.slice(SOURCE.indexOf("if (interactive) return;"));
+    const body = reset.slice(0, reset.indexOf("}, [interactive]);"));
+    expect(body).toContain("passwordLocked.current = false;");
+    expect(body).toContain('fieldKind.current = "text";');
+    expect(body).toContain('setField("text");');
+  });
+
+  it("passes the phone keyboard's Enter through one filter from both the key press and the submit", () => {
+    const tag = openingTag(SOURCE, "TextInput");
+    expect(tag).toContain('softEnterPasses("keyPress")');
+    expect(tag).toContain('softEnterPasses("submit")');
+  });
+
   it("gives the hidden text field a ref so the app can focus it", () => {
     expect(openingTag(SOURCE, "TextInput")).toContain("ref={fieldRef}");
   });

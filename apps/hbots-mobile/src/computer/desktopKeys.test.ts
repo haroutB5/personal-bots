@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   DESKTOP_MORE_KEYS,
   comboString,
+  createSoftEnterFilter,
   desktopKey,
   desktopTextInputs,
   softKeyName,
@@ -53,6 +54,29 @@ describe("desktop keys", () => {
     expect(softKeyName("Enter")).toBe("enter");
     expect(softKeyName("Escape")).toBe("esc");
     expect(softKeyName("a")).toBeNull();
+  });
+
+  it("sends one Enter when Android reports a press as both a key press and a submit", () => {
+    let clock = 1_000;
+    const passes = createSoftEnterFilter(() => clock);
+    expect(passes("keyPress")).toBe(true);
+    clock += 20;
+    expect(passes("submit")).toBe(false);
+    // The pair is spent: the next press is a new Enter, from either source.
+    clock += 20;
+    expect(passes("submit")).toBe(true);
+    clock += 400;
+    expect(passes("keyPress")).toBe(true);
+  });
+
+  it("keeps two quick Enters from the same source, and a late twin", () => {
+    let clock = 0;
+    const passes = createSoftEnterFilter(() => clock);
+    expect(passes("submit")).toBe(true);
+    clock += 30;
+    expect(passes("submit")).toBe(true);
+    clock += 200;
+    expect(passes("keyPress")).toBe(true);
   });
 
   it("arms and disarms one modifier at a time", () => {
