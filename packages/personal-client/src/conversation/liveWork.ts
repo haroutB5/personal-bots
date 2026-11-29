@@ -1,4 +1,6 @@
 import {
+  LIVE_STATUS_STEP_TYPES,
+  liveStatusLine,
   orchestrationV2RunWorkStartedAt,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -365,6 +367,34 @@ export function runWork(projection: OrchestrationV2ThreadProjection): RunWork {
       hasFailure: summary.hasFailure || run.status === "failed",
     },
   };
+}
+
+/**
+ * The chat header's live line ("Running: build APK"): the live run's newest unfinished
+ * step, worded by the server's `liveStatusLine` so header and Tasks row agree. Read from
+ * the projection already held (no request); null between steps and for monitors.
+ */
+export function runLiveStatus(projection: OrchestrationV2ThreadProjection): string | null {
+  const run = projection.runs.findLast(runHasStarted);
+  if (run === undefined || isTerminalRun(run.status) || run.status === "waiting") return null;
+  let newest: OrchestrationV2ThreadProjection["visibleTurnItems"][number] | undefined;
+  for (const row of projection.visibleTurnItems) {
+    const item = row.item;
+    if (item.runId !== run.id || !LIVE_STATUS_STEP_TYPES.includes(item.type)) continue;
+    if (item.status !== "pending" && item.status !== "running" && item.status !== "waiting") {
+      continue;
+    }
+    if (item.type === "command_execution" && item.monitor === true) continue;
+    if (newest === undefined || row.position > newest.position) newest = row;
+  }
+  if (newest === undefined) return null;
+  const item = newest.item;
+  return liveStatusLine({
+    type: item.type,
+    title: item.title,
+    description: item.type === "command_execution" ? item.description : null,
+    toolName: item.type === "dynamic_tool" ? item.toolName : null,
+  });
 }
 
 /**

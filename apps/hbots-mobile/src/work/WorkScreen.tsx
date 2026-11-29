@@ -26,6 +26,8 @@ import {
 } from "@hbots/personal-client/work/workTimeline";
 import {
   buildRunningView,
+  taskHelpers,
+  taskLiveLine,
   taskStuckLabel,
   type GoalNowRow,
 } from "@hbots/personal-client/work/nowLine";
@@ -238,6 +240,7 @@ function NowRow({
   status,
   stuck = false,
   helper,
+  live = null,
   onSelect,
 }: {
   readonly bar: WorkBar;
@@ -246,6 +249,8 @@ function NowRow({
   /** The status is the "Maybe stuck" badge, drawn as a warning pill. */
   readonly stuck?: boolean;
   readonly helper: boolean;
+  /** What the task is doing now ("Running: build APK", "Waiting on Opuser · 12 min"). */
+  readonly live?: string | null;
   readonly onSelect: (barId: string) => void;
 }) {
   const name = bot?.name ?? "Removed bot";
@@ -253,7 +258,7 @@ function NowRow({
     <Pressable
       onPress={() => onSelect(bar.id)}
       accessibilityRole="button"
-      accessibilityLabel={`${name}, ${bar.title}, ${status}`}
+      accessibilityLabel={`${name}, ${bar.title}, ${status}${live == null ? "" : `, ${live}`}`}
       android_ripple={{ color: "rgba(255,255,255,0.08)" }}
       testID={`work-now-${bar.id}`}
       style={[styles.nowRow, helper ? styles.nowRowHelper : null]}
@@ -278,6 +283,16 @@ function NowRow({
         <Text style={styles.nowTitle} numberOfLines={1} maxFontSizeMultiplier={1.3}>
           {bar.title}
         </Text>
+        {live === null ? null : (
+          <Text
+            style={styles.nowLive}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.3}
+            testID={`work-now-live-${bar.id}`}
+          >
+            {live}
+          </Text>
+        )}
       </View>
     </Pressable>
   );
@@ -485,6 +500,16 @@ export function WorkScreen({
   );
   const stuckLabelOf = (bar: WorkBar) =>
     bar.taskId === null ? null : taskStuckLabel(tasks?.get(bar.taskId), timeline.nowMs);
+  const liveLineOf = (bar: WorkBar) => {
+    const task = bar.taskId === null || tasks === null ? undefined : tasks.get(bar.taskId);
+    if (task === undefined || tasks === null) return null;
+    const helpers = taskHelpers(
+      tasks.values(),
+      task.taskId,
+      (botId) => botMap.get(botId)?.name ?? "Removed bot",
+    );
+    return taskLiveLine({ task, helpers, nowMs: timeline.nowMs });
+  };
   // With goals on screen, an empty "Not in a goal" group says nothing.
   const looseHidden = projectSummary.cards.length > 0 && running.loose.length === 0;
   const projectCard =
@@ -647,6 +672,7 @@ export function WorkScreen({
                         status={leadStuck ?? workBarTimeLabel(row.lead, timeline.nowMs)}
                         stuck={leadStuck !== null}
                         helper={false}
+                        live={liveLineOf(row.lead)}
                         onSelect={setSelectedId}
                       />
                       {row.helpers.map((helper) => {
@@ -659,6 +685,7 @@ export function WorkScreen({
                             status={helperStuck ?? workBarTimeLabel(helper, timeline.nowMs)}
                             stuck={helperStuck !== null}
                             helper
+                            live={liveLineOf(helper)}
                             onSelect={setSelectedId}
                           />
                         );
@@ -905,6 +932,7 @@ const styles = StyleSheet.create({
   nowBot: { flex: 1, color: tokens.text, fontSize: 15, fontWeight: "600" },
   nowStatus: { fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"] },
   nowTitle: { color: tokens.textSecondary, fontSize: 13 },
+  nowLive: { color: tokens.textTertiary, fontSize: 12, lineHeight: 16 },
   fold: {
     minHeight: 44,
     flexDirection: "row",

@@ -51,11 +51,77 @@ export function taskStuckLabel(
   return `Maybe stuck · ${formatSpan(nowMs - since)}`;
 }
 
+/**
+ * What a running task's bot is doing right now, from the server's live status
+ * ("Running: build APK"). Null when it is not running, between steps, or from a
+ * server that never sends it.
+ */
+export function taskLiveStatusText(
+  task: Pick<PersonalTask, "status" | "liveStatus"> | undefined,
+): string | null {
+  if (task === undefined || task.status !== "running") return null;
+  const text = task.liveStatus?.text.trim() ?? "";
+  return text.length > 0 ? text : null;
+}
+
+export interface TaskHelpers {
+  /** The bots of the task's unfinished helpers, once each. */
+  readonly names: ReadonlyArray<string>;
+  /** When the earliest of them was asked; null with no helper. */
+  readonly sinceMs: number | null;
+}
+
+/** The helpers a task is waiting on, read from the task feed the phone already holds. */
+export function taskHelpers(
+  tasks: Iterable<PersonalTask>,
+  parentTaskId: string,
+  botName: (botId: string) => string,
+): TaskHelpers {
+  const names = new Set<string>();
+  let sinceMs: number | null = null;
+  for (const task of tasks) {
+    if (task.parentTaskId !== parentTaskId) continue;
+    if (PERSONAL_TASK_TERMINAL_STATUSES.includes(task.status)) continue;
+    names.add(botName(task.botId));
+    const asked = ms(task.createdAt);
+    if (sinceMs === null || asked < sinceMs) sinceMs = asked;
+  }
+  return { names: [...names], sinceMs };
+}
+
+/** "Waiting on Opuser · 12 min": who a parked lead waits on, and for how long. */
+export function waitingOnLine(
+  names: ReadonlyArray<string>,
+  sinceMs: number | null,
+  nowMs: number,
+): string {
+  const who = waitingOn(names);
+  return sinceMs === null ? who : `${who} · ${formatSpan(nowMs - sinceMs)}`;
+}
+
+/**
+ * The live line under a task's row: what a running task is doing now, or who a
+ * lead parked on its helpers waits on and for how long. Null otherwise. Built from
+ * the feed alone, so the minutes move with the clock without a new update.
+ */
+export function taskLiveLine(input: {
+  readonly task: PersonalTask;
+  readonly helpers: TaskHelpers;
+  readonly nowMs: number;
+}): string | null {
+  if (input.task.status === "waiting_for_agent") {
+    return waitingOnLine(input.helpers.names, input.helpers.sinceMs, input.nowMs);
+  }
+  return taskLiveStatusText(input.task);
+}
+
 export function taskNowLine(input: {
   readonly task: PersonalTask;
   readonly note: string | undefined;
   readonly title: string;
   readonly childBotNames: ReadonlyArray<string>;
+  /** When the earliest unfinished helper was asked, for "Waiting on X · 12 min". */
+  readonly waitingSinceMs?: number | null;
   readonly queuePosition: number | null;
   readonly nowMs: number;
 }): NowLine {
@@ -63,19 +129,25 @@ export function taskNowLine(input: {
   const span = formatSpan(input.nowMs - ms(task.startedAt ?? task.createdAt));
   switch (task.status) {
     case "running": {
+      const live = taskLiveStatusText(task);
       const line =
-        input.note !== undefined && input.note.trim().length > 0
-          ? input.note
-          : task.result?.waitingOnBackgroundSince !== undefined
-            ? "Waiting on background work"
-            : title;
+        live !== null
+          ? live
+          : input.note !== undefined && input.note.trim().length > 0
+            ? input.note
+            : task.result?.waitingOnBackgroundSince !== undefined
+              ? "Waiting on background work"
+              : title;
       const stuck = taskStuckLabel(task, input.nowMs);
       return stuck === null
         ? { label: `Working · ${span}`, line }
         : { label: stuck, line, stuck: true };
     }
     case "waiting_for_agent":
-      return { label: `Waiting · ${span}`, line: waitingOn(input.childBotNames) };
+      return {
+        label: `Waiting · ${span}`,
+        line: waitingOnLine(input.childBotNames, input.waitingSinceMs ?? null, input.nowMs),
+      };
     case "waiting_for_user":
       return { label: "Needs you", line: "Waiting for your answer" };
     case "waiting_for_browser":
@@ -161,17 +233,6 @@ export function buildRunningView(input: {
   );
   const placed = placeRunning(input.now, tasks, openProjectIds);
   const queue = queuePositions(tasks.values(), nowMs);
-  const childBotNames = (parentTaskId: string) => [
-    ...new Set(
-      [...tasks.values()]
-        .filter(
-          (task) =>
-            task.parentTaskId === parentTaskId &&
-            !PERSONAL_TASK_TERMINAL_STATUSES.includes(task.status),
-        )
-        .map((task) => input.botName(task.botId)),
-    ),
-  ];
   const rowsByProject = new Map<string, ReadonlyArray<GoalNowRow>>();
   for (const [projectId, bars] of placed.byProject) {
     rowsByProject.set(
@@ -179,11 +240,13 @@ export function buildRunningView(input: {
       bars.flatMap((bar) => {
         const task = bar.taskId === null ? undefined : tasks.get(bar.taskId);
         if (task === undefined) return [];
+        const helpers = taskHelpers(tasks.values(), task.taskId, input.botName);
         const now = taskNowLine({
           task,
           note: task.threadId === null ? undefined : input.notes.get(task.threadId),
           title: taskDisplayTitle(task, input.chatTitles),
-          childBotNames: childBotNames(task.taskId),
+          childBotNames: helpers.names,
+          waitingSinceMs: helpers.sinceMs,
           queuePosition: queue.get(task.taskId) ?? null,
           nowMs,
         });

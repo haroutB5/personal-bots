@@ -2,7 +2,15 @@ import type { PersonalProject, PersonalTask } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildRunningView, taskNowLine, taskStuckLabel } from "./nowLine.ts";
+import {
+  buildRunningView,
+  taskHelpers,
+  taskLiveLine,
+  taskLiveStatusText,
+  taskNowLine,
+  taskStuckLabel,
+  waitingOnLine,
+} from "./nowLine.ts";
 import { buildProjectCards } from "./projectCards.ts";
 import { buildWorkNow, buildWorkTimeline, type WorkChatTurn } from "./workTimeline.ts";
 
@@ -186,7 +194,8 @@ describe("buildRunningView", () => {
       ],
     });
     const parent = rowsOf(running, "A").find((row) => row.taskId === "p");
-    expect(parent?.line).toBe("Waiting on Developer, Researcher");
+    // The minutes since the first helper was asked, from the feed alone.
+    expect(parent?.line).toBe("Waiting on Developer, Researcher · 30 min");
   });
 });
 
@@ -258,5 +267,89 @@ describe("taskStuckLabel", () => {
         nowMs: NOW,
       }),
     ).toEqual({ label: "Working · 30 min", line: "Task w" });
+  });
+});
+
+describe("live status line", () => {
+  const live = (status: PersonalTask["status"], text: string | undefined) =>
+    ({
+      ...task({ id: "l", status }),
+      ...(text === undefined ? {} : { liveStatus: { text } }),
+    }) as PersonalTask;
+
+  it("shows a running task's live status, and nothing off running or without one", () => {
+    expect(taskLiveStatusText(live("running", "Running: build APK"))).toBe("Running: build APK");
+    expect(taskLiveStatusText(live("running", "   "))).toBeNull();
+    expect(taskLiveStatusText(live("running", undefined))).toBeNull();
+    for (const status of ["queued", "waiting_for_agent", "completed", "failed"] as const) {
+      expect(taskLiveStatusText(live(status, "Running: build APK"))).toBeNull();
+    }
+    expect(taskLiveStatusText(undefined)).toBeNull();
+  });
+
+  it("puts the live status on a goal row ahead of the progress note", () => {
+    const line = (text: string | undefined) =>
+      taskNowLine({
+        task: live("running", text),
+        note: "Reading the failing test",
+        title: "Task l",
+        childBotNames: [],
+        queuePosition: null,
+        nowMs: NOW,
+      }).line;
+    expect(line("Running: build APK")).toBe("Running: build APK");
+    expect(line(undefined)).toBe("Reading the failing test");
+  });
+
+  it("names the helpers a lead waits on and counts from the first one asked", () => {
+    const tasks = [
+      task({ id: "p", status: "waiting_for_agent", botId: "poteto" }),
+      task({
+        id: "a",
+        status: "running",
+        botId: "developer",
+        parentTaskId: "p",
+        createdAgoMs: 12 * MIN,
+      }),
+      task({
+        id: "b",
+        status: "queued",
+        botId: "developer",
+        parentTaskId: "p",
+        createdAgoMs: 5 * MIN,
+      }),
+      task({
+        id: "c",
+        status: "completed",
+        botId: "researcher",
+        parentTaskId: "p",
+        createdAgoMs: 40 * MIN,
+      }),
+      task({ id: "x", status: "running", botId: "builder", createdAgoMs: 50 * MIN }),
+    ];
+    const helpers = taskHelpers(tasks, "p", botName);
+    expect(helpers).toEqual({ names: ["Developer"], sinceMs: NOW - 12 * MIN });
+    expect(taskLiveLine({ task: tasks[0]!, helpers, nowMs: NOW })).toBe(
+      "Waiting on Developer · 12 min",
+    );
+    // No helper in the feed yet: the names alone.
+    expect(taskHelpers(tasks, "x", botName)).toEqual({ names: [], sinceMs: null });
+    expect(waitingOnLine([], null, NOW)).toBe("Waiting on a helper");
+    expect(waitingOnLine(["Opuser", "Builder", "Developer"], NOW - 2 * HOUR, NOW)).toBe(
+      "Waiting on Opuser, Builder +1 · 2 h",
+    );
+  });
+
+  it("gives a running row its live status and other rows nothing", () => {
+    const none = { names: [], sinceMs: null };
+    expect(
+      taskLiveLine({ task: live("running", "Running: build APK"), helpers: none, nowMs: NOW }),
+    ).toBe("Running: build APK");
+    expect(
+      taskLiveLine({ task: live("running", undefined), helpers: none, nowMs: NOW }),
+    ).toBeNull();
+    expect(
+      taskLiveLine({ task: live("queued", "Running: build APK"), helpers: none, nowMs: NOW }),
+    ).toBeNull();
   });
 });

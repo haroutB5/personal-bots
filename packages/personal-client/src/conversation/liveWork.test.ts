@@ -12,7 +12,13 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { groupRunWork, humanizeToolName, runWork, workStepLabel } from "./liveWork.ts";
+import {
+  groupRunWork,
+  humanizeToolName,
+  runLiveStatus,
+  runWork,
+  workStepLabel,
+} from "./liveWork.ts";
 
 const threadId = ThreadId.make("thread-1");
 const instanceId = ProviderInstanceId.make("codex");
@@ -628,5 +634,109 @@ describe("runWork", () => {
     expect(work.phase).toBe("working");
     if (work.phase !== "working") return;
     expect(work.current).toMatchObject({ kind: "tool", label: "Audit Android UI" });
+  });
+});
+
+describe("runLiveStatus", () => {
+  const bash = (
+    id: string,
+    ordinal: number,
+    status: OrchestrationV2TurnItem["status"],
+    extra = {},
+  ) =>
+    item(id, ordinal, {
+      type: "command_execution",
+      status,
+      input: "cd /home/harout/app && TOKEN=abc ./gradlew assembleRelease",
+      ...extra,
+    });
+
+  it("says what the live command is for, never the command", () => {
+    const line = runLiveStatus(
+      projection(
+        [run("running")],
+        [
+          bash("done", 1, "completed", { description: "Check the tree" }),
+          bash("live", 2, "running", { description: "build APK" }),
+        ],
+      ),
+    );
+    expect(line).toBe("Running: build APK");
+  });
+
+  it("reads like the server's line: no description, tools, questions", () => {
+    expect(runLiveStatus(projection([run("running")], [bash("live", 1, "running")]))).toBe(
+      "Running a command",
+    );
+    expect(
+      runLiveStatus(
+        projection(
+          [run("running")],
+          [
+            item("tool", 1, {
+              type: "dynamic_tool",
+              status: "running",
+              toolName: "mcp__t3-code__update_work_record",
+              input: {},
+            }),
+          ],
+        ),
+      ),
+    ).toBe("Running: update work record");
+    expect(
+      runLiveStatus(
+        projection(
+          [run("running")],
+          [
+            item("ask", 1, {
+              type: "user_input_request",
+              status: "waiting",
+              requestId: "request-1",
+              questions: [],
+            }),
+          ],
+        ),
+      ),
+    ).toBe("Waiting for your answer");
+  });
+
+  it("is null between steps, for a monitor, an ended run, and another run's open step", () => {
+    expect(
+      runLiveStatus(
+        projection([run("running")], [bash("done", 1, "completed", { description: "x" })]),
+      ),
+    ).toBeNull();
+    expect(
+      runLiveStatus(
+        projection(
+          [run("running")],
+          [bash("mon", 1, "running", { description: "Watch the log", monitor: true })],
+        ),
+      ),
+    ).toBeNull();
+    expect(
+      runLiveStatus(
+        projection([run("completed")], [bash("live", 1, "running", { description: "x" })]),
+      ),
+    ).toBeNull();
+    expect(
+      runLiveStatus(
+        projection(
+          [run("completed", 1), run("running", 2)],
+          [bash("old", 1, "running", { description: "Old step" })],
+        ),
+      ),
+    ).toBeNull();
+    expect(runLiveStatus(projection([], []))).toBeNull();
+  });
+
+  it("hides what the description should not show", () => {
+    const line = runLiveStatus(
+      projection(
+        [run("running")],
+        [bash("live", 1, "running", { description: "Read /home/harout/.ssh/id_ed25519" })],
+      ),
+    );
+    expect(line).toBe("Running: Read id_ed25519");
   });
 });

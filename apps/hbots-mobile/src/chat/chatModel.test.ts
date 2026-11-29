@@ -75,6 +75,37 @@ describe("chatHeaderModel", () => {
     expect(header.stateLabel).toBe("Working");
     expect(header.workingInBackground).toBe(false);
   });
+
+  it("shows what a working bot is doing now, and drops it once the chat is idle", () => {
+    const header = (session: unknown, latestTurn: unknown, liveStatus: string | null) =>
+      chatHeaderModel({
+        bot: null,
+        shell: null,
+        title: "hbots 1.67.72",
+        session: session as never,
+        latestTurn: latestTurn as never,
+        activities: [],
+        providers: [],
+        contextUsage: null,
+        nowMs: Date.parse("2026-11-29T12:00:00.000Z"),
+        liveStatus,
+      });
+    const working = header(
+      { status: "running", activeTurnId: "t1", updatedAt: "2026-11-29T12:00:00.000Z" },
+      { turnId: "t1", state: "running", assistantMessageId: "m1", completedAt: null },
+      "Running: build APK",
+    );
+    expect(working.stateLabel).toBe("Working");
+    expect(working.liveLine).toBe("Running: build APK");
+    expect(header(null, null, "Running: build APK").liveLine).toBeNull();
+    expect(
+      header(
+        { status: "running", activeTurnId: "t1", updatedAt: "2026-11-29T12:00:00.000Z" },
+        { turnId: "t1", state: "running", assistantMessageId: "m1", completedAt: null },
+        null,
+      ).liveLine,
+    ).toBeNull();
+  });
 });
 
 describe("buildChatChips", () => {

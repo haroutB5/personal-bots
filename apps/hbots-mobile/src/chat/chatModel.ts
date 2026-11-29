@@ -49,6 +49,8 @@ export interface ChatHeaderModel {
   readonly thinking: boolean;
   /** No live turn, but the chat's task runs on background work: the dot stays the working colour. */
   readonly workingInBackground: boolean;
+  /** What the bot is doing right now ("Running: build APK"), shown in place of the model. */
+  readonly liveLine: string | null;
 }
 
 export function findChatBot(
@@ -132,6 +134,8 @@ export function chatHeaderModel(input: {
   readonly fallbackBotName?: string | null;
   /** This chat's task waits on background work (`threadIdsWaitingOnBackground`). */
   readonly workingInBackground?: boolean;
+  /** The live run's step, from `runLiveStatus` over the chat's own projection. */
+  readonly liveStatus?: string | null;
 }): ChatHeaderModel {
   const state = deriveConversationState({
     session: input.session,
@@ -168,6 +172,8 @@ export function chatHeaderModel(input: {
     modelLabel: input.bot === null ? null : botActiveModelShortLabel(input.bot, input.providers),
     thinking,
     workingInBackground,
+    // Only while a turn runs: an idle chat's last step is history, not news.
+    liveLine: state === "idle" ? null : (input.liveStatus ?? null),
   };
 }
 

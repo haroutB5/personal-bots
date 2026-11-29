@@ -41,7 +41,11 @@ import {
 } from "@hbots/personal-client/composer/outbox";
 import { hidesBotPreviews } from "@hbots/personal-client/conversation/previewPrivacy";
 import { markChatOpen } from "@hbots/personal-client/bots/unreadChats";
-import { IDLE_RUN_WORK, runWork } from "@hbots/personal-client/conversation/liveWork";
+import {
+  IDLE_RUN_WORK,
+  runLiveStatus,
+  runWork,
+} from "@hbots/personal-client/conversation/liveWork";
 import {
   chatSettingsArchiveInput,
   chatSettingsSheet,
@@ -385,6 +389,10 @@ export function ChatScreen({
     () => (view.projection === null ? IDLE_RUN_WORK : runWork(view.projection)),
     [view.projection],
   );
+  const liveStatus = useMemo(
+    () => (view.projection === null ? null : runLiveStatus(view.projection)),
+    [view.projection],
+  );
   const providerWait = providerWaitState(thread?.session ?? null) !== null;
   const cachedBot = useMemo(
     () =>
@@ -405,6 +413,7 @@ export function ChatScreen({
     nowMs: now,
     fallbackBotName: cachedBot?.name ?? null,
     workingInBackground: cards.workingInBackground,
+    liveStatus,
   });
   const chips = useMemo(
     () =>
@@ -904,6 +913,7 @@ export function ChatScreen({
           accessibilityRole="button"
           accessibilityLabel={[
             header.stateLabel,
+            header.liveLine,
             header.modelLabel,
             header.contextBadge === null ? null : `Context ${header.contextBadge} tokens`,
           ]
@@ -920,7 +930,11 @@ export function ChatScreen({
           />
           <Text style={styles.statusText} numberOfLines={2} maxFontSizeMultiplier={1.3}>
             <Text style={styles.statusState}>{header.stateLabel}</Text>
-            {header.modelLabel === null ? null : ` · ${header.modelLabel}`}
+            {header.liveLine !== null ? (
+              <Text testID="chat-live-status">{` · ${header.liveLine}`}</Text>
+            ) : header.modelLabel === null ? null : (
+              ` · ${header.modelLabel}`
+            )}
           </Text>
           {header.contextBadge === null ? null : (
             <View style={styles.contextMeter}>
