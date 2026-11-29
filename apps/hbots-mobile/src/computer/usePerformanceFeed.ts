@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 
 import {
   EMPTY_FEED,
+  FEED_CONNECT_TIMEOUT_MS,
+  FEED_STALL_MS,
   applyPerformanceEvent,
   createSseReader,
   feedDown,
@@ -25,18 +27,54 @@ export interface FeedRunnerDeps {
   readonly now?: () => number;
   readonly setTimer?: (run: () => void, ms: number) => unknown;
   readonly clearTimer?: (handle: unknown) => void;
+  /** The connect and stall deadlines' timers (default: the same as the retry timer's). */
+  readonly setDeadline?: (run: () => void, ms: number) => unknown;
+  readonly clearDeadline?: (handle: unknown) => void;
 }
 
+class FeedDeadline extends Error {}
+
 /**
- * Keeps one stream open until stopped: frames fold into the feed, and a
- * refused, failed or ended stream marks it down and tries again after a
- * growing wait. Returns the stop function, which also aborts the request.
+ * Keeps one stream open until stopped; a refused, failed, timed out or stalled
+ * stream is marked down and tried again after a growing wait. Returns the stop
+ * function, which also aborts the request.
  */
 export function runPerformanceFeed(deps: FeedRunnerDeps): () => void {
   const now = deps.now ?? Date.now;
   const setTimer = deps.setTimer ?? ((run, ms) => setTimeout(run, ms));
   const clearTimer =
     deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const setDeadline = deps.setDeadline ?? setTimer;
+  const clearDeadline = deps.clearDeadline ?? clearTimer;
+  /** The connect or stall deadline now running, cleared on stop. */
+  let deadline: unknown = null;
+  const disarm = (handle: unknown) => {
+    clearDeadline(handle);
+    if (deadline === handle) deadline = null;
+  };
+  /**
+   * `promise`, or a FeedDeadline after `ms`: then `expire` runs (it aborts the
+   * request), so a fetch or a read that ignores its abort cannot hold the feed.
+   */
+  const within = <T>(promise: Promise<T>, ms: number, expire: () => void): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const handle = setDeadline(() => {
+        if (deadline === handle) deadline = null;
+        expire();
+        reject(new FeedDeadline());
+      }, ms);
+      deadline = handle;
+      promise.then(
+        (value) => {
+          disarm(handle);
+          resolve(value);
+        },
+        (error: unknown) => {
+          disarm(handle);
+          reject(error);
+        },
+      );
+    });
   let stopped = false;
   let failures = 0;
   let controller: AbortController | null = null;
@@ -63,17 +101,23 @@ export function runPerformanceFeed(deps: FeedRunnerDeps): () => void {
       deps.update((feed) => applyPerformanceEvent(feed, event, now()));
     });
     try {
-      const response = await deps.open(current.signal);
+      const response = await within(deps.open(current.signal), FEED_CONNECT_TIMEOUT_MS, () =>
+        current.abort(),
+      );
       if (!response.ok || response.body === null) throw new Error("refused");
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
+      const stalled = () => {
+        current.abort();
+        reader.cancel().catch(() => undefined);
+      };
       for (;;) {
-        const { done, value } = await reader.read();
+        const { done, value } = await within(reader.read(), FEED_STALL_MS, stalled);
         if (done) break;
         sse.push(decoder.decode(value, { stream: true }));
       }
     } catch {
-      // Refused, dropped or aborted: the same retry, unless stopped.
+      // Refused, dropped, timed out, stalled or aborted: the same retry, unless stopped.
     }
     if (controller === current) controller = null;
     retry();
@@ -86,6 +130,7 @@ export function runPerformanceFeed(deps: FeedRunnerDeps): () => void {
     controller = null;
     if (timer !== null) clearTimer(timer);
     timer = null;
+    if (deadline !== null) disarm(deadline);
   };
 }
 

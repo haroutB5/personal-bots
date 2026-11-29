@@ -17,8 +17,21 @@ import * as Schema from "effect/Schema";
 export const PERFORMANCE_STREAM_URL = "/api/personal/performance/stream";
 /** CPU history for the strip: three minutes at one sample every 2 s. */
 export const FEED_HISTORY_SAMPLES = 90;
+/**
+ * The stream as the phone asks for it: `hello` with only the samples the strip
+ * draws, not the server's whole 15 minute ring (a server from before 1.67.71
+ * ignores the query and sends the ring, which the feed trims as before).
+ */
+export const PERFORMANCE_STREAM_REQUEST = `${PERFORMANCE_STREAM_URL}?history=${FEED_HISTORY_SAMPLES}`;
 /** No sample for this long: the numbers on screen are old. */
 export const FEED_STALE_MS = 8_000;
+/** The stream's answer (its headers) must come within this, or the try is given up. */
+export const FEED_CONNECT_TIMEOUT_MS = 15_000;
+/**
+ * Nothing at all on an open stream for this long (the server sends a sample
+ * every 2 s): the link is stuck, so the stream is dropped and opened again.
+ */
+export const FEED_STALL_MS = 10_000;
 
 export interface PerformanceFeed {
   /** "connecting" until the first frame, "down" after the stream failed. */

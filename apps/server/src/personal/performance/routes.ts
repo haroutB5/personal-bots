@@ -12,7 +12,7 @@ import { AuthOrchestrationReadScope, type PerformanceStatics } from "@t3tools/co
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
-import { HttpRouter, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { listBotProviderProcesses } from "../../provider/botProviderProcesses.ts";
 import { ServerConfig } from "../../config.ts";
@@ -31,6 +31,30 @@ import { buildPerformanceSampler, processStartedAt, type BuildSamplerDeps } from
 import type { PerformanceStreamEvent } from "@t3tools/contracts";
 
 export const PERSONAL_PERFORMANCE_STREAM_PATH = "/api/personal/performance/stream";
+
+/**
+ * `?history=N` asks for only the newest N samples in `hello` (the phone draws
+ * 90). The whole ring (15 minutes) is several times that on a slow link, and
+ * the phone waits for `hello` before it shows anything. Without it, or with a
+ * value that is not a whole number, `hello` carries the whole ring as before.
+ */
+export const PERFORMANCE_HELLO_HISTORY_PARAM = "history";
+
+export function helloHistoryLimit(url: string): number | null {
+  const query = url.indexOf("?");
+  if (query === -1) return null;
+  const raw = new URLSearchParams(url.slice(query + 1)).get(PERFORMANCE_HELLO_HISTORY_PARAM);
+  if (raw === null || !/^\d{1,6}$/.test(raw)) return null;
+  return Number(raw);
+}
+
+export function trimHello(
+  event: PerformanceStreamEvent,
+  limit: number | null,
+): PerformanceStreamEvent {
+  if (event.kind !== "hello" || limit === null || event.history.length <= limit) return event;
+  return { ...event, history: limit === 0 ? [] : event.history.slice(-limit) };
+}
 
 export interface PerformanceRouteOptions {
   /** Test seam: build the sampler with fake machine deps. */
@@ -52,6 +76,8 @@ export const makePersonalPerformanceStreamRouteLayer = (options: PerformanceRout
     Effect.gen(function* () {
       // Authenticate before anything else so an anonymous probe learns nothing.
       const session = yield* authenticatePersonalRoute(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const historyLimit = helloHistoryLimit(request.url);
       const sessions = yield* SessionStore;
       const config = yield* Effect.serviceOption(ServerConfig);
       const baseDir = config._tag === "Some" ? config.value.baseDir : undefined;
@@ -109,7 +135,7 @@ export const makePersonalPerformanceStreamRouteLayer = (options: PerformanceRout
       const subscription = active.subscribe((event) => {
         Queue.offerUnsafe(queue, event);
       });
-      Queue.offerUnsafe(queue, subscription.hello);
+      Queue.offerUnsafe(queue, trimHello(subscription.hello, historyLimit));
 
       const encoder = new TextEncoder();
       const events = Stream.fromQueue(queue).pipe(

@@ -71,7 +71,7 @@ import {
 import { authorizationHeaders, authorizedFetch, bearerTokenFetch } from "../authorizedRequest";
 import { wipeOutgoingThread } from "../chat/composerSendModel";
 import { liveViewURLs, type LiveViewURLs } from "../computer/liveViewAccess";
-import { PERFORMANCE_STREAM_URL } from "../computer/performanceFeed";
+import { PERFORMANCE_STREAM_REQUEST } from "../computer/performanceFeed";
 import type { OpenPerformanceStream } from "../computer/usePerformanceFeed";
 import { backoffMs } from "../connection";
 import { classifyFailure } from "../failure";
@@ -636,7 +636,7 @@ export function createNativePersonal(
       }
     },
     openPerformanceStream: async (signal) => {
-      const url = new URL(PERFORMANCE_STREAM_URL, stored.httpBaseUrl).toString();
+      const url = new URL(PERFORMANCE_STREAM_REQUEST, stored.httpBaseUrl).toString();
       const auth = await authorizationHeaders(stored, "GET", url);
       return expoFetch(url, {
         method: "GET",

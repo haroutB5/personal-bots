@@ -20,7 +20,9 @@ import { PersonalBotRepository } from "../PersonalBotRepository.ts";
 import type { PerformanceSampler } from "./performanceSampler.ts";
 import {
   PERSONAL_PERFORMANCE_STREAM_PATH,
+  helloHistoryLimit,
   makePersonalPerformanceStreamRouteLayer,
+  trimHello,
 } from "./routes.ts";
 
 const disposers: Array<() => Promise<void>> = [];
@@ -29,7 +31,10 @@ afterEach(async () => {
   for (const dispose of disposers.splice(0)) await dispose();
 });
 
-const fixture = (watch: Effect.Effect<void, unknown> | undefined = undefined) => {
+const fixture = (
+  watch: Effect.Effect<void, unknown> | undefined = undefined,
+  hello: PerformanceStreamEvent = { kind: "hello" } as unknown as PerformanceStreamEvent,
+) => {
   let revoke: () => void = () => undefined;
   const revoked = new Promise<void>((resolve) => {
     revoke = resolve;
@@ -39,7 +44,7 @@ const fixture = (watch: Effect.Effect<void, unknown> | undefined = undefined) =>
     subscribe: () => {
       counts.subscribed += 1;
       return {
-        hello: { kind: "hello" } as unknown as PerformanceStreamEvent,
+        hello,
         onEvent: () => undefined,
         unsubscribe: () => {
           counts.unsubscribed += 1;
@@ -133,5 +138,59 @@ describe("the performance stream", () => {
     );
     expect(outcome).toBe("errored");
     expect(counts.unsubscribed).toBe(1);
+  });
+});
+
+describe("the hello's history", () => {
+  const ring = Array.from({ length: 450 }, (_, index) => ({ t: index, cpuPct: index % 100 }));
+  const hello = {
+    kind: "hello",
+    statics: {},
+    slow: null,
+    history: ring,
+  } as unknown as PerformanceStreamEvent;
+  const historyOf = (event: PerformanceStreamEvent) =>
+    event.kind === "hello" ? event.history.map((sample) => sample.t) : null;
+
+  it("reads ?history=N, and nothing else, as the number of samples asked for", () => {
+    expect(helloHistoryLimit(PERSONAL_PERFORMANCE_STREAM_PATH)).toBeNull();
+    expect(helloHistoryLimit(`${PERSONAL_PERFORMANCE_STREAM_PATH}?history=90`)).toBe(90);
+    expect(helloHistoryLimit(`${PERSONAL_PERFORMANCE_STREAM_PATH}?x=1&history=0`)).toBe(0);
+    for (const bad of ["-1", "abc", "1e3", "", "9999999", "2.5"]) {
+      expect(helloHistoryLimit(`${PERSONAL_PERFORMANCE_STREAM_PATH}?history=${bad}`)).toBeNull();
+    }
+  });
+
+  it("keeps the newest samples, and the whole ring when nothing (or more) is asked", () => {
+    expect(historyOf(trimHello(hello, 90))).toEqual(ring.slice(-90).map((sample) => sample.t));
+    expect(historyOf(trimHello(hello, 0))).toEqual([]);
+    expect(trimHello(hello, null)).toBe(hello);
+    expect(trimHello(hello, 1_000)).toBe(hello);
+    const sample = { kind: "sample", sample: ring[0] } as unknown as PerformanceStreamEvent;
+    expect(trimHello(sample, 1)).toBe(sample);
+  });
+
+  it("sends a hello with only the asked-for history on the stream", async () => {
+    const { handler, revoke } = fixture(undefined, hello);
+    const read = async (path: string) => {
+      const response = await handler(new Request(`http://t3.test${path}`, { method: "GET" }));
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let text = "";
+      while (!text.endsWith("\n\n")) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      await reader.cancel();
+      return JSON.parse(text.slice("data: ".length)) as { history: Array<{ t: number }> };
+    };
+    const trimmed = await read(`${PERSONAL_PERFORMANCE_STREAM_PATH}?history=90`);
+    expect(trimmed.history.map((sample) => sample.t)).toEqual(
+      ring.slice(-90).map((sample) => sample.t),
+    );
+    const whole = await read(PERSONAL_PERFORMANCE_STREAM_PATH);
+    expect(whole.history).toHaveLength(450);
+    revoke();
   });
 });
