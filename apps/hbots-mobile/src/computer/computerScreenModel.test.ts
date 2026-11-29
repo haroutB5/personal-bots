@@ -41,6 +41,7 @@ import {
   takeProgress,
   takeStep,
   type BrowserStage,
+  type DesktopControl,
   type TakeState,
 } from "./computerScreenModel";
 
@@ -818,15 +819,18 @@ describe("takeProgress", () => {
   const idle: TakeState = { kind: "idle" };
   const pendingBrowser: TakeState = { kind: "pending", source: "browser" };
   const settledBrowser: TakeState = { kind: "settled", source: "browser" };
-  const pendingDesktop: TakeState = { kind: "pending", source: "desktop" };
   const settledDesktop: TakeState = { kind: "settled", source: "desktop" };
+  const off: DesktopControl = { kind: "off" };
+  const takingDesktop: DesktopControl = { kind: "taking" };
+  const onDesktop: DesktopControl = { kind: "on" };
 
   it.each([
-    ["nothing requested", idle, "browser", false, false, false, null],
-    ["a take request in flight", pendingBrowser, "browser", false, true, false, "browser"],
+    ["nothing requested", idle, off, "browser", false, false, false, null],
+    ["a take request in flight", pendingBrowser, off, "browser", false, true, false, "browser"],
     [
       "the take landed and the status shows you",
       pendingBrowser,
+      off,
       "browser",
       true,
       false,
@@ -836,6 +840,7 @@ describe("takeProgress", () => {
     [
       "a settled take while you still control",
       settledBrowser,
+      off,
       "browser",
       true,
       false,
@@ -845,16 +850,18 @@ describe("takeProgress", () => {
     [
       "a settled take after another session took control",
       settledBrowser,
+      off,
       "browser",
       false,
       false,
       false,
       "browser",
     ],
-    ["a desktop take in flight", pendingDesktop, "desktop", false, true, false, "desktop"],
+    ["a desktop take in flight", idle, takingDesktop, "desktop", false, true, false, "desktop"],
     [
-      "a settled desktop take is you controlling the desktop",
-      settledDesktop,
+      "granted desktop control is you controlling the desktop",
+      idle,
+      onDesktop,
       "desktop",
       false,
       false,
@@ -862,8 +869,19 @@ describe("takeProgress", () => {
       "desktop",
     ],
     [
+      "desktop control keeps the desktop on screen even beside a browser take",
+      settledBrowser,
+      onDesktop,
+      "desktop",
+      true,
+      false,
+      true,
+      "desktop",
+    ],
+    [
       "a browser take does not make the desktop yours",
       settledBrowser,
+      off,
       "desktop",
       false,
       false,
@@ -873,22 +891,41 @@ describe("takeProgress", () => {
     [
       "a browser take in flight is not a desktop take",
       pendingBrowser,
+      off,
       "desktop",
       false,
       false,
       false,
       "browser",
     ],
-  ] as const)("%s", (_name, take, shown, youBrowser, taking, youShown, controlSource) => {
-    expect(takeProgress({ take, shown, youBrowser })).toEqual({
-      taking,
-      youShown,
-      controlSource,
-    });
-  });
+    [
+      "a desktop TakeState never stands in for desktop control",
+      settledDesktop,
+      off,
+      "desktop",
+      false,
+      false,
+      false,
+      null,
+    ],
+  ] as const)(
+    "%s",
+    (_name, take, desktopControl, shown, youBrowser, taking, youShown, controlSource) => {
+      expect(takeProgress({ take, shown, youBrowser, desktopControl })).toEqual({
+        taking,
+        youShown,
+        controlSource,
+      });
+    },
+  );
 
   it("enables Take control after a settled take lost to another session", () => {
-    const progress = takeProgress({ take: settledBrowser, shown: "browser", youBrowser: false });
+    const progress = takeProgress({
+      take: settledBrowser,
+      shown: "browser",
+      youBrowser: false,
+      desktopControl: off,
+    });
     expect(
       computerActions({
         shown: "browser",
@@ -1050,6 +1087,8 @@ describe("fullScreenHeader", () => {
     control: { kind: "live" } as const,
     browserDriver: nobody,
     desktopDriver: driver("desktop", "none"),
+    desktopControl: { kind: "off" } as DesktopControl,
+    desktopAvailable: true,
   };
 
   it("never shows Taking control or Hand back when watching browser passively", () => {
@@ -1082,7 +1121,7 @@ describe("fullScreenHeader", () => {
     });
   });
 
-  it("renders watch-only header for Desktop full screen with no Hand back action", () => {
+  it("offers Take control on the Desktop full screen while a bot works or nobody does", () => {
     expect(
       fullScreenHeader({
         ...base,
@@ -1091,8 +1130,37 @@ describe("fullScreenHeader", () => {
       }),
     ).toEqual({
       title: "Ada · Desktop",
-      badgeLabel: "Watch only",
+      badgeLabel: null,
       tone: "live",
+      action: "takeControl",
+    });
+    expect(fullScreenHeader({ ...base, source: "desktop" })).toEqual({
+      title: "Desktop",
+      badgeLabel: null,
+      tone: "watch",
+      action: "takeControl",
+    });
+  });
+
+  it("shows the desktop take pending without Hand back, then Hand back once granted", () => {
+    expect(
+      fullScreenHeader({ ...base, source: "desktop", desktopControl: { kind: "taking" } }),
+    ).toEqual({ title: "Taking control…", badgeLabel: null, tone: "waiting", action: null });
+    expect(
+      fullScreenHeader({ ...base, source: "desktop", desktopControl: { kind: "on" } }),
+    ).toEqual({
+      title: "You're in control",
+      badgeLabel: "Control",
+      tone: "control",
+      action: "handBack",
+    });
+  });
+
+  it("stays watch only on a desktop the server cannot drive", () => {
+    expect(fullScreenHeader({ ...base, source: "desktop", desktopAvailable: false })).toEqual({
+      title: "Desktop",
+      badgeLabel: "Watch only",
+      tone: "watch",
       action: null,
     });
   });
@@ -1106,6 +1174,7 @@ describe("lazy live-view tickets and conditional clock", () => {
       appActive: true,
       inPip: false,
       fullScreen: false,
+      onStage: true,
       shown: "browser" as const,
       isLive: false,
       desktopAvailable: true,
@@ -1116,6 +1185,10 @@ describe("lazy live-view tickets and conditional clock", () => {
     expect(needsLiveViewTicket({ ...idle, shown: "desktop" })).toBe(true);
     expect(needsLiveViewTicket({ ...idle, isLive: true, focused: false })).toBe(false);
     expect(needsLiveViewTicket({ ...idle, isLive: true, focused: false, inPip: true })).toBe(true);
+    // The Stats tab has no stage; full screen still streams over it.
+    expect(needsLiveViewTicket({ ...idle, isLive: true, onStage: false })).toBe(false);
+    expect(needsLiveViewTicket({ ...idle, shown: "desktop", onStage: false })).toBe(false);
+    expect(needsLiveViewTicket({ ...idle, onStage: false, fullScreen: true })).toBe(true);
 
     expect(isTicketFresh(null, 1_000)).toBe(false);
     expect(isTicketFresh(1_000, 1_000 + LIVE_VIEW_TICKET_TTL_MS - 1)).toBe(true);

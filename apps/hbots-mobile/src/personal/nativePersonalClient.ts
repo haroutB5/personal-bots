@@ -3,6 +3,7 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { Persistence } from "@t3tools/client-runtime/platform";
 import { ThreadSnapshotLoader } from "@t3tools/client-runtime/state/threads";
 import * as ExpoCrypto from "expo-crypto";
+import { fetch as expoFetch } from "expo/fetch";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   type ConnectionCatalogEntry,
@@ -63,9 +64,11 @@ import {
   type RestartOutcome,
   type RestartStatus,
 } from "../settings/restartLaptopModel";
-import { authorizedFetch, bearerTokenFetch } from "../authorizedRequest";
+import { authorizationHeaders, authorizedFetch, bearerTokenFetch } from "../authorizedRequest";
 import { wipeOutgoingThread } from "../chat/composerSendModel";
 import { liveViewURLs, type LiveViewURLs } from "../computer/liveViewAccess";
+import { PERFORMANCE_STREAM_URL } from "../computer/performanceFeed";
+import type { OpenPerformanceStream } from "../computer/usePerformanceFeed";
 import { backoffMs } from "../connection";
 import { classifyFailure } from "../failure";
 import { createNativePorts, type NativeBlob } from "../platform/nativePorts";
@@ -175,6 +178,8 @@ export interface NativePersonal {
   readonly shell: ReturnType<typeof createEnvironmentShellAtoms>;
   readonly useProviders: () => ReadonlyArray<ServerProvider>;
   readonly readSystemSummary: () => Promise<PhoneSystemSummary | null>;
+  /** The laptop's live performance stream for the Stats tab; expo/fetch, so the body streams. */
+  readonly openPerformanceStream: OpenPerformanceStream;
   /** Where a server update is; null when the server did not answer. */
   readonly readServerUpdate: () => Promise<ServerUpdate | null>;
   /** The phone link carries the owner's `environment:maintain`, so Settings shows Restart laptop. */
@@ -623,6 +628,15 @@ export function createNativePersonal(
       } finally {
         clearTimeout(timer);
       }
+    },
+    openPerformanceStream: async (signal) => {
+      const url = new URL(PERFORMANCE_STREAM_URL, stored.httpBaseUrl).toString();
+      const auth = await authorizationHeaders(stored, "GET", url);
+      return expoFetch(url, {
+        method: "GET",
+        signal,
+        headers: { ...auth, Accept: "text/event-stream", "Cache-Control": "no-cache" },
+      });
     },
     readServerUpdate: async () => {
       const controller = new AbortController();

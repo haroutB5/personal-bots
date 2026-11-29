@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { NO_MACHINE_EXTRAS } from "./computer/serverStats";
 import {
   buildWidgetFeed,
   FEED_VERSION,
@@ -313,6 +314,8 @@ describe("the widget feed", () => {
             memUsedPct: 36,
             diskFreeGB: 238.4,
             diskTotalGB: 474.9,
+            cpuTempC: null,
+            extras: NO_MACHINE_EXTRAS,
           },
           serverApps: {
             state: "on",

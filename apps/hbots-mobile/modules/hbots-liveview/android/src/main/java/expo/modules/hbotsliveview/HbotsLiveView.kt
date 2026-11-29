@@ -215,6 +215,7 @@ class HbotsLiveView(context: Context, appContext: AppContext) : ExpoView(context
       "FocusChanged" -> {
         val payload = mutableMapOf<String, Any>("editable" to json.optBoolean("editable"))
         if (json.has("field")) payload["field"] = json.optString("field")
+        if (json.has("password")) payload["password"] = json.optBoolean("password")
         if (json.has("seq")) payload["seq"] = json.optInt("seq")
         post { onFocusChanged(payload) }
       }

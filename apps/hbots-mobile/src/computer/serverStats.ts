@@ -15,6 +15,28 @@ import {
 /** While a server part is still starting, ask again this soon so its line appears quickly. */
 export const SERVER_STARTING_POLL_MS = 3_000;
 
+/** Uptime, load, cores and swap: what `top` shows beside CPU and memory. Null where not reported. */
+export interface MachineExtras {
+  readonly uptimeS: number | null;
+  readonly load1: number | null;
+  readonly load5: number | null;
+  readonly load15: number | null;
+  readonly cores: number | null;
+  /** Both null when the machine has no swap. */
+  readonly swapUsedGB: number | null;
+  readonly swapTotalGB: number | null;
+}
+
+export const NO_MACHINE_EXTRAS: MachineExtras = {
+  uptimeS: null,
+  load1: null,
+  load5: null,
+  load15: null,
+  cores: null,
+  swapUsedGB: null,
+  swapTotalGB: null,
+};
+
 export type ServerStats =
   | { readonly state: "starting" }
   | {
@@ -25,6 +47,9 @@ export type ServerStats =
       readonly memUsedPct: number;
       readonly diskFreeGB: number | null;
       readonly diskTotalGB: number | null;
+      /** CPU package temperature; null when the server has none (or an older build). */
+      readonly cpuTempC: number | null;
+      readonly extras: MachineExtras;
     };
 
 export type ServerAppStatus = "down" | "unhealthy" | "starting" | "unknown";
@@ -49,6 +74,8 @@ export type ServerApps =
 
 /** The laptop summary plus the app server. */
 export type PhoneSystemSummary = Omit<SystemSummary, "gamingPc"> & {
+  /** The laptop's uptime, load and swap (all null from an older server). */
+  readonly extras: MachineExtras;
   /** Null: the server sends none (not set up, older build) or nothing fresh. */
   readonly server: ServerStats | null;
   readonly serverApps: ServerApps | null;
@@ -65,6 +92,29 @@ const count = (value: unknown): number | null => {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const nonNegative = (value: unknown): number | null => {
+  const n = num(value);
+  return n === null || n < 0 ? null : n;
+};
+
+/** The extras keys of a summary or its `server` part; a bad or missing one is null. */
+export function parseMachineExtras(raw: Record<string, unknown>): MachineExtras {
+  const cores = num(raw.cores);
+  const swapTotalGB = nonNegative(raw.swapTotalGB);
+  const swapUsedGB = nonNegative(raw.swapUsedGB);
+  const swap = swapTotalGB !== null && swapTotalGB > 0 && swapUsedGB !== null;
+  const uptimeS = nonNegative(raw.uptimeS);
+  return {
+    uptimeS: uptimeS === null ? null : Math.floor(uptimeS),
+    load1: nonNegative(raw.load1),
+    load5: nonNegative(raw.load5),
+    load15: nonNegative(raw.load15),
+    cores: cores !== null && Number.isInteger(cores) && cores > 0 && cores <= 4096 ? cores : null,
+    swapUsedGB: swap ? Math.min(swapUsedGB, swapTotalGB) : null,
+    swapTotalGB: swap ? swapTotalGB : null,
+  };
+}
+
 /** Anything not a clean "starting" or "on" reading is null, so the line is hidden, never half drawn. */
 export function parseServerStats(raw: unknown): ServerStats | null {
   if (!isRecord(raw)) return null;
@@ -80,6 +130,7 @@ export function parseServerStats(raw: unknown): ServerStats | null {
   if (memTotalGB <= 0) return null;
   const diskFreeGB = num(raw.diskFreeGB);
   const diskTotalGB = num(raw.diskTotalGB);
+  const cpuTempC = num(raw.cpuTempC);
   return {
     state: "on",
     cpuPct: clampPercent(cpuPct),
@@ -88,6 +139,8 @@ export function parseServerStats(raw: unknown): ServerStats | null {
     memUsedPct: clampPercent(memUsedPct),
     diskFreeGB: diskFreeGB !== null && diskFreeGB >= 0 ? diskFreeGB : null,
     diskTotalGB: diskTotalGB !== null && diskTotalGB > 0 ? diskTotalGB : null,
+    cpuTempC: cpuTempC !== null && cpuTempC > 0 && cpuTempC < 150 ? cpuTempC : null,
+    extras: parseMachineExtras(raw),
   };
 }
 
@@ -138,6 +191,7 @@ export function parsePhoneSystemSummary(raw: unknown): PhoneSystemSummary | null
   const record = raw as Record<string, unknown>;
   return {
     ...rest,
+    extras: parseMachineExtras(record),
     server: parseServerStats(record.server),
     serverApps: parseServerApps(record.serverApps),
   };
@@ -145,7 +199,7 @@ export function parsePhoneSystemSummary(raw: unknown): PhoneSystemSummary | null
 
 /** The laptop part, in the shared shape the laptop helpers (systemStatParts, machineStatRows) take. */
 export function laptopSummary(summary: PhoneSystemSummary): SystemSummary {
-  const { server: _server, serverApps: _apps, ...laptop } = summary;
+  const { server: _server, serverApps: _apps, extras: _extras, ...laptop } = summary;
   return { ...laptop, gamingPc: null };
 }
 

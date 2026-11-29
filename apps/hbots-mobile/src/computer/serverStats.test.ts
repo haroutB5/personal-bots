@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  NO_MACHINE_EXTRAS,
   laptopSummary,
+  parseMachineExtras,
   parsePhoneSystemSummary,
   parseServerApps,
   parseServerStats,
@@ -198,5 +200,62 @@ describe("the whole phone summary", () => {
     const ready = parsePhoneSystemSummary({ cpuPct: 1, server: ON, serverApps: ALL_UP });
     expect(phonePollDelayMs(ready, 10_000)).toBe(10_000);
     expect(phonePollDelayMs(null, 10_000)).toBe(10_000);
+  });
+});
+
+describe("the machine extras (uptime, load, cores, swap)", () => {
+  it("reads the server's from its part and the laptop's from the top level", () => {
+    const summary = parsePhoneSystemSummary({
+      cpuPct: 4,
+      uptimeS: 3600.7,
+      load1: 0.5,
+      load5: 0.4,
+      load15: 0.3,
+      cores: 16,
+      swapUsedGB: 0,
+      swapTotalGB: 8,
+      server: { ...ON, uptimeS: 86_400, cores: 8, load1: 2, load5: 1, load15: 0.5, cpuTempC: 47 },
+    })!;
+    expect(summary.extras).toEqual({
+      uptimeS: 3600,
+      load1: 0.5,
+      load5: 0.4,
+      load15: 0.3,
+      cores: 16,
+      swapUsedGB: 0,
+      swapTotalGB: 8,
+    });
+    expect(summary.server).toMatchObject({
+      state: "on",
+      cpuTempC: 47,
+      extras: { uptimeS: 86_400, cores: 8, load1: 2, swapTotalGB: null },
+    });
+  });
+
+  it("is all null from an older server", () => {
+    expect(parsePhoneSystemSummary({ cpuPct: 4 })!.extras).toEqual(NO_MACHINE_EXTRAS);
+    expect(parseServerStats(ON)).toMatchObject({ cpuTempC: null, extras: NO_MACHINE_EXTRAS });
+  });
+
+  it("drops values that cannot be right", () => {
+    expect(
+      parseMachineExtras({
+        uptimeS: -1,
+        load1: "high",
+        cores: 2.5,
+        swapUsedGB: 3,
+        swapTotalGB: 0,
+      }),
+    ).toEqual(NO_MACHINE_EXTRAS);
+    expect(parseMachineExtras({ swapUsedGB: 12, swapTotalGB: 8 })).toMatchObject({
+      swapUsedGB: 8,
+      swapTotalGB: 8,
+    });
+    expect(parseServerStats({ ...ON, cpuTempC: 400 })).toMatchObject({ cpuTempC: null });
+  });
+
+  it("keeps the extras out of the shared laptop shape", () => {
+    const summary = parsePhoneSystemSummary({ cpuPct: 4, cores: 8 })!;
+    expect(laptopSummary(summary)).not.toHaveProperty("extras");
   });
 });

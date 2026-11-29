@@ -29,7 +29,10 @@ export interface LiveFrameEvent {
 
 export interface FocusChangedEvent {
   readonly editable: boolean;
+  /** Browser: the focused field's kind ("password", "email", ...). */
   readonly field?: string;
+  /** Desktop: the focused field takes a password. */
+  readonly password?: boolean;
   readonly seq?: number;
 }
 

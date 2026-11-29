@@ -65,7 +65,8 @@ import {
   type DriverBotAvatar,
 } from "./ComputerCards";
 import { ComputerLiveView, type ComputerLiveViewHandle } from "./ComputerLiveView";
-import { MachineStatsCard } from "./MachineStatsCard";
+import { ComputerStatsView } from "./ComputerStatsView";
+import type { StatsMachine } from "./statsView";
 import { fullScreenVisible, inlinePaused, pipEnabled } from "./pipModel";
 import type { FrameSize } from "./pipModel";
 import { useInPip, usePipRequest } from "./usePictureInPicture";
@@ -78,26 +79,40 @@ import {
   computerDotTone,
   computerHeader,
   computerScreenSecure,
+  DESKTOP_CONTROL_OFF,
+  desktopBarView,
+  desktopControlMayStay,
+  desktopControlStep,
   desktopEvents,
   desktopQueue,
+  desktopTakeConfirm,
+  followBotHint,
+  followTarget,
   fullScreenHeader,
   headerPillLabel,
   isTicketFresh,
   liveViewMode,
   needsClockTick,
   needsLiveViewTicket,
+  type ComputerPage,
   pageAddressLabel,
   showBrowserToolbar,
   takeControlView,
   takeProgress,
   takeStep,
   type BrowserStage,
+  type DesktopControl,
+  type DesktopControlEvent,
   type TakeState,
 } from "./computerScreenModel";
+import { superKeyLabel } from "./desktopKeys";
 import type { LiveViewURLs } from "./liveViewAccess";
 
 const NOW_TICK_MS = 5000;
-const AUTO_TAP_GRACE_MS = 3000;
+const PAGES: ReadonlyArray<{ readonly key: ComputerPage; readonly label: string }> = [
+  { key: "live", label: "Live" },
+  { key: "stats", label: "Stats" },
+];
 const FOLLOW_TOAST_MS = 2400;
 
 interface StreamAccess {
@@ -147,7 +162,10 @@ export function ComputerScreen({
   const [tapAt, setTapAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [fullScreenSource, setFullScreenSource] = useState<ComputerSource | null>(null);
+  const [page, setPage] = useState<ComputerPage>("live");
+  const [statsMachine, setStatsMachine] = useState<StatsMachine>("laptop");
   const [take, setTake] = useState<TakeState>({ kind: "idle" });
+  const [desktopControl, setDesktopControl] = useState<DesktopControl>(DESKTOP_CONTROL_OFF);
   const [takeError, setTakeError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [egressBusy, setEgressBusy] = useState(false);
@@ -163,7 +181,6 @@ export function ComputerScreen({
   const [followNotice, setFollowNotice] = useState<string | null>(null);
   const liveRef = useRef<ComputerLiveViewHandle>(null);
   const fullScreenLiveRef = useRef<ComputerLiveViewHandle>(null);
-  const autoGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const followToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hadBrowserControlRef = useRef(false);
   const ticketReqIdRef = useRef(0);
@@ -198,7 +215,6 @@ export function ComputerScreen({
 
   useEffect(() => {
     return () => {
-      if (autoGraceTimerRef.current !== null) clearTimeout(autoGraceTimerRef.current);
       if (followToastTimerRef.current !== null) clearTimeout(followToastTimerRef.current);
     };
   }, []);
@@ -228,7 +244,20 @@ export function ComputerScreen({
     () => browserDriver(status, browserEventList, youBrowser),
     [status, browserEventList, youBrowser],
   );
-  const desktopDriverNow = useMemo(() => desktopDriver(desktopStatus, false), [desktopStatus]);
+  const desktopDriverNow = useMemo(
+    () => desktopDriver(desktopStatus, desktopControl.kind === "on"),
+    [desktopStatus, desktopControl.kind],
+  );
+  // Follow bot follows a bot at work now, never the newest step of a finished run.
+  const follow = useMemo(
+    () =>
+      followTarget({
+        browserDriver: browserDriverNow,
+        desktopDriver: desktopDriverNow,
+        lastAction,
+      }),
+    [browserDriverNow, desktopDriverNow, lastAction],
+  );
   const help = status?.helpRequest ?? null;
   const dialog = status?.dialog ?? null;
   const pause = activeEgressPause(status);
@@ -255,13 +284,13 @@ export function ComputerScreen({
     }
   }, [youBrowser]);
 
-  const progress = takeProgress({ take, shown, youBrowser });
+  const progress = takeProgress({ take, shown, youBrowser, desktopControl });
   const resolved = resolveSource({
     prefs,
     current: shown,
     helpOpen,
     controlSource: progress.controlSource,
-    lastBotAction: lastAction,
+    lastBotAction: follow,
     lastTapAt: tapAt,
     now,
     desktopAvailable,
@@ -270,7 +299,7 @@ export function ComputerScreen({
   useEffect(() => {
     if (resolved === shown) return;
     if (prefs.auto) {
-      const toast = followedToast(shown, resolved, lastAction?.botName ?? null);
+      const toast = followedToast(shown, resolved, follow?.botName ?? null);
       if (toast !== null) {
         // eslint-disable-next-line react/set-state-in-effect -- surface auto-switch toast when resolved source moves
         setFollowNotice(toast);
@@ -282,7 +311,7 @@ export function ComputerScreen({
       }
     }
     setShown(resolved);
-  }, [resolved, shown, prefs.auto, lastAction?.botName]);
+  }, [resolved, shown, prefs.auto, follow?.botName]);
 
   const clockNeeded = needsClockTick({
     focused,
@@ -310,6 +339,9 @@ export function ComputerScreen({
   const otherSource: ComputerSource = shown === "browser" ? "desktop" : "browser";
   const otherDriver = shown === "browser" ? desktopDriverNow : browserDriverNow;
   const { youShown, taking: takingShown } = progress;
+  // The owner holds the PC from another phone or the web app, not from here.
+  const desktopOtherDevice =
+    desktopStatus?.holder?.kind === "user" && desktopControl.kind === "off";
   const queue = desktopQueue({
     browser: status,
     desktop: desktopStatus,
@@ -324,7 +356,7 @@ export function ComputerScreen({
     browserDriver: browserDriverNow,
     desktopDriver: desktopDriverNow,
     youControl: youShown,
-    otherDevice: shown === "browser" && otherDevice,
+    otherDevice: shown === "browser" ? otherDevice : desktopOtherDevice,
   });
   const dotTone = computerDotTone({
     reachable,
@@ -359,16 +391,47 @@ export function ComputerScreen({
     );
   }, []);
   const isFullScreen = fullScreenSource !== null;
+  // The Stats tab unmounts the stage, so nothing streams behind it.
   const streaming = isFullScreen
     ? fullScreenSource === "desktop"
       ? desktopAvailable
       : control.kind === "live"
-    : shown === "browser"
-      ? reachable && stage.kind !== "idle" && isLive
-      : desktopAvailable;
+    : page !== "live"
+      ? false
+      : shown === "browser"
+        ? reachable && stage.kind !== "idle" && isLive
+        : desktopAvailable;
   const inPip = useInPip();
   usePipRequest(pipEnabled({ streaming, focused, appActive, inPip }), frameSize);
   const liveActive = !inlinePaused({ focused, appActive, fullScreen: isFullScreen, inPip });
+
+  const stepDesktop = useCallback((event: DesktopControlEvent) => {
+    setDesktopControl((current) => desktopControlStep(current, event));
+  }, []);
+  const desktopMayStay = desktopControlMayStay({
+    focused,
+    appActive,
+    inPip,
+    desktopAvailable,
+    desktopOnScreen: (page === "live" && shown === "desktop") || fullScreenSource === "desktop",
+  });
+  // Another tab, the background, picture-in-picture or the browser closes the
+  // desktop socket, which hands control back on the PC: forget it here too.
+  if (!desktopMayStay && desktopControl.kind !== "off") setDesktopControl(DESKTOP_CONTROL_OFF);
+  // Full screen and the stage each have their own socket: the one that opens
+  // asks for control again, so show it as pending until the PC says yes.
+  const [desktopSocketFull, setDesktopSocketFull] = useState(isFullScreen);
+  if (desktopSocketFull !== isFullScreen) {
+    setDesktopSocketFull(isFullScreen);
+    if (desktopControl.kind === "on") setDesktopControl({ kind: "taking" });
+  }
+  const desktopSurfaceControl = useCallback(
+    (on: boolean, detail?: string) =>
+      stepDesktop({ kind: "server", on, ...(detail === undefined ? {} : { detail }) }),
+    [stepDesktop],
+  );
+  const desktopSurfaceClosed = useCallback(() => stepDesktop({ kind: "dropped" }), [stepDesktop]);
+  const superLabel = superKeyLabel(desktopStatus?.stopHotkey);
 
   // Lazy, expiry-aware WebSocket ticket minting with atomic { urls, epoch } updates.
   const needTicket = needsLiveViewTicket({
@@ -377,6 +440,7 @@ export function ComputerScreen({
     appActive,
     inPip,
     fullScreen: isFullScreen,
+    onStage: page === "live",
     shown,
     isLive,
     desktopAvailable,
@@ -442,15 +506,27 @@ export function ComputerScreen({
     setTapAt(Date.now());
   };
 
+  // Turning Follow bot on moves to a working bot at once; no tap grace, or the
+  // switch looks like it did nothing.
   const toggleAuto = () => {
     setPrefs((current) => ({ auto: !current.auto, pinned: shown }));
-    setTapAt(Date.now());
-    if (autoGraceTimerRef.current !== null) clearTimeout(autoGraceTimerRef.current);
-    autoGraceTimerRef.current = setTimeout(() => {
-      autoGraceTimerRef.current = null;
-      setNow(Date.now());
-    }, AUTO_TAP_GRACE_MS + 100);
+    setTapAt(null);
   };
+
+  const takeDesktop = () => {
+    setActionError(null);
+    const confirm = desktopTakeConfirm(desktopDriverNow);
+    if (confirm === null) {
+      stepDesktop({ kind: "take" });
+      return;
+    }
+    Alert.alert(confirm.title, confirm.message, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Take control", style: "destructive", onPress: () => stepDesktop({ kind: "take" }) },
+    ]);
+  };
+
+  const handBackDesktop = () => stepDesktop({ kind: "handBack" });
 
   const takeControl = async () => {
     setTakeError(null);
@@ -598,7 +674,21 @@ export function ComputerScreen({
     control,
     browserDriver: browserDriverNow,
     desktopDriver: desktopDriverNow,
+    desktopControl,
+    desktopAvailable,
   });
+  const desktopBar = desktopBarView({
+    control: desktopControl,
+    focusedTitle: desktopStatus?.focusedWindow?.title ?? null,
+    takeDisabled: !reachable || !desktopAvailable,
+  });
+  const followHint = followBotHint({
+    prefs,
+    shown,
+    target: follow,
+    inControl: progress.controlSource !== null,
+  });
+  const following = prefs.auto && follow !== null;
   const statusPillLabel = headerPillLabel({
     reachable,
     headerTone: header.tone,
@@ -627,326 +717,426 @@ export function ComputerScreen({
         <Text style={styles.subtitle} numberOfLines={1} maxFontSizeMultiplier={1.3}>
           {header.text}
         </Text>
+        <View style={styles.pageTabs} accessibilityRole="tablist">
+          {PAGES.map((item) => {
+            const selected = page === item.key;
+            return (
+              <Pressable
+                key={item.key}
+                accessibilityRole="tab"
+                accessibilityState={{ selected }}
+                onPress={() => setPage(item.key)}
+                style={styles.pageTab}
+              >
+                <Text
+                  style={[styles.pageTabText, selected ? styles.pageTabTextActive : null]}
+                  maxFontSizeMultiplier={1.3}
+                >
+                  {item.label}
+                </Text>
+                <View style={[styles.pageTabLine, selected ? styles.pageTabLineActive : null]} />
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
 
       <ScrollView
         contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 32 }]}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={styles.sourceBar}>
-          <View style={styles.segmentTrack} accessibilityRole="tablist">
-            {(["browser", "desktop"] as const).map((source) => {
-              const selected = shown === source;
-              const unavailable = source === "desktop" && !desktopAvailable;
-              const Icon = source === "browser" ? IconWorld : IconDeviceLaptop;
-              const sourceDriver = source === "browser" ? browserDriverNow : desktopDriverNow;
-              const sourceBot =
-                sourceDriver.state === "using" ? avatarFor(sourceDriver.botId) : undefined;
-              return (
-                <Pressable
-                  key={source}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected, disabled: unavailable }}
-                  disabled={unavailable || !reachable}
-                  onPress={() => selectSource(source)}
+        {page === "stats" ? (
+          <ComputerStatsView
+            native={native}
+            machine={statsMachine}
+            onMachine={setStatsMachine}
+            active={focused && appActive && !isFullScreen}
+          />
+        ) : (
+          <>
+            <View style={styles.sourceBar}>
+              <View style={styles.segmentTrack} accessibilityRole="tablist">
+                {(["browser", "desktop"] as const).map((source) => {
+                  const selected = shown === source;
+                  const unavailable = source === "desktop" && !desktopAvailable;
+                  const Icon = source === "browser" ? IconWorld : IconDeviceLaptop;
+                  const sourceDriver = source === "browser" ? browserDriverNow : desktopDriverNow;
+                  const sourceBot =
+                    sourceDriver.state === "using" ? avatarFor(sourceDriver.botId) : undefined;
+                  return (
+                    <Pressable
+                      key={source}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected, disabled: unavailable }}
+                      disabled={unavailable || !reachable}
+                      onPress={() => selectSource(source)}
+                      style={[
+                        styles.segmentTab,
+                        selected ? styles.segmentTabActive : null,
+                        unavailable || !reachable ? styles.disabled : null,
+                      ]}
+                    >
+                      {sourceBot !== undefined ? (
+                        <BotAvatar
+                          shape={sourceBot.shape}
+                          color={sourceBot.color}
+                          size={17}
+                          label=""
+                        />
+                      ) : (
+                        <Icon size={16} color={selected ? tokens.text : tokens.textSecondary} />
+                      )}
+                      <Text
+                        style={[styles.segmentText, selected ? styles.segmentTextActive : null]}
+                      >
+                        {source === "browser" ? "Browser" : "Desktop"}
+                      </Text>
+                      {sourceDriver.state === "using" && sourceBot === undefined ? (
+                        <View style={styles.segmentLiveDot} />
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <Pressable
+                accessibilityRole="switch"
+                accessibilityLabel="Follow bot"
+                accessibilityHint="Switches between Browser and Desktop to where a bot is working"
+                accessibilityState={{ checked: prefs.auto }}
+                onPress={toggleAuto}
+                style={[styles.autoButton, prefs.auto ? styles.autoButtonOn : null]}
+              >
+                <View
                   style={[
-                    styles.segmentTab,
-                    selected ? styles.segmentTabActive : null,
-                    unavailable || !reachable ? styles.disabled : null,
+                    styles.autoDot,
+                    prefs.auto ? styles.autoDotOn : null,
+                    following ? styles.autoDotFollowing : null,
                   ]}
-                >
-                  {sourceBot !== undefined ? (
-                    <BotAvatar shape={sourceBot.shape} color={sourceBot.color} size={17} label="" />
-                  ) : (
-                    <Icon size={16} color={selected ? tokens.text : tokens.textSecondary} />
-                  )}
-                  <Text style={[styles.segmentText, selected ? styles.segmentTextActive : null]}>
-                    {source === "browser" ? "Browser" : "Desktop"}
-                  </Text>
-                  {sourceDriver.state === "using" && sourceBot === undefined ? (
-                    <View style={styles.segmentLiveDot} />
-                  ) : null}
-                </Pressable>
-              );
-            })}
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: prefs.auto }}
-            onPress={toggleAuto}
-            style={[styles.autoButton, prefs.auto ? styles.autoButtonOn : null]}
-          >
-            <View style={[styles.autoDot, prefs.auto ? styles.autoDotOn : null]} />
-            <Text style={[styles.autoText, prefs.auto ? styles.autoTextOn : null]}>Auto</Text>
-          </Pressable>
-        </View>
-
-        {followNotice !== null ? (
-          <View style={styles.followToast}>
-            <Text style={styles.followToastText} numberOfLines={1}>
-              {followNotice}
-            </Text>
-          </View>
-        ) : null}
-
-        {pause !== null ? (
-          <SensitiveCard
-            botName={pause.botName}
-            sources={pause.sources}
-            destination={pause.destination}
-            canDecide
-            busy={egressBusy}
-            error={egressError}
-            onAllow={() => void decideEgress("approve")}
-            onRefuse={() => void decideEgress("refuse")}
-            onTakeControl={() => void takeControl()}
-          />
-        ) : help !== null ? (
-          <HelpCard
-            botName={help.botName}
-            body={helpBody(helpKind(status), helpOrigin(status), help.botName, help.reason)}
-            timeText={askedText(help.requestedAt, now)}
-            takeDisabled={actions.takeDisabled}
-            onTakeControl={() => void takeControl()}
-            onOpenChat={() => openChat(help.botId, help.threadId)}
-          />
-        ) : null}
-
-        {dialog !== null && shown === "browser" ? (
-          <PageDialogCard
-            dialog={dialog}
-            inControl={youBrowser}
-            onAnswer={answerDialog}
-            onTakeControl={help === null && pause === null ? () => void takeControl() : undefined}
-          />
-        ) : null}
-
-        <View style={[styles.stage, youShown ? styles.stageControl : null]}>
-          {shown === "browser" ? (
-            isLive ? (
-              <View>
-                <ComputerLiveView
-                  ref={liveRef}
-                  mode="browser"
-                  url={urls?.browser ?? null}
-                  interactive={youBrowser}
-                  onPasswordField={passwordField}
-                  fullScreen={false}
-                  paused={!liveActive}
-                  attemptKey={urlEpoch}
-                  syncViewport={false}
-                  onFrameSize={handleFrameSize}
-                  onNeedsURL={refreshURLs}
                 />
-                {youBrowser ? null : (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Open browser full screen"
-                    onPress={() => openFullScreen("browser")}
-                    style={StyleSheet.absoluteFill}
-                  />
-                )}
+                <Text
+                  style={[styles.autoText, prefs.auto ? styles.autoTextOn : null]}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
+                >
+                  Follow bot
+                </Text>
+              </Pressable>
+            </View>
+
+            {followNotice !== null ? (
+              <View style={styles.followToast}>
+                <Text style={styles.followToastText} numberOfLines={1}>
+                  {followNotice}
+                </Text>
               </View>
             ) : (
-              <StagePlaceholder
-                stage={stage}
-                canClose={toolbar.canClose}
-                onTakeControl={status !== null ? () => void takeControl() : undefined}
-                onCloseBrowser={() => void stop()}
+              <Text style={styles.followHint} numberOfLines={1} maxFontSizeMultiplier={1.3}>
+                {followHint}
+              </Text>
+            )}
+
+            {pause !== null ? (
+              <SensitiveCard
+                botName={pause.botName}
+                sources={pause.sources}
+                destination={pause.destination}
+                canDecide
+                busy={egressBusy}
+                error={egressError}
+                onAllow={() => void decideEgress("approve")}
+                onRefuse={() => void decideEgress("refuse")}
+                onTakeControl={() => void takeControl()}
               />
-            )
-          ) : desktopAvailable ? (
-            <View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Open desktop full screen"
-                onPress={() => openFullScreen("desktop")}
-              >
-                <ComputerLiveView
-                  mode="desktop"
-                  url={urls?.desktop ?? null}
-                  interactive={false}
-                  fullScreen={false}
-                  paused={!liveActive}
-                  attemptKey={urlEpoch}
-                  syncViewport={false}
-                  onFrameSize={handleFrameSize}
-                  onNeedsURL={refreshURLs}
-                />
-              </Pressable>
-              <View style={styles.desktopBar}>
-                <IconFocus2 size={15} color={tokens.textSecondary} />
-                <Text style={styles.desktopBarText} numberOfLines={1}>
-                  {desktopStatus?.focusedWindow?.title ?? "Desktop · watch only on phone"}
-                </Text>
+            ) : help !== null ? (
+              <HelpCard
+                botName={help.botName}
+                body={helpBody(helpKind(status), helpOrigin(status), help.botName, help.reason)}
+                timeText={askedText(help.requestedAt, now)}
+                takeDisabled={actions.takeDisabled}
+                onTakeControl={() => void takeControl()}
+                onOpenChat={() => openChat(help.botId, help.threadId)}
+              />
+            ) : null}
+
+            {dialog !== null && shown === "browser" ? (
+              <PageDialogCard
+                dialog={dialog}
+                inControl={youBrowser}
+                onAnswer={answerDialog}
+                onTakeControl={
+                  help === null && pause === null ? () => void takeControl() : undefined
+                }
+              />
+            ) : null}
+
+            <View style={[styles.stage, youShown ? styles.stageControl : null]}>
+              {shown === "browser" ? (
+                isLive ? (
+                  <View>
+                    <ComputerLiveView
+                      ref={liveRef}
+                      mode="browser"
+                      url={urls?.browser ?? null}
+                      interactive={youBrowser}
+                      onPasswordField={passwordField}
+                      fullScreen={false}
+                      paused={!liveActive}
+                      attemptKey={urlEpoch}
+                      syncViewport={false}
+                      onFrameSize={handleFrameSize}
+                      onNeedsURL={refreshURLs}
+                    />
+                    {youBrowser ? null : (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Open browser full screen"
+                        onPress={() => openFullScreen("browser")}
+                        style={StyleSheet.absoluteFill}
+                      />
+                    )}
+                  </View>
+                ) : (
+                  <StagePlaceholder
+                    stage={stage}
+                    canClose={toolbar.canClose}
+                    onTakeControl={status !== null ? () => void takeControl() : undefined}
+                    onCloseBrowser={() => void stop()}
+                  />
+                )
+              ) : desktopAvailable ? (
+                <View>
+                  <View>
+                    <ComputerLiveView
+                      mode="desktop"
+                      url={urls?.desktop ?? null}
+                      interactive={desktopControl.kind === "on" && !isFullScreen}
+                      controlWanted={desktopControl.kind !== "off" && !isFullScreen}
+                      onControl={desktopSurfaceControl}
+                      onClosed={isFullScreen ? undefined : desktopSurfaceClosed}
+                      onPasswordField={passwordField}
+                      superLabel={superLabel}
+                      fullScreen={false}
+                      paused={!liveActive}
+                      attemptKey={urlEpoch}
+                      syncViewport={false}
+                      onFrameSize={handleFrameSize}
+                      onNeedsURL={refreshURLs}
+                    />
+                    {desktopControl.kind === "off" ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Open desktop full screen"
+                        onPress={() => openFullScreen("desktop")}
+                        style={StyleSheet.absoluteFill}
+                      />
+                    ) : null}
+                  </View>
+                  <View style={styles.desktopBar}>
+                    {desktopControl.kind === "taking" ? (
+                      <ActivityIndicator size="small" color={tokens.textSecondary} />
+                    ) : (
+                      <IconFocus2
+                        size={15}
+                        color={desktopControl.kind === "on" ? tokens.info : tokens.textSecondary}
+                      />
+                    )}
+                    <Text style={styles.desktopBarText} numberOfLines={1}>
+                      {desktopBar.text}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={desktopBar.actionLabel}
+                      disabled={desktopBar.actionDisabled}
+                      onPress={desktopBar.action === "take" ? takeDesktop : handBackDesktop}
+                      style={[
+                        desktopBar.action === "take"
+                          ? styles.desktopTakeButton
+                          : styles.desktopBackButton,
+                        desktopBar.actionDisabled ? styles.disabled : null,
+                      ]}
+                    >
+                      <Text
+                        style={
+                          desktopBar.action === "take"
+                            ? styles.desktopTakeText
+                            : styles.desktopBackText
+                        }
+                        numberOfLines={1}
+                      >
+                        {desktopBar.actionLabel}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Open desktop full screen"
+                      onPress={() => openFullScreen("desktop")}
+                      style={styles.desktopExpandButton}
+                    >
+                      <IconMaximize size={16} color={tokens.text} />
+                    </Pressable>
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.placeholder}>
+                  <View style={styles.placeholderBadge}>
+                    <IconDeviceLaptop size={22} color={tokens.textSecondary} />
+                  </View>
+                  <Text style={styles.placeholderText}>
+                    The live view needs the bots server on Windows or Omarchy.
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            {browserToolbarVisible ? (
+              <View style={styles.toolbar}>
+                <View style={styles.addressBox}>
+                  {toolbar.secure ? (
+                    <IconLock size={14} color={tokens.working} />
+                  ) : (
+                    <IconWorld size={14} color={tokens.textSecondary} />
+                  )}
+                  {toolbar.editable ? (
+                    <TextInput
+                      style={styles.addressInput}
+                      value={address}
+                      onChangeText={setAddress}
+                      onSubmitEditing={submitAddress}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      keyboardType="url"
+                      returnKeyType="go"
+                      placeholder="Type a URL"
+                      placeholderTextColor={tokens.textTertiary}
+                    />
+                  ) : (
+                    <Text style={styles.addressText} numberOfLines={1}>
+                      {pageAddressLabel(status)}
+                    </Text>
+                  )}
+                </View>
+                {toolbar.canReload ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Reload"
+                    onPress={sendReload}
+                    style={styles.toolButton}
+                  >
+                    <IconRefresh size={18} color={tokens.text} />
+                  </Pressable>
+                ) : null}
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Open desktop full screen"
-                  onPress={() => openFullScreen("desktop")}
-                  style={styles.desktopExpandButton}
+                  accessibilityLabel="Open browser full screen"
+                  disabled={!isLive}
+                  onPress={() => openFullScreen("browser")}
+                  style={[styles.toolButton, !isLive ? styles.disabled : null]}
                 >
-                  <IconMaximize size={16} color={tokens.text} />
+                  <IconMaximize size={18} color={tokens.text} />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Browser options"
+                  onPress={() => setOptionsOpen(true)}
+                  style={styles.toolButton}
+                >
+                  <IconDots size={18} color={tokens.textSecondary} />
                 </Pressable>
               </View>
-            </View>
-          ) : (
-            <View style={styles.placeholder}>
-              <View style={styles.placeholderBadge}>
-                <IconDeviceLaptop size={22} color={tokens.textSecondary} />
-              </View>
-              <Text style={styles.placeholderText}>
-                The live view needs the bots server on Windows or Omarchy.
-              </Text>
-            </View>
-          )}
-        </View>
-
-        {browserToolbarVisible ? (
-          <View style={styles.toolbar}>
-            <View style={styles.addressBox}>
-              {toolbar.secure ? (
-                <IconLock size={14} color={tokens.working} />
-              ) : (
-                <IconWorld size={14} color={tokens.textSecondary} />
-              )}
-              {toolbar.editable ? (
-                <TextInput
-                  style={styles.addressInput}
-                  value={address}
-                  onChangeText={setAddress}
-                  onSubmitEditing={submitAddress}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="url"
-                  returnKeyType="go"
-                  placeholder="Type a URL"
-                  placeholderTextColor={tokens.textTertiary}
-                />
-              ) : (
-                <Text style={styles.addressText} numberOfLines={1}>
-                  {pageAddressLabel(status)}
-                </Text>
-              )}
-            </View>
-            {toolbar.canReload ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Reload"
-                onPress={sendReload}
-                style={styles.toolButton}
-              >
-                <IconRefresh size={18} color={tokens.text} />
-              </Pressable>
             ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Open browser full screen"
-              disabled={!isLive}
-              onPress={() => openFullScreen("browser")}
-              style={[styles.toolButton, !isLive ? styles.disabled : null]}
-            >
-              <IconMaximize size={18} color={tokens.text} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Browser options"
-              onPress={() => setOptionsOpen(true)}
-              style={styles.toolButton}
-            >
-              <IconDots size={18} color={tokens.textSecondary} />
-            </Pressable>
-          </View>
-        ) : null}
 
-        {showDriverCard ? (
-          <DriverCard
-            title={driverTitle(shownDriver, shown === "desktop" ? "Desktop" : "Brave")}
-            line={driverLine({
-              driver: shownDriver,
-              events: shown === "desktop" ? desktopEventList : browserEventList,
-              now,
-            })}
-            state={shownDriver.state}
-            bot={avatarFor(shownDriver.botId)}
-            queue={queue}
-            onOpenChat={
-              shownDriver.threadId !== null && shownDriver.botId !== null
-                ? () => openChat(shownDriver.botId, shownDriver.threadId)
-                : undefined
-            }
-            footer={
-              shown === "browser" ? (
+            {showDriverCard ? (
+              <DriverCard
+                title={driverTitle(shownDriver, shown === "desktop" ? "Desktop" : "Brave")}
+                line={driverLine({
+                  driver: shownDriver,
+                  events: shown === "desktop" ? desktopEventList : browserEventList,
+                  now,
+                })}
+                state={shownDriver.state}
+                bot={avatarFor(shownDriver.botId)}
+                queue={queue}
+                onOpenChat={
+                  shownDriver.threadId !== null && shownDriver.botId !== null
+                    ? () => openChat(shownDriver.botId, shownDriver.threadId)
+                    : undefined
+                }
+                footer={
+                  shown === "browser" ? (
+                    <ComputerActions
+                      inControl={false}
+                      canTake
+                      takeDisabled={actions.takeDisabled}
+                      takeLabel={otherDevice ? "Take it here" : "Take control"}
+                      handBackLabel="Hand back"
+                      onTake={() => void takeControl()}
+                      onHandBack={() => void handBack()}
+                      stopLabel={null}
+                      onStop={() => void stop()}
+                      busy={stopBusy}
+                    />
+                  ) : (
+                    <ComputerActions
+                      inControl={false}
+                      canTake={actions.canTake}
+                      takeDisabled={actions.takeDisabled}
+                      takeLabel={desktopOtherDevice ? "Take it here" : "Take control"}
+                      handBackLabel="Hand back"
+                      onTake={takeDesktop}
+                      onHandBack={handBackDesktop}
+                      stopLabel={actions.stopLabel}
+                      onStop={() => void stop()}
+                      busy={stopBusy}
+                    />
+                  )
+                }
+              />
+            ) : !nothingOnScreen && shown === "desktop" && youShown ? (
+              <QueueCard queue={queue} />
+            ) : !nothingOnScreen && youBrowser ? (
+              <>
                 <ComputerActions
-                  inControl={false}
+                  inControl
                   canTake
                   takeDisabled={actions.takeDisabled}
-                  takeLabel={otherDevice ? "Take it here" : "Take control"}
-                  handBackLabel="Hand back"
+                  handBackLabel={
+                    queue.paused !== null && queue.paused.botName.length <= 14
+                      ? `Hand back to ${queue.paused.botName}`
+                      : "Hand back"
+                  }
                   onTake={() => void takeControl()}
                   onHandBack={() => void handBack()}
                   stopLabel={null}
                   onStop={() => void stop()}
                   busy={stopBusy}
                 />
-              ) : actions.stopLabel === null ? null : (
-                <ComputerActions
-                  inControl={false}
-                  canTake={false}
-                  takeDisabled
-                  handBackLabel="Hand back"
-                  onTake={() => undefined}
-                  onHandBack={() => undefined}
-                  stopLabel={actions.stopLabel}
-                  onStop={() => void stop()}
-                  busy={stopBusy}
-                />
-              )
-            }
-          />
-        ) : !nothingOnScreen && youBrowser ? (
-          <>
-            <ComputerActions
-              inControl
-              canTake
-              takeDisabled={actions.takeDisabled}
-              handBackLabel={
-                queue.paused !== null && queue.paused.botName.length <= 14
-                  ? `Hand back to ${queue.paused.botName}`
-                  : "Hand back"
-              }
-              onTake={() => void takeControl()}
-              onHandBack={() => void handBack()}
-              stopLabel={null}
-              onStop={() => void stop()}
-              busy={stopBusy}
-            />
-            <QueueCard queue={queue} />
+                <QueueCard queue={queue} />
+              </>
+            ) : null}
+
+            {!nothingOnScreen && otherDriver.state === "using" ? (
+              <DriverCard
+                title={otherDriver.botName ?? "A bot"}
+                line={`${driverLine({
+                  driver: otherDriver,
+                  events: otherSource === "desktop" ? desktopEventList : browserEventList,
+                  now,
+                })} · in the background`}
+                state="using"
+                bot={avatarFor(otherDriver.botId)}
+                onPress={() => selectSource(otherSource)}
+              />
+            ) : null}
+
+            {takeError !== null || actionError !== null || urlError !== null ? (
+              <Text style={styles.error} maxFontSizeMultiplier={1.4}>
+                {takeError ?? actionError ?? urlError}
+              </Text>
+            ) : null}
+
+            <ActivityCard events={events} limit={5} onSeeAll={() => setActivityOpen(true)} />
           </>
-        ) : null}
-
-        {!nothingOnScreen && otherDriver.state === "using" ? (
-          <DriverCard
-            title={otherDriver.botName ?? "A bot"}
-            line={`${driverLine({
-              driver: otherDriver,
-              events: otherSource === "desktop" ? desktopEventList : browserEventList,
-              now,
-            })} · in the background`}
-            state="using"
-            bot={avatarFor(otherDriver.botId)}
-            onPress={() => selectSource(otherSource)}
-          />
-        ) : null}
-
-        {takeError !== null || actionError !== null || urlError !== null ? (
-          <Text style={styles.error} maxFontSizeMultiplier={1.4}>
-            {takeError ?? actionError ?? urlError}
-          </Text>
-        ) : null}
-
-        <MachineStatsCard native={native} />
-
-        <ActivityCard events={events} limit={5} onSeeAll={() => setActivityOpen(true)} />
+        )}
       </ScrollView>
 
       <Modal
@@ -990,7 +1180,7 @@ export function ComputerScreen({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Hand back"
-                onPress={() => void handBack()}
+                onPress={() => (modalSource === "desktop" ? handBackDesktop() : void handBack())}
                 style={styles.handBack}
               >
                 <Text style={styles.primaryButtonText}>Hand back</Text>
@@ -999,9 +1189,16 @@ export function ComputerScreen({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Take control"
-                disabled={actions.takeDisabled}
-                onPress={() => void takeControl()}
-                style={[styles.handBack, actions.takeDisabled ? styles.disabled : null]}
+                disabled={
+                  modalSource === "desktop" ? desktopBar.actionDisabled : actions.takeDisabled
+                }
+                onPress={() => (modalSource === "desktop" ? takeDesktop() : void takeControl())}
+                style={[
+                  styles.handBack,
+                  (modalSource === "desktop" ? desktopBar.actionDisabled : actions.takeDisabled)
+                    ? styles.disabled
+                    : null,
+                ]}
               >
                 <Text style={styles.primaryButtonText}>Take control</Text>
               </Pressable>
@@ -1060,7 +1257,12 @@ export function ComputerScreen({
               ref={fullScreenLiveRef}
               mode="desktop"
               url={urls?.desktop ?? null}
-              interactive={false}
+              interactive={desktopControl.kind === "on"}
+              controlWanted={desktopControl.kind !== "off"}
+              onControl={desktopSurfaceControl}
+              onClosed={desktopSurfaceClosed}
+              onPasswordField={passwordField}
+              superLabel={superLabel}
               fullScreen
               paused={!appActive}
               attemptKey={urlEpoch}
@@ -1334,7 +1536,25 @@ const styles = StyleSheet.create({
   },
   statusDot: { width: 7, height: 7, borderRadius: 4 },
   statusPillText: { color: tokens.text, fontSize: 12, fontWeight: "600" },
-  body: { paddingHorizontal: 16, paddingTop: 6, gap: 12 },
+  body: { paddingHorizontal: 16, paddingTop: 12, gap: 12 },
+  pageTabs: {
+    flexDirection: "row",
+    gap: 20,
+    marginTop: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: tokens.border,
+  },
+  pageTab: { minHeight: 40, justifyContent: "flex-end", paddingHorizontal: 2 },
+  pageTabText: {
+    color: tokens.textSecondary,
+    fontSize: 15,
+    fontWeight: "600",
+    paddingBottom: 8,
+    textAlign: "center",
+  },
+  pageTabTextActive: { color: tokens.text },
+  pageTabLine: { height: 2, borderRadius: 1, backgroundColor: "transparent", marginBottom: -1 },
+  pageTabLineActive: { backgroundColor: tokens.text },
   sourceBar: { flexDirection: "row", gap: 8, alignItems: "center" },
   segmentTrack: {
     flex: 1,
@@ -1374,8 +1594,17 @@ const styles = StyleSheet.create({
     backgroundColor: tokens.bg,
   },
   autoButtonOn: { borderColor: tokens.borderStrong, backgroundColor: tokens.surface },
-  autoDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: tokens.textTertiary },
-  autoDotOn: { backgroundColor: tokens.working },
+  autoDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    borderColor: tokens.textTertiary,
+    backgroundColor: "transparent",
+  },
+  autoDotOn: { backgroundColor: tokens.text, borderColor: tokens.text },
+  autoDotFollowing: { backgroundColor: tokens.working, borderColor: tokens.working },
+  followHint: { color: tokens.textTertiary, fontSize: 12, marginTop: -4, paddingHorizontal: 2 },
   autoText: { color: tokens.textSecondary, fontSize: 13, fontWeight: "500" },
   autoTextOn: { color: tokens.text, fontWeight: "600" },
   followToast: {
@@ -1461,6 +1690,26 @@ const styles = StyleSheet.create({
     backgroundColor: tokens.surface,
   },
   desktopBarText: { flex: 1, color: tokens.textSecondary, fontSize: 12 },
+  desktopTakeButton: {
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: tokens.primary,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  desktopTakeText: { color: tokens.primaryText, fontSize: 13, fontWeight: "600" },
+  desktopBackButton: {
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: tokens.borderStrong,
+    backgroundColor: tokens.fillMuted,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  desktopBackText: { color: tokens.text, fontSize: 13, fontWeight: "600" },
   desktopExpandButton: {
     width: 34,
     height: 34,

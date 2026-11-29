@@ -1,6 +1,17 @@
-import type { PersonalBrowserInputMessage } from "@t3tools/contracts";
+import type {
+  PersonalBrowserInputMessage,
+  PersonalDesktopModifier,
+  PersonalDesktopViewInput,
+} from "@t3tools/contracts";
 import { fitFrame } from "@hbots/personal-client/computer/computerModel";
-import { IconArrowLeft, IconKeyboard } from "../ui/icons";
+import {
+  IconArrowDown,
+  IconArrowLeft,
+  IconArrowRight,
+  IconArrowUp,
+  IconKeyboard,
+  IconLock,
+} from "../ui/icons";
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import {
   Keyboard,
@@ -11,6 +22,7 @@ import {
   Text,
   TextInput,
   View,
+  type GestureResponderEvent,
   type LayoutChangeEvent,
   type NativeSyntheticEvent,
 } from "react-native";
@@ -32,13 +44,43 @@ import {
   type LiveViewHandle,
   type LiveViewMode,
 } from "./liveView";
-import { createWheelBatcher, type WheelBatcher } from "./wheelBatcher";
+import {
+  DesktopGestureRecognizer,
+  desktopFramePoint,
+  diffTouches,
+  touchScrollWheel,
+  type DesktopGestureAction,
+  type DesktopTouch,
+} from "./desktopGestures";
+import {
+  DESKTOP_MORE_KEYS,
+  MODIFIER_ORDER,
+  desktopKey,
+  desktopTextInputs,
+  softKeyName,
+  toggleSticky,
+} from "./desktopKeys";
+import { createWheelBatcher, type WheelBatcher, type WheelSchedule } from "./wheelBatcher";
 
 const DEFAULT_ASPECT = 390 / 560;
 const SCROLL_SLOP_PX = 8;
 const TOAST_MS = 2400;
 const MAX_RECONNECTS = 5;
 const VIEWPORT_DEBOUNCE_MS = 250;
+/** Desktop input toasts stay long enough to read; frames do not clear them. */
+const DESKTOP_TOAST_MS = 4500;
+/** The server takes about 40 inputs a second: drags and scrolls stay well under it. */
+const DESKTOP_MOVE_MS = 40;
+const DESKTOP_SCROLL_MS = 60;
+const NO_MODIFIERS: ReadonlySet<PersonalDesktopModifier> = new Set();
+const DROPPED_NOTICE = "Remote control ended: the connection to the PC dropped.";
+
+const timerSchedule =
+  (ms: number): WheelSchedule =>
+  (run) => {
+    const handle = setTimeout(run, ms);
+    return () => clearTimeout(handle);
+  };
 
 export interface ComputerLiveViewHandle extends LiveViewHandle {
   /** Sends one browser input, or does nothing while the socket is closed. */
@@ -58,6 +100,9 @@ export function ComputerLiveView({
   onFrameSize,
   onNeedsURL,
   onPasswordField,
+  controlWanted = false,
+  onControl,
+  superLabel = "Win",
 }: {
   readonly ref?: Ref<ComputerLiveViewHandle>;
   readonly mode: LiveViewMode;
@@ -74,6 +119,12 @@ export function ComputerLiveView({
   readonly onNeedsURL: () => void;
   /** True while the hidden field is open for a password, false when it closes or unmounts. */
   readonly onPasswordField?: (open: boolean) => void;
+  /** Desktop: the owner wants remote control on this socket; sent when it opens and on change. */
+  readonly controlWanted?: boolean;
+  /** Desktop: the server granted (`on`) or ended control; `detail` says why it ended. */
+  readonly onControl?: (on: boolean, detail?: string) => void;
+  /** Desktop: the Windows key's name on this PC ("Super" on Linux). */
+  readonly superLabel?: string;
 }) {
   const liveRef = useRef<LiveViewHandle>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
@@ -106,6 +157,25 @@ export function ComputerLiveView({
   const alive = useRef(true);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewportTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const modeRef = useRef(mode);
+  // eslint-disable-next-line react/refs -- latest-value ref read by native callbacks
+  modeRef.current = mode;
+  const controlWantedRef = useRef(controlWanted);
+  // eslint-disable-next-line react/refs -- latest-value ref read by native callbacks
+  controlWantedRef.current = controlWanted;
+  const onControlRef = useRef(onControl);
+  // eslint-disable-next-line react/refs -- latest-value ref read by native callbacks
+  onControlRef.current = onControl;
+  /** What this socket last asked for: null until it asks (a fresh socket holds nothing). */
+  const controlSent = useRef<boolean | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [sticky, setSticky] = useState<ReadonlySet<PersonalDesktopModifier>>(NO_MODIFIERS);
+  const stickyRef = useRef(sticky);
+  const [desktopKeysOpen, setDesktopKeysOpen] = useState(false);
+  const recognizerRef = useRef<DesktopGestureRecognizer | null>(null);
+  const desktopTouches = useRef(new Map<number, DesktopTouch>());
+  const desktopMoveRef = useRef<WheelBatcher | null>(null);
+  const desktopScrollRef = useRef<WheelBatcher | null>(null);
 
   const updateNotice = (next: string | null) => {
     if (noticeRef.current === next) return;
@@ -149,6 +219,162 @@ export function ComputerLiveView({
     send({ _tag: "Key", key });
   };
 
+  const showToast = (text: string) => setToast(text);
+
+  /** One desktop input, after any batched scroll or drag move so the PC sees them in order. */
+  const sendDesktop = (message: PersonalDesktopViewInput) => {
+    desktopScrollRef.current?.flush();
+    if (message._tag !== "Pointer" || message.action !== "move") desktopMoveRef.current?.flush();
+    liveRef.current?.send(desktopInput(message));
+  };
+
+  const sendControl = (on: boolean) => {
+    controlSent.current = on;
+    liveRef.current?.send(desktopInput({ _tag: "Control", on }));
+  };
+
+  /** The armed modifiers, used up by this key or click. */
+  const takeSticky = (): ReadonlySet<PersonalDesktopModifier> => {
+    const held = stickyRef.current;
+    if (held.size > 0) {
+      stickyRef.current = NO_MODIFIERS;
+      setSticky(NO_MODIFIERS);
+    }
+    return held;
+  };
+
+  const toggleModifier = (modifier: PersonalDesktopModifier) => {
+    const next = toggleSticky(stickyRef.current, modifier);
+    stickyRef.current = next;
+    setSticky(next);
+  };
+
+  const pressDesktopKey = (name: string) => {
+    sendDesktop({ ...desktopKey(name, takeSticky()), seq: nextFocusSeq() });
+  };
+
+  const typeDesktop = (text: string) => {
+    for (const input of desktopTextInputs(text, takeSticky())) {
+      const movesFocus = input._tag === "Keys" || input.text.includes("\n");
+      sendDesktop(movesFocus ? { ...input, seq: nextFocusSeq() } : input);
+    }
+  };
+
+  /** The phone keyboard's Backspace, Enter, Tab or Esc, for whichever socket this is. */
+  const pressSoftKey = (key: string) => {
+    if (modeRef.current === "browser") {
+      sendKey(key);
+      return;
+    }
+    const name = softKeyName(key);
+    if (name !== null) pressDesktopKey(name);
+  };
+
+  /** A box point as the frame point the server maps onto the monitor. */
+  const desktopPoint = (x: number, y: number) => {
+    const meta = metaRef.current;
+    if (meta === null) return null;
+    const at = desktopFramePoint(x, y, fittedRef.current ?? boxRef.current, meta);
+    return at === null ? null : { ...at, frameWidth: meta.width, frameHeight: meta.height };
+  };
+
+  const desktopMove = (): WheelBatcher => {
+    // Only the newest point matters for a drag; the batcher keeps it and drops the rest.
+    desktopMoveRef.current ??= createWheelBatcher((step) => {
+      const at = desktopPoint(step.x, step.y);
+      if (at !== null)
+        liveRef.current?.send(desktopInput({ _tag: "Pointer", action: "move", ...at }));
+    }, timerSchedule(DESKTOP_MOVE_MS));
+    return desktopMoveRef.current;
+  };
+
+  const desktopScroll = (): WheelBatcher => {
+    desktopScrollRef.current ??= createWheelBatcher((step) => {
+      const meta = metaRef.current;
+      const at = desktopPoint(step.x, step.y);
+      if (meta === null || at === null) return;
+      const box = fittedRef.current ?? boxRef.current;
+      const deltaX = touchScrollWheel(step.deltaX, box.width, meta.width);
+      const deltaY = touchScrollWheel(step.deltaY, box.height, meta.height);
+      if (deltaX === 0 && deltaY === 0) return;
+      liveRef.current?.send(desktopInput({ _tag: "Scroll", ...at, deltaX, deltaY }));
+    }, timerSchedule(DESKTOP_SCROLL_MS));
+    return desktopScrollRef.current;
+  };
+
+  const desktopGesture = (action: DesktopGestureAction) => {
+    // A reset after control ended lets go of a drag; the server already did.
+    if (!interactiveRef.current) return;
+    switch (action.type) {
+      case "click": {
+        const at = desktopPoint(action.x, action.y);
+        if (at === null) return;
+        const held = takeSticky();
+        sendDesktop({
+          _tag: "Pointer",
+          action: "click",
+          ...at,
+          button: action.button,
+          ...(held.size > 0
+            ? { modifiers: MODIFIER_ORDER.filter((modifier) => held.has(modifier)) }
+            : {}),
+          seq: nextFocusSeq(),
+        });
+        return;
+      }
+      case "dragStart": {
+        const at = desktopPoint(action.x, action.y);
+        if (at !== null) sendDesktop({ _tag: "Pointer", action: "down", ...at });
+        return;
+      }
+      case "dragMove":
+        desktopMove().push({ x: action.x, y: action.y, deltaX: 0, deltaY: 0 });
+        return;
+      case "dragEnd": {
+        const at = desktopPoint(action.x, action.y);
+        if (at !== null) sendDesktop({ _tag: "Pointer", action: "up", ...at, seq: nextFocusSeq() });
+        return;
+      }
+      case "scroll":
+        desktopScroll().push({ x: action.x, y: action.y, deltaX: action.dx, deltaY: action.dy });
+        return;
+    }
+  };
+
+  const recognizer = (): DesktopGestureRecognizer => {
+    recognizerRef.current ??= new DesktopGestureRecognizer({
+      emit: desktopGesture,
+      now: () => Date.now(),
+      setTimer: (callback, ms) => setTimeout(callback, ms),
+      clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    });
+    return recognizerRef.current;
+  };
+
+  /** Feeds every responder event's touches to the recognizer; a lifted finger lifts where it left. */
+  const trackTouches = (event: GestureResponderEvent) => {
+    const known = desktopTouches.current;
+    for (const touch of event.nativeEvent.changedTouches) {
+      const id = Number(touch.identifier);
+      if (known.has(id)) known.set(id, { id, x: touch.locationX, y: touch.locationY });
+    }
+    diffTouches(
+      recognizer(),
+      known,
+      event.nativeEvent.touches.map((touch) => ({
+        id: Number(touch.identifier),
+        x: touch.locationX,
+        y: touch.locationY,
+      })),
+    );
+  };
+
+  const cancelTouches = () => {
+    const known = desktopTouches.current;
+    for (const id of known.keys()) recognizerRef.current?.cancel(id);
+    known.clear();
+  };
+
   useImperativeHandle(ref, () => ({
     send: (message: string) => liveRef.current?.send(message),
     sendInput: (message: PersonalBrowserInputMessage) => send(message),
@@ -159,6 +385,9 @@ export function ComputerLiveView({
     return () => {
       alive.current = false;
       wheelBatcherRef.current?.cancel();
+      desktopMoveRef.current?.cancel();
+      desktopScrollRef.current?.cancel();
+      recognizerRef.current?.reset();
       if (retryTimer.current !== null) clearTimeout(retryTimer.current);
       if (viewportTimer.current !== null) clearTimeout(viewportTimer.current);
     };
@@ -173,6 +402,22 @@ export function ComputerLiveView({
     }, TOAST_MS);
     return () => clearTimeout(timer);
   }, [notice]);
+
+  useEffect(() => {
+    if (toast === null) return;
+    const timer = setTimeout(() => setToast(null), DESKTOP_TOAST_MS);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  // Desktop: ask for control, or hand it back, when the screen changes its mind.
+  // A socket that never asked has nothing to hand back.
+  useEffect(() => {
+    if (mode !== "desktop") return;
+    if (controlSent.current === null && !controlWanted) return;
+    if (controlSent.current === controlWanted) return;
+    sendControl(controlWanted);
+    // eslint-disable-next-line react/exhaustive-effect-dependencies -- sendControl reads only refs
+  }, [mode, controlWanted]);
 
   useEffect(() => {
     if (retryTimer.current !== null) {
@@ -206,6 +451,13 @@ export function ComputerLiveView({
     );
   };
 
+  const liveOpened = () => {
+    requestViewport();
+    if (modeRef.current !== "desktop") return;
+    controlSent.current = null;
+    if (controlWantedRef.current) sendControl(true);
+  };
+
   const planViewport = () => {
     if (viewportTimer.current !== null) clearTimeout(viewportTimer.current);
     viewportTimer.current = setTimeout(requestViewport, VIEWPORT_DEBOUNCE_MS);
@@ -230,6 +482,11 @@ export function ComputerLiveView({
   };
 
   const closed = (event: NativeSyntheticEvent<{ opened: boolean }>) => {
+    if (modeRef.current === "desktop") {
+      controlSent.current = null;
+      cancelTouches();
+      if (interactiveRef.current) showToast(DROPPED_NOTICE);
+    }
     onClosed?.();
     if (event.nativeEvent.opened) {
       failures.current = 0;
@@ -277,13 +534,21 @@ export function ComputerLiveView({
 
   useEffect(() => {
     if (interactive) return;
+    recognizerRef.current?.reset();
+    desktopTouches.current.clear();
+    desktopMoveRef.current?.cancel();
+    desktopScrollRef.current?.cancel();
+    stickyRef.current = NO_MODIFIERS;
+    // eslint-disable-next-line react/set-state-in-effect -- modifiers armed under control do not outlive it
+    setSticky(NO_MODIFIERS);
     keyboardOpenRef.current = false;
     keyboardPinned.current = liveKeyboardStep(
       { open: false, pinned: keyboardPinned.current, field: fieldKind.current },
       { kind: "released" },
     ).pinned;
-    // eslint-disable-next-line react/set-state-in-effect -- losing control unmounts the field without an onBlur
+    // Losing control unmounts the field without an onBlur.
     setKeyboardOpen(false);
+    // eslint-disable-next-line react/exhaustive-effect-dependencies -- only refs and setters besides interactive
   }, [interactive]);
 
   useEffect(() => {
@@ -308,7 +573,8 @@ export function ComputerLiveView({
   const focusChanged = (event: NativeSyntheticEvent<FocusChangedEvent>) => {
     const next = event.nativeEvent;
     if (!shouldApplyFocusReport(next.seq, focusSeqRef.current)) return;
-    stepKeyboard({ kind: "focusReport", editable: next.editable, field: next.field });
+    const reported = next.field ?? (next.password === true ? "password" : undefined);
+    stepKeyboard({ kind: "focusReport", editable: next.editable, field: reported });
   };
 
   const fitted = fullScreen && box.width > 0 && box.height > 0 ? fitFrame(box, aspect) : null;
@@ -409,7 +675,32 @@ export function ComputerLiveView({
     }),
   ).current;
 
-  return (
+  const desktopResponder = useRef(
+    // eslint-disable-next-line react/refs -- the responder is created once
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => interactiveRef.current,
+      onMoveShouldSetPanResponder: () => interactiveRef.current,
+      // A drag on the PC must not turn into the tab's scroll halfway through.
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (event) => trackTouches(event),
+      onPanResponderStart: (event) => trackTouches(event),
+      onPanResponderMove: (event) => trackTouches(event),
+      onPanResponderEnd: (event) => trackTouches(event),
+      onPanResponderRelease: (event) => trackTouches(event),
+      onPanResponderTerminate: () => cancelTouches(),
+    }),
+  ).current;
+
+  const togglePasswordLock = () => {
+    const locking = fieldKind.current !== "password";
+    keyboardPinned.current = true;
+    stepKeyboard({ kind: "focusReport", editable: true, field: locking ? "password" : "text" });
+    if (locking) showToast("Password mode: typing is hidden and screenshots are off.");
+  };
+
+  const shownNotice = gaveUp ? "Live view disconnected." : (notice ?? toast);
+
+  const stage = (
     <View
       style={[styles.root, fullScreen ? styles.fullRoot : { aspectRatio: aspect }]}
       onLayout={onLayout}
@@ -434,7 +725,7 @@ export function ComputerLiveView({
             interactive={interactive}
             paused={paused}
             attemptKey={attemptKey}
-            onLiveOpen={requestViewport}
+            onLiveOpen={liveOpened}
             onFrame={frame}
             onRejected={(event) => updateNotice(event.nativeEvent.reason)}
             onHidden={(event) => updateNotice(event.nativeEvent.reason)}
@@ -443,15 +734,33 @@ export function ComputerLiveView({
             onScrollEndWanted={() => {
               scrollEndWanted.current = true;
             }}
-            onInputRefused={(event) => updateNotice(event.nativeEvent.detail)}
+            onInputRefused={(event) => {
+              if (mode === "desktop") showToast(event.nativeEvent.detail);
+              else updateNotice(event.nativeEvent.detail);
+            }}
+            onControl={(event) => {
+              const { on, detail } = event.nativeEvent;
+              if (on && !controlWantedRef.current) {
+                // Granted after the owner handed back: give it straight back.
+                sendControl(false);
+                return;
+              }
+              if (!on && detail !== undefined) showToast(detail);
+              onControlRef.current?.(on, detail);
+            }}
             onViewState={(event) => {
               if (event.nativeEvent.state === "live") updateNotice(null);
               else updateNotice(event.nativeEvent.detail ?? "The PC screen is not available.");
             }}
           />
         )}
-        {/* eslint-disable-next-line react/refs -- pan handlers are stable for the component lifetime */}
-        {interactive ? <View style={styles.fill} {...responder.panHandlers} /> : null}
+        {interactive ? (
+          <View
+            style={styles.fill}
+            // eslint-disable-next-line react/refs -- the responders are created once
+            {...(mode === "desktop" ? desktopResponder : responder).panHandlers}
+          />
+        ) : null}
         {interactive ? (
           <TextInput
             key={field}
@@ -466,17 +775,25 @@ export function ComputerLiveView({
               keyboardOpenRef.current = false;
               keyboardPinned.current = false;
               setKeyboardOpen(false);
+              // The desktop's password mode lasts while its keyboard is up.
+              if (mode === "desktop" && field === "password" && fieldKind.current === "password") {
+                fieldKind.current = "text";
+                setField("text");
+              }
             }}
             onChangeText={(text) => {
-              if (text.length > 0) send({ _tag: "InsertText", text });
+              if (text.length === 0) return;
+              if (mode === "desktop") typeDesktop(text);
+              else send({ _tag: "InsertText", text });
             }}
             onKeyPress={(event) => {
               const key = event.nativeEvent.key;
               if (key === "Backspace" || key === "Enter" || key === "Tab" || key === "Escape") {
-                sendKey(key);
+                pressSoftKey(key);
               }
             }}
-            onSubmitEditing={() => sendKey("Enter")}
+            onSubmitEditing={() => pressSoftKey("Enter")}
+            submitBehavior={mode === "desktop" ? "submit" : undefined}
             keyboardType={keyboardType(field)}
             secureTextEntry={field === "password"}
             autoCapitalize="none"
@@ -488,10 +805,10 @@ export function ComputerLiveView({
         ) : null}
       </View>
 
-      {notice !== null || gaveUp ? (
+      {shownNotice !== null ? (
         <View style={styles.notice}>
           <Text style={styles.noticeText} numberOfLines={3}>
-            {gaveUp ? "Live view disconnected." : notice}
+            {shownNotice}
           </Text>
           {gaveUp ? (
             <Pressable
@@ -508,7 +825,7 @@ export function ComputerLiveView({
         </View>
       ) : null}
 
-      {interactive ? (
+      {interactive && mode === "browser" ? (
         <View style={styles.dock}>
           <DockButton
             label={keyboardOpen ? "Hide keyboard" : "Show keyboard"}
@@ -568,6 +885,111 @@ export function ComputerLiveView({
       </SheetShell>
     </View>
   );
+
+  if (mode === "browser") return stage;
+
+  return (
+    <View style={fullScreen ? styles.desktopColumn : null}>
+      {stage}
+      {interactive ? (
+        <View style={styles.keyBar}>
+          <View style={styles.keyRow}>
+            <DockButton
+              label={keyboardOpen ? "Hide keyboard" : "Show keyboard"}
+              active={keyboardOpen && field !== "password"}
+              onPress={() => {
+                if (field === "password") togglePasswordLock();
+                else stepKeyboard({ kind: "toggle" });
+              }}
+            >
+              <IconKeyboard
+                size={18}
+                color={keyboardOpen && field !== "password" ? tokens.primaryText : tokens.text}
+              />
+            </DockButton>
+            <DockButton
+              label={field === "password" ? "Leave password mode" : "Type a password (hidden)"}
+              active={field === "password"}
+              onPress={togglePasswordLock}
+            >
+              <IconLock size={17} color={field === "password" ? tokens.primaryText : tokens.text} />
+            </DockButton>
+            <DockButton label="Escape" onPress={() => pressDesktopKey("esc")}>
+              <Text style={styles.dockText}>Esc</Text>
+            </DockButton>
+            <DockButton label="Tab" onPress={() => pressDesktopKey("tab")}>
+              <Text style={styles.dockText}>Tab</Text>
+            </DockButton>
+            <DockButton label="Enter" onPress={() => pressDesktopKey("enter")}>
+              <Text style={styles.dockText}>Enter</Text>
+            </DockButton>
+            <DockButton label="More keys" onPress={() => setDesktopKeysOpen(true)}>
+              <Text style={styles.dockText}>More</Text>
+            </DockButton>
+          </View>
+          <View style={styles.keyRow}>
+            {MODIFIER_ORDER.map((modifier) => {
+              const label =
+                modifier === "ctrl"
+                  ? "Ctrl"
+                  : modifier === "alt"
+                    ? "Alt"
+                    : modifier === "shift"
+                      ? "Shift"
+                      : superLabel;
+              const armed = sticky.has(modifier);
+              return (
+                <DockButton
+                  key={modifier}
+                  label={`${label}, for the next key or tap`}
+                  active={armed}
+                  compact
+                  onPress={() => toggleModifier(modifier)}
+                >
+                  <Text
+                    style={[styles.keyText, armed ? styles.keyTextActive : null]}
+                    numberOfLines={1}
+                  >
+                    {label}
+                  </Text>
+                </DockButton>
+              );
+            })}
+            <DockButton label="Left arrow" compact onPress={() => pressDesktopKey("left")}>
+              <IconArrowLeft size={16} color={tokens.text} />
+            </DockButton>
+            <DockButton label="Up arrow" compact onPress={() => pressDesktopKey("up")}>
+              <IconArrowUp size={16} color={tokens.text} />
+            </DockButton>
+            <DockButton label="Down arrow" compact onPress={() => pressDesktopKey("down")}>
+              <IconArrowDown size={16} color={tokens.text} />
+            </DockButton>
+            <DockButton label="Right arrow" compact onPress={() => pressDesktopKey("right")}>
+              <IconArrowRight size={16} color={tokens.text} />
+            </DockButton>
+          </View>
+        </View>
+      ) : null}
+      <SheetShell
+        visible={desktopKeysOpen}
+        title="Desktop keys"
+        onClose={() => setDesktopKeysOpen(false)}
+      >
+        {DESKTOP_MORE_KEYS.map((item) => (
+          <SheetAction
+            key={item.keys}
+            label={item.label}
+            detail={item.detail}
+            onPress={() => {
+              takeSticky();
+              sendDesktop({ _tag: "Keys", keys: item.keys, seq: nextFocusSeq() });
+              setDesktopKeysOpen(false);
+            }}
+          />
+        ))}
+      </SheetShell>
+    </View>
+  );
 }
 
 function keyboardType(field: string) {
@@ -589,11 +1011,14 @@ function keyboardType(field: string) {
 function DockButton({
   label,
   active = false,
+  compact = false,
   onPress,
   children,
 }: {
   readonly label: string;
   readonly active?: boolean;
+  /** The desktop key bar's second row: eight keys in one phone-width row. */
+  readonly compact?: boolean;
   readonly onPress: () => void;
   readonly children: ReactNode;
 }) {
@@ -603,7 +1028,11 @@ function DockButton({
       accessibilityLabel={label}
       accessibilityState={{ selected: active }}
       onPress={onPress}
-      style={[styles.dockButton, active ? styles.dockButtonActive : null]}
+      style={[
+        styles.dockButton,
+        compact ? styles.dockButtonCompact : null,
+        active ? styles.dockButtonActive : null,
+      ]}
     >
       {children}
     </Pressable>
@@ -658,5 +1087,18 @@ const styles = StyleSheet.create({
     backgroundColor: tokens.surface,
   },
   dockButtonActive: { backgroundColor: tokens.primary, borderColor: tokens.primary },
+  dockButtonCompact: { minHeight: 36, minWidth: 0, paddingHorizontal: 0 },
   dockText: { color: tokens.text, fontSize: 13, fontWeight: "600" },
+  desktopColumn: { flex: 1, width: "100%" },
+  keyBar: {
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    backgroundColor: tokens.surface,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: tokens.border,
+  },
+  keyRow: { flexDirection: "row", gap: 4 },
+  keyText: { color: tokens.text, fontSize: 12, fontWeight: "600" },
+  keyTextActive: { color: tokens.primaryText },
 });
