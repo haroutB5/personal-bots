@@ -1,8 +1,10 @@
 const { withMainApplication } = require("expo/config-plugins");
 
 const IMPORTS = `
+import com.facebook.react.modules.network.CustomClientBuilder
 import com.facebook.react.modules.network.OkHttpClientFactory
 import com.facebook.react.modules.network.OkHttpClientProvider
+import com.facebook.react.modules.websocket.WebSocketModule
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.UnknownHostException
@@ -67,8 +69,8 @@ const CLIENT_PROPERTY = `
       .connectTimeout(3, TimeUnit.SECONDS)
       // React Native's builder reads with no timeout, so a photo on a link that went
       // silent loaded forever. 30 s with no byte fails it instead. Only HTTP uses this:
-      // React Native's WebSocket sets its own read timeout of 0 (its pings watch it),
-      // and the Stats stream sends a sample every 2 s.
+      // React Native's WebSocket sets its own read timeout of 0 (the pings set in
+      // onCreate watch it), and the Stats stream sends a sample every 2 s.
       .readTimeout(30, TimeUnit.SECONDS)
       .build()
   }
@@ -79,6 +81,12 @@ const FACTORY = `
       object : OkHttpClientFactory {
         override fun createNewNetworkModuleClient(): OkHttpClient = sharedHttpClient
       },
+    )
+    // React Native's WebSocket never pings, so a voice call on a link that went silent
+    // stayed "live" until its quiet timer. OkHttp pings every 15 s and fails the socket
+    // when the pong is not back by the next ping, and the call reconnects or ends.
+    WebSocketModule.setCustomClientBuilder(
+      CustomClientBuilder { builder -> builder.pingInterval(15, TimeUnit.SECONDS) },
     )`;
 
 function insertAfter(contents, anchor, insertion, description) {

@@ -45,6 +45,19 @@ describe("withSharedHttpClient", () => {
     expect(builder).toContain(".readTimeout(30, TimeUnit.SECONDS)");
   });
 
+  it("pings every WebSocket, so a call on a silent link is dropped instead of staying live", () => {
+    const output = applyToMainApplication(TEMPLATE);
+    expect(output).toContain("import com.facebook.react.modules.websocket.WebSocketModule");
+    expect(output).toContain("import com.facebook.react.modules.network.CustomClientBuilder");
+    expect(output).toContain(
+      "CustomClientBuilder { builder -> builder.pingInterval(15, TimeUnit.SECONDS) }",
+    );
+    expect(output.indexOf("WebSocketModule.setCustomClientBuilder(")).toBeGreaterThan(-1);
+    expect(output.indexOf("WebSocketModule.setCustomClientBuilder(")).toBeLessThan(
+      output.indexOf("loadReactNative(this)"),
+    );
+  });
+
   it("writes no response to a disk cache", () => {
     const output = applyToMainApplication(TEMPLATE);
     const builder = output.slice(
