@@ -6,6 +6,7 @@ import {
   environmentShortId,
 } from "@t3tools/contracts";
 import { appendOrchestrationProtocol } from "@t3tools/client-runtime/connection";
+import { SOCKET_FRAME_DEFLATE_QUERY_PARAM } from "@t3tools/shared/socketFrameDeflate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
@@ -14,6 +15,7 @@ import { fetchCompat } from "./compat";
 import { createDpopProof } from "./dpop";
 import { assertSameEnvironment, DpopRequiredError } from "./failure";
 import { requestJson } from "./http";
+import { androidPerfOptimizationOn } from "./perfFlags";
 import type { PairingTarget } from "./pairingLink";
 import type { StoredSession } from "./session";
 import { revokeRemoteSession } from "./signOut";
@@ -98,6 +100,9 @@ export async function openSocketUrl(
   socketUrl.searchParams.set("clientDeviceType", "phone");
   socketUrl.searchParams.set("clientOs", "android");
   socketUrl.searchParams.set("clientAppVersion", clientAppVersion);
+  if (androidPerfOptimizationOn("android-socket-deflate")) {
+    socketUrl.searchParams.set(SOCKET_FRAME_DEFLATE_QUERY_PARAM, "1");
+  }
   return appendOrchestrationProtocol(socketUrl.toString());
 }
 

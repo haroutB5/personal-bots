@@ -271,13 +271,10 @@ import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
+import { socketFrameWrapper } from "./socketFrames.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as RelayClient from "@t3tools/shared/relayClient";
-import {
-  SOCKET_FRAME_PARTS_QUERY_PARAM,
-  splitLargeSocketFrames,
-} from "@t3tools/shared/socketFrameParts";
 import { isTelemetryIdHash } from "@t3tools/shared/telemetryId";
 import {
   sameUsageLimitCommandCoverage,
@@ -3708,20 +3705,20 @@ export const layer = Layer.unwrap(
             ),
           ),
         );
-        const framedRpcWebSocketHttpEffect = url.value.searchParams.has(
-          SOCKET_FRAME_PARTS_QUERY_PARAM,
-        )
-          ? rpcWebSocketHttpEffect.pipe(
-              Effect.provideService(
-                HttpServerRequest.HttpServerRequest,
-                // The RPC server upgrades the request itself, so its socket is
-                // wrapped through the request it reads.
-                Object.create(request, {
-                  upgrade: { value: Effect.map(request.upgrade, splitLargeSocketFrames) },
-                }),
-              ),
-            )
-          : rpcWebSocketHttpEffect;
+        const wrapSocket = socketFrameWrapper(url.value.searchParams);
+        const framedRpcWebSocketHttpEffect =
+          wrapSocket === null
+            ? rpcWebSocketHttpEffect
+            : rpcWebSocketHttpEffect.pipe(
+                Effect.provideService(
+                  HttpServerRequest.HttpServerRequest,
+                  // The RPC server upgrades the request itself, so its socket is
+                  // wrapped through the request it reads.
+                  Object.create(request, {
+                    upgrade: { value: Effect.map(request.upgrade, wrapSocket) },
+                  }),
+                ),
+              );
         return yield* Effect.acquireUseRelease(
           sessions.markConnected(session.sessionId),
           () =>

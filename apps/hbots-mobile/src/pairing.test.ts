@@ -7,6 +7,7 @@ import { createDpopProof } from "./dpop";
 import { classifyFailure, DpopRequiredError } from "./failure";
 import { failureFor } from "./onboarding/model";
 import { decodeTicket, inspectServer, openSocketUrl, pair } from "./pairing";
+import { resetPerfOffForTest, setPerfOff } from "./perfFlags";
 import type { StoredSession } from "./session";
 
 vi.mock("./dpop", () => ({
@@ -165,10 +166,26 @@ describe("openSocketUrl", () => {
     expect(url.origin).toBe("wss://relay.example.test");
     expect(url.pathname).toBe("/ws");
     expect(url.searchParams.get("wsTicket")).toBe("tkt-1");
+    expect(url.searchParams.get("frameDeflate")).toBe("1");
     const ticketCalls = fetchSpy.mock.calls.filter(([target]) =>
       String(target).endsWith("/api/auth/websocket-ticket"),
     );
     expect(ticketCalls).toHaveLength(2);
+  });
+
+  it("stops asking for deflated frames when the server turns android-socket-deflate off", async () => {
+    routeFetch({
+      "/.well-known/t3/environment": () => json(200, DESCRIPTOR),
+      "/api/auth/websocket-ticket": () => json(200, TICKET),
+    });
+    setPerfOff(["android-socket-deflate"]);
+    try {
+      const url = new URL(await openSocketUrl(STORED, "1.67.71"));
+      expect(url.searchParams.has("frameDeflate")).toBe(false);
+      expect(url.searchParams.get("wsTicket")).toBe("tkt-1");
+    } finally {
+      resetPerfOffForTest();
+    }
   });
 
   it("signs the ticket request for a DPoP-bound session with its token and a proof", async () => {

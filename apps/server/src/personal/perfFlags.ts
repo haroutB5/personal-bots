@@ -28,7 +28,9 @@ export type ServerPerfOptimization =
   /** Thread snapshots drop a tool update whose completion has the same timestamp (ActivityPayloadProjection.ts). */
   | "tool-update-tie-dedup"
   /** Thread reads that opt in send previews of finished reasoning and long tool commands (threadTextPreviews.ts). */
-  | "text-previews";
+  | "text-previews"
+  /** /ws sends large frames deflated to clients that ask with `frameDeflate` (socketFrames.ts). */
+  | "socket-deflate";
 
 export function serverPerfOptimizationOn(
   name: ServerPerfOptimization,

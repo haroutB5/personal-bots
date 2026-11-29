@@ -1,3 +1,5 @@
+import * as NodeZlib from "node:zlib";
+
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -12,7 +14,7 @@ vi.mock("../pairing", () => ({
 interface SocketEvent {
   readonly code?: number;
   readonly reason?: string;
-  readonly data?: string;
+  readonly data?: string | ArrayBuffer;
 }
 
 type Listener = (event: SocketEvent) => void;
@@ -141,6 +143,39 @@ describe("connectNativeSession liveness probe", () => {
     });
     await expect(probed).resolves.toBeUndefined();
     expect(sentRequests(socket).map((sent) => sent.tag)).not.toContain("server.getConfig");
+    await native.dispose();
+  });
+
+  // What apps/server/src/socketFrames.ts sends: 0x01, then raw DEFLATE of the UTF-8 text.
+  const deflated = (text: string) => {
+    const body = NodeZlib.deflateRawSync(Buffer.from(text, "utf8"));
+    const frame = new Uint8Array(body.length + 1);
+    frame[0] = 1;
+    frame.set(body, 1);
+    return frame.buffer;
+  };
+
+  it.each([
+    ["a frame the server deflated (frameDeflate)", deflated],
+    // An older server, or one with socket-deflate switched off, keeps sending text.
+    ["a large text frame from a server that does not deflate", (text: string) => text],
+  ])("reads %s as the text it stands for", async (_label, encode) => {
+    const native = await connectNativeSession(stored, "1.67.71");
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0];
+    if (socket === undefined) throw new Error("no socket was opened");
+    await vi.waitFor(() => expect(socket.readyState).toBe(1));
+    // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- @effect/vitest is not a dependency of this package, and probe is the Effect the watchdog awaits.
+    const probed = Effect.runPromise(native.session.probe);
+    await vi.waitFor(() => expect(sentRequests(socket)).toHaveLength(1));
+    const [request] = sentRequests(socket);
+    const exit = JSON.stringify({
+      _tag: "Exit",
+      requestId: request?.id,
+      exit: { _tag: "Success", value: { padding: "ünïcödé 🚀 ".repeat(200) } },
+    });
+    socket.emit("message", { data: encode(exit) });
+    await expect(probed).resolves.toBeUndefined();
     await native.dispose();
   });
 });

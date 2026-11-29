@@ -16,6 +16,8 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
 import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
+import { inflateSocketFrames } from "@t3tools/shared/socketFrameDeflate";
+import { inflateSync, strFromU8 } from "fflate";
 
 import { SESSION_REVOKED_CLOSE_CODE } from "../failure";
 import { openSocketUrl } from "../pairing";
@@ -26,6 +28,8 @@ export interface NativeSession {
   readonly closed: Effect.Effect<never, ConnectionTransientError | RpcClientError.RpcClientError>;
   readonly dispose: () => Promise<void>;
 }
+
+const inflateFrameText = (deflated: Uint8Array) => strFromU8(inflateSync(deflated));
 
 /**
  * One authenticated WebSocket session. The socket URL is minted per attempt,
@@ -66,8 +70,18 @@ export async function connectNativeSession(
       };
     }),
   ).pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal));
-  const socketLayer = Socket.layerWebSocket(socketUrl, { openTimeout: "15 seconds" }).pipe(
-    Layer.provide(observedConstructor),
+  // Inflates whatever the server deflated, so it reads frames the same with the flag on or off.
+  const socketLayer = Layer.effect(
+    Socket.Socket,
+    Effect.map(Effect.service(Socket.Socket), (socket) =>
+      inflateSocketFrames(socket, inflateFrameText),
+    ),
+  ).pipe(
+    Layer.provide(
+      Socket.layerWebSocket(socketUrl, { openTimeout: "15 seconds" }).pipe(
+        Layer.provide(observedConstructor),
+      ),
+    ),
   );
   const protocolLayer = Layer.effect(
     RpcClient.Protocol,

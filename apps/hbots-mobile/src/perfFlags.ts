@@ -12,7 +12,9 @@ export type AndroidPerfOptimization =
   /** Compact thread snapshots (dedupe bodies + omit local turn items) before caching on disk. */
   | "android-compact-thread-cache"
   /** Use tagged DateTime.Utc JSON reviver for AES-GCM authenticated thread cache files. */
-  | "android-fast-cache-decode";
+  | "android-fast-cache-decode"
+  /** Ask the server to deflate large WebSocket frames (`frameDeflate`); the tunnel drops permessage-deflate. */
+  | "android-socket-deflate";
 
 let off: ReadonlySet<string> = new Set();
 
