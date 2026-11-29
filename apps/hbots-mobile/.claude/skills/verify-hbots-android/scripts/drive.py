@@ -944,7 +944,8 @@ class Run:
         else:
             bad.append("tasks-no-card")
         self.tab("Computer")
-        s, c = self.d.wait(lambda s: s.first(text="THIS LAPTOP"), 6)
+        # 1.67.69: the machine card moved from the Live page to its own Stats tab, so the tab is known by Live | Stats.
+        s, c = self.d.wait(lambda s: s.first(text="Live") and s.first(text="Stats"), 6)
         self.shot("f8-computer")
         if not c or not s.first(text="Computer"):
             bad.append("computer-tab")
