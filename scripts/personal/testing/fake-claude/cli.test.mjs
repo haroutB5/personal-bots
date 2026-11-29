@@ -43,7 +43,25 @@ NodeTest.before(async () => {
       };
       if (msg.method === "initialize")
         return reply({ result: { protocolVersion: "2025-06-18", capabilities: {} } });
+      if (msg.method === "tools/list")
+        return reply({
+          result: {
+            tools: ["list_bots", "computer_screenshot", "computer_click"].map((name) => ({
+              name,
+              inputSchema: { type: "object" },
+            })),
+          },
+        });
       calls.push(msg.params);
+      if (msg.params.name === "computer_screenshot")
+        return reply({
+          result: {
+            content: [
+              { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+              { type: "text", text: "1920x1080" },
+            ],
+          },
+        });
       if (msg.params.name === "bad_tool")
         return reply({ error: { code: -32602, message: "Unknown tool: bad_tool" } });
       if (msg.params.name === "refuse_tool")
@@ -349,3 +367,26 @@ NodeTest.test("LATEQ<n> answers nothing at first, then asks a choices question",
   NodeAssert.match(reply, /Which build should go out tonight\?/);
   NodeAssert.match(reply, /```choices\nShip it\nHold it\n```/);
 });
+
+NodeTest.test(
+  "MCPPROBE calls only its harmless read-only tools and reports no image data",
+  async () => {
+    const text = await prompt("MCPPROBE member");
+    NodeAssert.equal(text, "MCPPROBE member listed 3 called 2 refused 0");
+    NodeAssert.deepEqual(
+      calls.map((call) => call.name),
+      ["list_bots", "computer_screenshot"],
+    );
+    const report = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(pidDir, "probe-member.json"), "utf8"),
+    );
+    NodeAssert.deepEqual(
+      report.listed.map((tool) => tool.name),
+      ["list_bots", "computer_screenshot", "computer_click"],
+    );
+    const screenshot = report.calls.find((call) => call.name === "computer_screenshot");
+    NodeAssert.equal(screenshot.images, 1);
+    NodeAssert.equal(screenshot.text, JSON.stringify("1920x1080"));
+    NodeAssert.ok(!JSON.stringify(report).includes("aGVsbG8="));
+  },
+);

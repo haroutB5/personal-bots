@@ -40,6 +40,8 @@
 //     pieces. A key saved as an environment variable (PB_SECRET_<NAME>) must come out masked; a brokered
 //     key is not in the process, so the shell prints nothing.
 //   MCPONCE <name> <one-line json>  as MCPTOOL, but not repeated when its own task resumes after a delegated result.
+//   MCPPROBE <label>  lists the bot's MCP tools and calls the harmless read-only ones (PROBE_CALLS), writing
+//     <pidDir>/probe-<label>.json; answers "MCPPROBE <label> listed N called M refused K" (1.67.74 tool check).
 //   WHATWORD  answers "The codeword was <word>." from an earlier prompt of THIS provider session that said
 //     "the codeword is <word>" (the fake keeps each session's prompts in <pidDir>/sessions), else "I have no
 //     codeword in this session." Proves a turn ran in the session an earlier talk happened in (1.66.12).
@@ -301,6 +303,16 @@ const mcpConfigArg = (() => {
   }
 })();
 async function mcpCall(name, toolArgs) {
+  const session = await mcpSession();
+  return session.post({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name, arguments: toolArgs },
+  });
+}
+// One initialized MCP session on the t3-code server, for several calls in a row (MCPPROBE).
+async function mcpSession() {
   const server = setServers?.["t3-code"] ?? mcpConfigArg?.mcpServers?.["t3-code"];
   if (!server) throw new Error("no t3-code MCP server in --mcp-config");
   let sessionHeader = null;
@@ -347,12 +359,70 @@ async function mcpCall(name, toolArgs) {
     },
   });
   await post({ jsonrpc: "2.0", method: "notifications/initialized" });
-  return post({
-    jsonrpc: "2.0",
-    id: 2,
-    method: "tools/call",
-    params: { name, arguments: toolArgs },
-  });
+  return { post };
+}
+// MCPPROBE: the read-only tools it calls, each with input that changes nothing. Desktop calls only
+// look (no click, key or type on the real PC); computer_release then lets the PC go at once, so
+// the "bot is using your PC" overlay does not wait out the idle timeout. Nothing reaches the web.
+const PROBE_CALLS = {
+  list_bots: {},
+  list_bot_chats: { bot: "Assistant" },
+  list_tasks: {},
+  get_task: { taskId: "00000000-0000-4000-8000-000000000000" },
+  read_chat_history: {},
+  search_memory: { query: "mcpprobe" },
+  list_routines: {},
+  list_connections: {},
+  usage_status: {},
+  preview_status: {},
+  device_list: {},
+  computer_screenshot: {},
+  computer_cursor_position: {},
+  computer_release: {},
+};
+// What the probe reports of a result: its text parts (never image data), cut short.
+const probeText = (result) =>
+  JSON.stringify(
+    result?.error ??
+      (result?.result?.content ?? [])
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n"),
+  ).slice(0, 400);
+async function mcpProbe(label) {
+  const session = await mcpSession();
+  const listed = await session.post({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
+  const tools = listed?.result?.tools ?? [];
+  const calls = [];
+  let id = 10;
+  for (const [name, toolArgs] of Object.entries(PROBE_CALLS)) {
+    if (!tools.some((tool) => tool.name === name)) continue;
+    const result = await session.post({
+      jsonrpc: "2.0",
+      id: id++,
+      method: "tools/call",
+      params: { name, arguments: toolArgs },
+    });
+    const refused = result?.error !== undefined || result?.result?.isError === true;
+    calls.push({
+      name,
+      outcome: refused ? "refused" : "ok",
+      images: (result?.result?.content ?? []).filter((part) => part.type === "image").length,
+      text: probeText(result),
+    });
+  }
+  const report = {
+    label,
+    at: new Date().toISOString(),
+    listed: tools.map((tool) => ({
+      name: tool.name,
+      required: tool.inputSchema?.required ?? [],
+      readOnly: tool.annotations?.readOnlyHint === true,
+    })),
+    calls,
+  };
+  NodeFS.writeFileSync(`${pidDir}/probe-${label}.json`, JSON.stringify(report, null, 2));
+  return report;
 }
 const lines = NodeReadline.createInterface({ input: process.stdin });
 lines.on("line", async (line) => {
@@ -838,6 +908,23 @@ Text after the placeholder.
     full(second, [{ type: "text", text: reply }], "end_turn");
     log(`printenv ${variable} printed ${printed.length} chars`);
     finish(reply, false);
+    return;
+  }
+  // MCPPROBE <label> lists this session's tools and calls PROBE_CALLS, writing probe-<label>.json in
+  // the pid dir (scripts/personal/e2e/toolCheck.mjs reads it for every kind of bot).
+  const probe = /MCPPROBE ([a-z0-9-]+)/.exec(ownerText);
+  if (probe && !/MCP(?:TOOL|ONCE) /.test(ownerText)) {
+    try {
+      const report = await mcpProbe(probe[1]);
+      const refused = report.calls.filter((call) => call.outcome === "refused").length;
+      const reply = `MCPPROBE ${probe[1]} listed ${report.listed.length} called ${report.calls.length} refused ${refused}`;
+      assistant(reply);
+      finish(reply, false);
+    } catch (err) {
+      log(`mcpprobe failed ${err}`);
+      assistant(`MCPPROBE ${probe[1]} failed: ${err}`);
+      finish("failed", false);
+    }
     return;
   }
   // MCPONCE is MCPTOOL that does not run again when its own task resumes: a delegating chat's
