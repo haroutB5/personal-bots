@@ -99,6 +99,23 @@ describe("deriveToolApprovalCards", () => {
     expect(cards[0]?.detail).toBe("curl -u [hidden] https://x.example");
   });
 
+  it("shows a long path word for word, and still hides a token (1.67.73 review)", () => {
+    const path = "cd /home/harout/Claude/AI/_wt/hbots-slot-1/apps/hbots-mobile && ls";
+    const diff = "git diff -- packages/contracts/src/personalProgressNote.ts";
+    const token = ["Zm9v", "YmFyYmF6cXV4", "Y29ycmVjdGhvcnNlYmF0dGVyeXN0YXBsZQ"].join("");
+    const cards = deriveToolApprovalCards({
+      runtimeRequests: [request("r1"), request("r2")],
+      turnItems: [
+        approvalItem("r1", path, "Unsure"),
+        approvalItem("r2", `${diff} && mysql -phunter2 -e 'x' && echo ${token}`, "Unsure"),
+      ],
+    });
+    expect(cards.map((card) => card.detail)).toEqual([
+      path,
+      `${diff} && mysql -p[hidden] -e 'x' && echo [hidden]`,
+    ]);
+  });
+
   it("drops the card once the request resolves in any way", () => {
     for (const status of ["resolved", "cancelled", "expired"] as const) {
       expect(

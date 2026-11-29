@@ -374,6 +374,20 @@ describe("runWork", () => {
     for (const secret of [GH_KEY, "hunter3", "hunter2"]) expect(all).not.toContain(secret);
   });
 
+  it("shows long paths in the work row word for word (1.67.73 review)", () => {
+    const items = [
+      command("cmd-1", "ls /home/harout/Claude/AI/_wt/hbots-slot-1/apps/hbots-mobile", "completed"),
+      command("cmd-2", "git diff -- packages/contracts/src/personalProgressNote.ts", "running"),
+    ];
+    const work = runWork(projection([run("running")], items));
+    expect(work.phase).toBe("working");
+    if (work.phase !== "working") return;
+    expect(work.steps.map((step) => workStepLabel(step))).toEqual([
+      "ls /home/harout/Claude/AI/_wt/hbots-slot-1/apps/hbots-mobile",
+      "git diff -- packages/contracts/src/personalProgressNote.ts",
+    ]);
+  });
+
   it("keeps a bare cd command unchanged", () => {
     const work = runWork(projection([run("running")], [command("cmd-1", "cd /repo", "running")]));
 

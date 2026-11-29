@@ -1,3 +1,5 @@
+import * as NodeCrypto from "node:crypto";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -16,6 +18,19 @@ const BASIC_SHORT = Buffer.from(fake("qa", ":", "pw9")).toString("base64"); // 8
 const BASIC_MID = Buffer.from(fake("deploy", ":", "s3cr3t-pass")).toString("base64"); // 24 chars
 const BEARER_SHORT = fake("x9", "y8", "z7"); // 6 chars
 const BEARER_MID = fake("tok", "_", "AbC12"); // 9 chars
+const digest = (seed: string) => NodeCrypto.createHash("sha512").update(seed).digest();
+/** 44 characters of base64 with two `/` in it: aKV2…DbR/L/8QM…czlR. */
+const BASE64_SLASHED = digest("seed16").subarray(0, 33).toString("base64");
+const BASE64_PLAIN = digest("seed-plain").subarray(0, 45).toString("base64");
+const BASE64_URL = digest("u0").subarray(0, 36).toString("base64url");
+const HEX_40 = digest("hex40").subarray(0, 20).toString("hex");
+const HEX_64 = digest("hex64").subarray(0, 32).toString("hex");
+const JWT = [
+  fake("ey", "JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"),
+  digest("jwt-body").subarray(0, 30).toString("base64url"),
+  digest("jwt-sig").subarray(0, 32).toString("base64url"),
+].join(".");
+const HOOK_TOKEN = digest("hook").subarray(0, 51).toString("base64url");
 
 /**
  * Each row: what a bot's step said, and the value that must never reach the phone. Every
@@ -47,6 +62,68 @@ const LEAKS: ReadonlyArray<readonly [name: string, text: string, secret: string]
   ["a JSON password field", '{"password": "pw-json-1"}', "pw-json-1"],
   ["curl -u user:password", "curl -u admin:adm1npw https://x.example", "adm1npw"],
   ["a link with user and password", "git clone https://bot:lnkpw7@git.example.com/r", "lnkpw7"],
+  // 1.67.73 review: a long opaque run is still hidden once paths are read as paths.
+  ["base64 with slashes in it", `echo ${BASE64_SLASHED} | base64 -d`, BASE64_SLASHED],
+  ["plain base64 of 60 characters", `send ${BASE64_PLAIN} upstream`, BASE64_PLAIN],
+  ["a base64url token", `use ${BASE64_URL} as the key`, BASE64_URL],
+  ["a 40-character hex secret", `sign with ${HEX_40} now`, HEX_40],
+  ["a 64-character hex secret", `cat /run/secrets/${HEX_64}`, HEX_64],
+  ["a JWT", `curl -H "X-Auth: ${JWT}" x`, JWT],
+  [
+    "a token as a link's last part",
+    `curl https://hooks.example.com/api/webhooks/1234/${HOOK_TOKEN}`,
+    HOOK_TOKEN,
+  ],
+  // 1.67.73 review: short password flags.
+  ["mysql -p glued to the password", "mysql -u root -phunter2 app", "hunter2"],
+  ["mysqldump -p glued to the password", "mysqldump -pdump99pw app > a.sql", "dump99pw"],
+  ["sshpass -p", "sshpass -p sshpw42 ssh host", "sshpw42"],
+  ["sshpass -p glued", "sshpass -psshpw43 ssh host", "sshpw43"],
+  ["redis-cli -a", "redis-cli -h cache -a redispw7 ping", "redispw7"],
+  ["docker login -p", "docker login -u bot -p dockpw5 registry.example", "dockpw5"],
+  [
+    "aws configure set with a space",
+    "aws configure set aws_secret_access_key awsk3y9 --profile ci",
+    "awsk3y9",
+  ],
+  ["aws configure set a session token", "aws configure set aws_session_token tok77 ", "tok77"],
+];
+
+/**
+ * Paths, diffs and links that must read word for word on every surface (the work row, an
+ * approval card, task detail): the owner has to see what a command touches before allowing it.
+ */
+const READABLE: ReadonlyArray<readonly [name: string, text: string]> = [
+  ["a long repo path", "cd /home/harout/Claude/AI/_wt/hbots-slot-1/apps/hbots-mobile && ls"],
+  [
+    "a path with no leading slash",
+    "ls packages/personal-client/src/conversation/toolApprovalCards",
+  ],
+  [
+    "a git diff with paths",
+    "git diff 221fd6f619..HEAD -- packages/contracts/src/personalProgressNote.ts apps/server/src/personal/secretRedaction.test.ts",
+  ],
+  [
+    "a link's path",
+    "curl https://api.example.com/api/v1/users/12345/profile/settings/notifications",
+  ],
+  [
+    "a home path with a release id",
+    "cat ~/.personal-bots/releases/e38e353c7a0e/gate-evidence.json",
+  ],
+  [
+    "a path with a task id",
+    "ls /home/harout/.personal-bots/tasks/da9e55d5-b7e8-4973-a241-cb9b8ffb2b24/",
+  ],
+  ["camelCase and capitals", "open src/main/java/com/Example/XMLHttpRequestHandler/README_FIRST"],
+  ["node_modules and tests", "vp test run node_modules/@scope/pkg/__tests__/redaction_table/cases"],
+  [
+    "an Android ABI folder",
+    "adb install apps/hbots-mobile/android/app/build/outputs/apk/arm64-v8a",
+  ],
+  ["mysql with a prompt", "mysql -u root -p app_db"],
+  ["ssh on a port", "ssh -p 2222 host"],
+  ["docker run with a port", "docker run -p8080:80 nginx"],
 ];
 
 /** Ordinary words that must read the same after masking. */
@@ -91,6 +168,11 @@ describe("secret redaction table (1.67.73)", () => {
     expect(maskCommandText(text)).toBe(text);
   });
 
+  it.each(READABLE)("keeps %s readable", (_name, text) => {
+    expect(maskCommandText(text)).toBe(text);
+    expect(hideSecretLikeRuns(text)).toBe(text);
+  });
+
   it("keeps a masked command readable", () => {
     expect(maskCommandText(`GH_TOKEN=${GITHUB} gh pr list`)).toBe("[hidden] gh pr list");
     expect(maskCommandText("gh auth login --token tk42z")).toBe("gh auth login --token [hidden]");
@@ -100,11 +182,19 @@ describe("secret redaction table (1.67.73)", () => {
     expect(maskCommandText("git clone https://bot:lnkpw7@git.example.com/r")).toBe(
       "git clone https://[hidden]@git.example.com/r",
     );
+    expect(maskCommandText("mysql -u root -phunter2 app")).toBe("mysql -u root -p[hidden] app");
+    expect(maskCommandText("redis-cli -h cache -a redispw7 ping")).toBe(
+      "redis-cli -h cache -a [hidden] ping",
+    );
+    expect(maskCommandText("aws configure set aws_secret_access_key awsk3y9")).toBe(
+      "aws configure set aws_secret_access_key [hidden]",
+    );
+    expect(maskCommandText(`cat /run/secrets/${HEX_64}`)).toBe("cat [hidden]");
   });
 
   // 1.67.73 review: three of the new patterns rescanned a long run from each of its parts,
   // so 20 KB of "a.a.a." took 600 ms and 64 KB took seconds, on the phone's JS thread.
-  it.each(["a.", "a_", "a-", "x-y.", "token_", "h0.", "?key"])(
+  it.each(["a.", "a_", "a-", "x-y.", "token_", "h0.", "?key", "ab/", "a/B", "mysql ", "mysql -p"])(
     "masks a 64 KB run of %j in one pass",
     (unit) => {
       const text = unit.repeat(Math.ceil((64 * 1024) / unit.length));

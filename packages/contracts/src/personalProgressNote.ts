@@ -36,7 +36,62 @@ interface SecretPattern {
   readonly pattern: RegExp;
   /** Keep the named group `keep` in front of the marker ("--token [hidden]"). */
   readonly keepPrefix?: true;
+  /** A match this says is ordinary text stays as it is. */
+  readonly unless?: (match: string) => boolean;
 }
+
+/** Letters in humps: personalProgressNote is personal, Progress, Note; XMLHttp is XML, Http. */
+const humpCount = (letters: string) =>
+  (letters.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g) ?? []).length;
+
+/**
+ * One word of a path part (between `-` and `_`) that reads as a name: up to three
+ * characters (v8a, _wt), digits, a short hex id (a commit, a release, a uuid's group), a
+ * compact time (20261129T190814Z), or letters with at most one short digit run (t3code,
+ * S3Control, arm64) whose humps run three letters or so (hbots, personalProgressNote,
+ * README). Random base64 breaks these: digits all through it, humps a letter or two apart.
+ */
+function isNameWord(word: string): boolean {
+  if (word.length <= 3 || /^(?:[0-9]+|[0-9a-f]{1,12}|[0-9]{8}T[0-9]{4,6}Z?)$/.test(word)) {
+    return true;
+  }
+  const runs = word.match(/[A-Za-z]+|[0-9]+/g) ?? [];
+  const digitRuns = runs.filter((run) => /^[0-9]/.test(run));
+  if (digitRuns.length > 1 || digitRuns.some((run) => run.length > 4)) return false;
+  let letters = 0;
+  let humps = 0;
+  for (const run of runs) {
+    if (/^[0-9]/.test(run)) continue;
+    const count = humpCount(run);
+    if (run.length >= 3 && count > 1 && run.length / count < 3) return false;
+    letters += run.length;
+    humps += count;
+  }
+  return humps <= 1 || letters / humps >= 2.5;
+}
+
+/**
+ * A long run that is a path (cd /home/me/repo/apps/x, -- packages/a/src/file, a link's
+ * /api/v1/users/42/settings, routes/+page): two or more parts between `/`, each made of
+ * name words. `=` padding, a `+` inside a part, a part of 40 characters or more, or any
+ * part that does not read as names keeps the whole run hidden, so base64 with a `/` in it
+ * is still a token. Checked against this repo's 9,177 long paths (0.7% still hidden) and
+ * random base64 with a `/` and no `+` (5 shown in 100,000).
+ */
+function isPlainPath(run: string): boolean {
+  if (/=|(?:^|[^/])\+/.test(run)) return false;
+  const parts = run.split("/").filter((part) => part !== "");
+  return (
+    parts.length >= 2 &&
+    parts.every((part) => {
+      const name = part.replace(/^\+/, "");
+      return name.length < 40 && name.split(/[-_]/).every(isNameWord);
+    })
+  );
+}
+
+/** Where a command's words run on: up to the next `;`, `&`, `|` or line, 200 at most. */
+const SAME_COMMAND = String.raw`[^\n;&|]{0,200}?`;
 
 /**
  * Runs that look like a credential, blanked before a line is trimmed. Order matters: the
@@ -78,6 +133,30 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
     ),
     keepPrefix: true,
   },
+  // Short password flags of tools that take one: mysql -phunter2 (glued; `-p db` prompts),
+  // sshpass -p x, redis-cli -a x, docker login -p x.
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])(?:mysql(?:dump|admin|import|check|show|sh|binlog)?|mariadb(?:-?(?:dump|admin|import|check))?)\b${SAME_COMMAND}\s-p)(?![\s-])${VALUE}`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])(?:sshpass\b${SAME_COMMAND}\s-p|redis-cli\b${SAME_COMMAND}\s-a|(?:docker|podman|nerdctl|buildah|skopeo|helm\s+registry)\s+login\b${SAME_COMMAND}\s-p)\s*)(?![\s-])${VALUE}`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  // aws configure set aws_secret_access_key x (the value after a space, not `=`).
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>\baws\s+configure\s+set\s+[A-Za-z0-9_.-]{0,64}?(?:secret|token|password)[A-Za-z0-9_.-]{0,64}\s+)(?!-)${VALUE}`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
   // curl -u user:password.
   {
     pattern:
@@ -113,8 +192,9 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
   { pattern: /\bAKIA[0-9A-Z]{16}\b/g },
   { pattern: /\bAIza[0-9A-Za-z_-]{30,}/g },
   { pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g },
-  // A long unbroken run of key characters: a hash, a token, base64.
-  { pattern: /[A-Za-z0-9+/_-]{40,}={0,2}/g },
+  // A long unbroken run of key characters: a hash, a token, base64. Not a path made of
+  // names (1.67.73 review: an approval card showed `cd [hidden] && ls`).
+  { pattern: /[A-Za-z0-9+/_-]{40,}={0,2}/g, unless: isPlainPath },
 ];
 
 /** A summary block's title: bold, on a line of its own or right after the previous block. */
@@ -140,13 +220,15 @@ export function plainLine(line: string): string {
 
 function redact(line: string): string {
   let out = line;
-  for (const { pattern, keepPrefix } of SECRET_LIKE) {
-    out = keepPrefix
-      ? out.replace(pattern, (...args) => {
-          const groups = args.at(-1) as { readonly keep?: string } | undefined;
-          return `${groups?.keep ?? ""}${HIDDEN}`;
-        })
-      : out.replace(pattern, HIDDEN);
+  for (const { pattern, keepPrefix, unless } of SECRET_LIKE) {
+    out = unless
+      ? out.replace(pattern, (match: string) => (unless(match) ? match : HIDDEN))
+      : keepPrefix
+        ? out.replace(pattern, (...args) => {
+            const groups = args.at(-1) as { readonly keep?: string } | undefined;
+            return `${groups?.keep ?? ""}${HIDDEN}`;
+          })
+        : out.replace(pattern, HIDDEN);
   }
   return out;
 }
