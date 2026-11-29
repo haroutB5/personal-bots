@@ -2933,7 +2933,7 @@
       "id": "p7-kotlin-untested-module",
       "note": "Kotlin source in a module with no unit tests",
       "changedPaths": [
-        "apps/hbots-mobile/modules/hbots-network/android/src/main/java/expo/modules/hbotsnetwork/HbotsNetworkModule.kt"
+        "apps/hbots-mobile/modules/hbots-window/android/src/main/java/expo/modules/hbotswindow/HbotsWindowModule.kt"
       ],
       "plan": {
         "parity": "whole"
