@@ -36,6 +36,15 @@ describe("withSharedHttpClient", () => {
     expect(output).toContain(".connectTimeout(3, TimeUnit.SECONDS)");
   });
 
+  it("gives up on a read that stays silent, so a photo on a dead link stops loading", () => {
+    const output = applyToMainApplication(TEMPLATE);
+    const builder = output.slice(
+      output.indexOf("OkHttpClientProvider.createClientBuilder(this)"),
+      output.indexOf(".build()"),
+    );
+    expect(builder).toContain(".readTimeout(30, TimeUnit.SECONDS)");
+  });
+
   it("writes no response to a disk cache", () => {
     const output = applyToMainApplication(TEMPLATE);
     const builder = output.slice(

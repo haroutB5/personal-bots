@@ -65,6 +65,11 @@ const CLIENT_PROPERTY = `
       .cache(null)
       .dns(RememberingDns())
       .connectTimeout(3, TimeUnit.SECONDS)
+      // React Native's builder reads with no timeout, so a photo on a link that went
+      // silent loaded forever. 30 s with no byte fails it instead. Only HTTP uses this:
+      // React Native's WebSocket sets its own read timeout of 0 (its pings watch it),
+      // and the Stats stream sends a sample every 2 s.
+      .readTimeout(30, TimeUnit.SECONDS)
       .build()
   }
 `;
