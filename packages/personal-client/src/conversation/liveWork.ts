@@ -1,6 +1,7 @@
 import {
   LIVE_STATUS_STEP_TYPES,
   liveStatusLine,
+  maskCommandText,
   orchestrationV2RunWorkStartedAt,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -203,13 +204,14 @@ function typeLabel(type: string): string {
 function stepForItem(item: OrchestrationV2TurnItem): WorkStep | null {
   switch (item.type) {
     case "reasoning": {
-      const line = liveThoughtLine(item.text);
+      const line = maskCommandText(liveThoughtLine(item.text));
       return isPlaceholderLine(line)
         ? null
         : { kind: "thinking", id: item.id, line, status: stepStatus(item.status) };
     }
     case "command_execution": {
-      const label = commandStepLabel(item.input);
+      // Word for word, but never a credential: the row shows `GH_TOKEN=[hidden] gh pr list`.
+      const label = maskCommandText(commandStepLabel(item.input));
       return isPlaceholderLine(label)
         ? null
         : { kind: "command", id: item.id, label, status: stepStatus(item.status) };
@@ -226,7 +228,7 @@ function stepForItem(item: OrchestrationV2TurnItem): WorkStep | null {
         : { kind: "file", id: item.id, label, status: stepStatus(item.status) };
     }
     case "subagent": {
-      const title = item.title?.trim() ?? "";
+      const title = maskCommandText(item.title?.trim() ?? "");
       return {
         kind: "tool",
         id: item.id,

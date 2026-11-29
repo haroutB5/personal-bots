@@ -2,6 +2,7 @@ import {
   canCancelTask,
   canRetryTask,
   formatLocalDateTime,
+  maskedWorkRecord,
   mergeTaskLists,
   plainError,
   stopTaskConfirmMessage,
@@ -352,7 +353,7 @@ export function TaskDetailScreen({
             ) : null}
 
             {detail.data?.workRecord != null ? (
-              <WorkRecordCard record={detail.data.workRecord} />
+              <WorkRecordCard record={maskedWorkRecord(detail.data.workRecord)} />
             ) : null}
 
             {parent !== undefined ? (

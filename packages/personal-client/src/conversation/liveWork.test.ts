@@ -20,6 +20,10 @@ import {
   workStepLabel,
 } from "./liveWork.ts";
 
+// Fake credentials are built at run time, so no scanner mistakes this file for a leak.
+const fakeKey = (...parts: ReadonlyArray<string>) => parts.join("");
+const GH_KEY = fakeKey("gh", "p_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+
 const threadId = ThreadId.make("thread-1");
 const instanceId = ProviderInstanceId.make("codex");
 const at = (iso: string) => DateTime.makeUnsafe(iso);
@@ -349,6 +353,25 @@ describe("runWork", () => {
       "pnpm test",
       "git status --short",
     ]);
+  });
+
+  it("masks credentials in the work row, running and settled (1.67.73)", () => {
+    const items = [
+      command("cmd-1", `cd /repo && GH_TOKEN=${GH_KEY} gh pr list`, "completed"),
+      command("cmd-2", "mysql --password hunter3 -e 'select 1'", "running"),
+      reasoning("think-1", "Trying DB_PASSWORD=hunter2 next", "completed"),
+    ];
+    const work = runWork(projection([run("running")], items));
+    expect(work.phase).toBe("working");
+    if (work.phase !== "working") return;
+    const labels = work.steps.map((step) => workStepLabel(step));
+    expect(labels).toContain("[hidden] gh pr list");
+    expect(labels).toContain("mysql --password [hidden] -e 'select 1'");
+    expect(work.current).toMatchObject({ label: "mysql --password [hidden] -e 'select 1'" });
+    const settled = runWork(projection([run("completed")], items));
+    expect(settled.phase).toBe("settled");
+    const all = JSON.stringify([work, settled]);
+    for (const secret of [GH_KEY, "hunter3", "hunter2"]) expect(all).not.toContain(secret);
   });
 
   it("keeps a bare cd command unchanged", () => {

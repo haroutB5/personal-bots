@@ -1,4 +1,4 @@
-import type { ProviderRequestKind } from "@t3tools/contracts";
+import { maskCommandText, type ProviderRequestKind } from "@t3tools/contracts";
 import {
   derivePendingThreadRequests,
   type ThreadPendingApproval,
@@ -53,8 +53,9 @@ export function toolApprovalPreview(
 }
 
 export function toolApprovalCardFromPending(approval: ThreadPendingApproval): ToolApprovalCardItem {
-  const detail = approval.detail?.trim() ?? "";
-  const reason = approval.reason?.trim() ?? "";
+  // The owner reads what would run; a credential in it shows as [hidden].
+  const detail = maskCommandText(approval.detail?.trim() ?? "");
+  const reason = maskCommandText(approval.reason?.trim() ?? "");
   return {
     requestId: String(approval.requestId),
     createdAt: approval.createdAt,

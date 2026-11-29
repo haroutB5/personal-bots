@@ -91,6 +91,14 @@ describe("deriveToolApprovalCards", () => {
     expect(toolApprovalLabel(cards[0]!)).toBe("Run a command");
   });
 
+  it("hides a credential in the command it asks about (1.67.73)", () => {
+    const cards = deriveToolApprovalCards({
+      runtimeRequests: [request("r1")],
+      turnItems: [approvalItem("r1", "curl -u admin:adm1npw https://x.example", "Unsure")],
+    });
+    expect(cards[0]?.detail).toBe("curl -u [hidden] https://x.example");
+  });
+
   it("drops the card once the request resolves in any way", () => {
     for (const status of ["resolved", "cancelled", "expired"] as const) {
       expect(

@@ -1,3 +1,5 @@
+import { maskCommandText } from "@t3tools/contracts";
+
 import type {
   OrchestrationMessage,
   OrchestrationProposedPlan,
@@ -32,7 +34,8 @@ function activityTone(activity: OrchestrationThreadActivity): WorkLogEntry["tone
 }
 
 function activityLabel(activity: OrchestrationThreadActivity): string {
-  const summary = activity.summary.trim();
+  // A step's summary can be its command line: shown word for word, credentials hidden.
+  const summary = maskCommandText(activity.summary.trim());
   return summary.length > 0 ? summary : activity.kind;
 }
 
