@@ -53,6 +53,15 @@ class FakeDriver implements DesktopDriver {
   dispose() {}
 }
 
+/** A driver whose window probe is a class method, as the Linux driver's is. */
+class WindowDriver extends FakeDriver {
+  private readonly windowTitle = "QA notepad";
+
+  currentWindow() {
+    return Promise.resolve({ title: this.windowTitle, class: "foot" });
+  }
+}
+
 const failureOf = <A>(exit: Exit.Exit<A, PersonalDesktopActionError>) => {
   if (Exit.isSuccess(exit)) return null;
   const error = Cause.squash(exit.cause);
@@ -271,6 +280,16 @@ describe("PersonalDesktop", () => {
       // Watching never went near the bots' helper.
       expect(driver.calls).toEqual([]);
       liveView.dispose();
+    }),
+  );
+
+  it.live("names the focused window for the Desktop bar from a class-based driver", () =>
+    Effect.gen(function* () {
+      const { service } = yield* makeDesktopService({ driver: new WindowDriver() });
+      yield* service.status;
+      yield* tick();
+      const status = yield* service.status;
+      expect(status.focusedWindow).toEqual({ title: "QA notepad", windowClass: "foot" });
     }),
   );
 

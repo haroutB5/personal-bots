@@ -470,11 +470,12 @@ export const makeDesktopService = (options: DesktopServiceOptions) =>
     const pubsub = yield* PubSub.unbounded<PersonalDesktopStatus>();
 
     const refreshFocusedWindow = (force = false): void => {
-      const probe = driver?.currentWindow;
-      if (probe === undefined || focusedState.inFlight) return;
+      if (driver?.currentWindow === undefined || focusedState.inFlight) return;
       if (!force && now() - focusedState.at < 2_000) return;
       focusedState.inFlight = true;
-      probe()
+      // Called on the driver: the Linux driver's probe is a class method that needs its `this`.
+      driver
+        .currentWindow()
         .then((window) => {
           focusedState.window =
             window === null ? null : { title: window.title, windowClass: window.class };
