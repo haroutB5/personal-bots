@@ -1970,7 +1970,11 @@ it.effect(
           }),
           Tool.make("create_routine", {
             description: "Create a scheduled routine.",
-            parameters: Schema.Struct({ prompt: Schema.String }),
+            // The optional, nullable field is what the compact advertised schema trims.
+            parameters: Schema.Struct({
+              prompt: Schema.String,
+              note: Schema.optional(Schema.NullOr(Schema.String)),
+            }),
             success: Schema.Struct({ saved: Schema.String }),
             failure: OrchestratorMcpFailure,
             failureMode: "return",
@@ -2086,6 +2090,16 @@ it.effect(
                   ),
                 );
             return {
+              schemas: rpc("tools/list", {}).pipe(
+                Effect.map(
+                  (body) =>
+                    (
+                      body as {
+                        result: { tools: ReadonlyArray<{ name: string; inputSchema: unknown }> };
+                      }
+                    ).result.tools,
+                ),
+              ),
               listed: rpc("tools/list", {}).pipe(
                 Effect.map((body) =>
                   (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools
@@ -2118,6 +2132,17 @@ it.effect(
 
         expect(yield* member.listed).toEqual(["search_memory", "tool_call", "tool_search"]);
         expect(yield* eager.listed).toEqual(["create_routine", "preview_open", "search_memory"]);
+        // A guarded personal toolkit advertises the compact schema, as before the 29b9d2fb99 merge.
+        const tools: Record<string, Tool.Any> = PersonalSampleToolkit.tools;
+        expect(
+          JSON.stringify(advertisedJsonSchema(tools["create_routine"]!)) !==
+            JSON.stringify(Tool.getJsonSchema(tools["create_routine"]!)),
+        ).toBe(true);
+        for (const listed of yield* eager.schemas) {
+          expect(listed.inputSchema, listed.name).toEqual(
+            advertisedJsonSchema(tools[listed.name]!),
+          );
+        }
         expect(yield* group.listed).toEqual([
           "call_vote",
           "cast_vote",

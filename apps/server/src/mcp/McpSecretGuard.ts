@@ -13,32 +13,39 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { McpServer } from "effect/ai";
+import { McpSchema, McpServer } from "effect/ai";
 import type * as Tool from "effect/ai/Tool";
 import type * as Toolkit from "effect/ai/Toolkit";
 
 import { secretRedactor, type SecretRedactor } from "../personal/secrets/secretRedaction.ts";
+import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 type McpServerService = McpServer.McpServer["Service"];
 
 /**
- * The same server, with every tool it registers handed a payload with saved values masked. It
- * is also the one place every tool is advertised from, so each gets its compact input schema
- * here (advertisedJsonSchema.ts); decoding still uses the tool's full schema.
+ * The same server, with every tool it registers handed a payload with saved values masked.
+ * Given the toolkit's `tools`, each also gets its compact input schema (advertisedJsonSchema.ts)
+ * as before the 29b9d2fb99 merge; decoding still uses the tool's full schema.
  */
 export const guardMcpServer = (
   server: McpServerService,
   redactor: SecretRedactor = secretRedactor,
+  tools?: Record<string, Tool.Any>,
 ): McpServerService =>
   Object.create(server, {
     addTool: {
-      value: ((options) =>
-        server.addTool({
+      value: ((options) => {
+        const tool = tools?.[options.tool.name];
+        return server.addTool({
           ...options,
-          tool: options.tool,
+          tool:
+            tool === undefined
+              ? options.tool
+              : new McpSchema.Tool({ ...options.tool, inputSchema: advertisedJsonSchema(tool) }),
           handle: (payload) => options.handle(redactor.redact(payload)),
-        })) satisfies McpServerService["addTool"],
+        });
+      }) satisfies McpServerService["addTool"],
     },
   }) as McpServerService;
 
@@ -59,7 +66,7 @@ export const provideRegistrationServices = <Services>() =>
     ),
   );
 
-/** `McpServer.toolkit` with the secret guard on every tool the toolkit registers. */
+/** `McpServer.toolkit` with the secret guard and the compact schema on every tool it registers. */
 export const guardedToolkit = <Tools extends Record<string, Tool.Any>>(
   toolkit: Toolkit.Toolkit<Tools>,
 ) =>
@@ -67,7 +74,10 @@ export const guardedToolkit = <Tools extends Record<string, Tool.Any>>(
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       yield* McpServer.registerToolkit(toolkit).pipe(
-        Effect.provideService(McpServer.McpServer, guardMcpServer(server)),
+        Effect.provideService(
+          McpServer.McpServer,
+          guardMcpServer(server, secretRedactor, toolkit.tools),
+        ),
       );
     }),
   ).pipe(
