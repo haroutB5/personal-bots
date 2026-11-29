@@ -44,9 +44,10 @@ interface SecretPattern {
  * broad `NAME=value` rule.
  */
 const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
-  // A link's user and password: https://[hidden]@host.
+  // A link's user and password: https://[hidden]@host. The scheme starts a run (and is
+  // short), so a long dotted run is read once, not again from each of its letters.
   {
-    pattern: /(?<keep>\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#@'"`<>]+(?=@)/gi,
+    pattern: /(?<keep>(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/?#@'"`<>]+(?=@)/gi,
     keepPrefix: true,
   },
   // An Authorization header with its scheme: "Authorization: Basic dXNlcjpwYXNz".
@@ -86,13 +87,15 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
   // A query parameter that names a credential, in a link with or without a scheme.
   {
     pattern:
-      /(?<keep>[?&][A-Za-z0-9_.-]*?(?:key|token|secret|passw(?:or)?d|pwd|pass|sig|signature|auth|credential|code|session)[A-Za-z0-9_.-]*=)[^&\s#'"`<>]+/gi,
+      /(?<keep>[?&][A-Za-z0-9_.-]{0,64}?(?:key|token|secret|passw(?:or)?d|pwd|pass|sig|signature|auth|credential|code|session)[A-Za-z0-9_.-]{0,64}=)[^&\s#'"`<>]+/gi,
     keepPrefix: true,
   },
   // A name that holds a credential word: DB_PASSWORD=x, "password": "x", X-Api-Key: x.
+  // The name is taken whole (a lookahead and its backreference never backtrack), then must
+  // end in the word and its suffix parts, so a long a.b.c or token_token run costs one pass.
   {
     pattern: new RegExp(
-      String.raw`(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*${SECRET_WORD}(?:[_.-][A-Za-z0-9]+)*["']?\s*[=:]\s*${VALUE}`,
+      String.raw`(?<![A-Za-z0-9_.-])(?=(?<name>[A-Za-z0-9_.-]+))\k<name>(?<=(?<![A-Za-z0-9])${SECRET_WORD}(?:[_.-][A-Za-z0-9]+)*)["']?\s*[=:]\s*${VALUE}`,
       "gi",
     ),
   },

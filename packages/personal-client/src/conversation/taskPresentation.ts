@@ -251,7 +251,6 @@ export function mergeTaskLists(
   return merged;
 }
 
-/** Whether the record holds anything the bot or the server added beyond the objective. */
 /**
  * A work record as Task detail shows it. Bots write commands into their proof and next
  * steps, so every field is masked like a command line.
@@ -275,6 +274,7 @@ export function maskedWorkRecord(record: PersonalTaskWorkRecord): PersonalTaskWo
   };
 }
 
+/** Whether the record holds anything the bot or the server added beyond the objective. */
 export function workRecordIsEmpty(record: PersonalTaskWorkRecord): boolean {
   return (
     record.decisions.length === 0 &&

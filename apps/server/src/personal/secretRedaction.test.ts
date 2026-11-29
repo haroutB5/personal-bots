@@ -102,6 +102,19 @@ describe("secret redaction table (1.67.73)", () => {
     );
   });
 
+  // 1.67.73 review: three of the new patterns rescanned a long run from each of its parts,
+  // so 20 KB of "a.a.a." took 600 ms and 64 KB took seconds, on the phone's JS thread.
+  it.each(["a.", "a_", "a-", "x-y.", "token_", "h0.", "?key"])(
+    "masks a 64 KB run of %j in one pass",
+    (unit) => {
+      const text = unit.repeat(Math.ceil((64 * 1024) / unit.length));
+      const started = performance.now();
+      maskCommandText(text);
+      hideSecretLikeRuns(text);
+      expect(performance.now() - started).toBeLessThan(500);
+    },
+  );
+
   it("is idempotent", () => {
     for (const [, text] of LEAKS) {
       const once = maskCommandText(text);
