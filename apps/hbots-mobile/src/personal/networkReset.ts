@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule } from "expo";
 
 import type { RangeAnswer } from "../chat/videoDrafts";
-import { androidPerfOptimizationOn } from "../perfFlags";
+import { androidPerfOptimizationOn, followPerfOff } from "../perfFlags";
 
 interface NetworkResetModule {
   readonly reset: () => Promise<boolean>;
@@ -23,6 +23,7 @@ interface NetworkResetModule {
   ) => Promise<RangeAnswer>;
   readonly cancelUpload?: (uploadId: string) => boolean;
   readonly preconnectSocket?: (url: string) => Promise<boolean>;
+  readonly setSocketPingSeconds?: (seconds: number) => number;
   readonly addListener?: (
     event: "onUploadProgress",
     listener: (event: { readonly uploadId: string; readonly sent: number }) => void,
@@ -32,6 +33,22 @@ interface NetworkResetModule {
 }
 
 const native = requireOptionalNativeModule<NetworkResetModule>("HbotsNetwork");
+
+/** OkHttp's WebSocket ping (SocketPing.kt), and the 15 s it had before, for the kill switch. */
+export const SOCKET_PING_SECONDS = 30;
+const SOCKET_PING_SECONDS_BEFORE = 15;
+
+// The native side starts at 30 s; the server's switch can put it back for the sockets opened next.
+followPerfOff(() => {
+  const seconds = androidPerfOptimizationOn("android-socket-ping-30s")
+    ? SOCKET_PING_SECONDS
+    : SOCKET_PING_SECONDS_BEFORE;
+  try {
+    native?.setSocketPingSeconds?.(seconds);
+  } catch {
+    // An APK without the setter keeps the interval it was built with.
+  }
+});
 
 /** Long enough for a healthy round trip, short enough for the recovery budget. */
 const PROBE_TIMEOUT_MS = 3_000;

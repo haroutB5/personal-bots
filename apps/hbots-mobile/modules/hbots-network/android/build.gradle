@@ -15,7 +15,14 @@ android {
   }
 }
 
+android {
+  testOptions {
+    unitTests.returnDefaultValues = true
+  }
+}
+
 dependencies {
   implementation 'com.facebook.react:react-android:0.86.3'
   implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+  testImplementation 'junit:junit:4.13.2'
 }

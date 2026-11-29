@@ -286,6 +286,9 @@ class HbotsNetworkModule : Module() {
       }
     }
 
+    // The server's kill switch for the 30 s WebSocket ping, for the sockets opened next.
+    Function("setSocketPingSeconds") { seconds: Int -> SocketPing.set(seconds.toLong()).toInt() }
+
     Function("isOnline") {
       // A thrown check crosses the bridge as a rejected promise and takes the
       // caller's whole recovery path with it. Without the network-state

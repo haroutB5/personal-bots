@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { androidPerfOptimizationOn, resetPerfOffForTest, setPerfOff } from "./perfFlags";
+import {
+  androidPerfOptimizationOn,
+  followPerfOff,
+  resetPerfOffForTest,
+  setPerfOff,
+} from "./perfFlags";
 
 afterEach(resetPerfOffForTest);
 
@@ -15,5 +20,23 @@ describe("android perf switches", () => {
 
     setPerfOff(["android-other"]);
     expect(androidPerfOptimizationOn("android-preload-chat")).toBe(true);
+  });
+});
+
+describe("followPerfOff", () => {
+  it("applies a native setting now and after every new switch list, until it is dropped", () => {
+    const seen: Array<boolean> = [];
+    const stop = followPerfOff(() =>
+      seen.push(androidPerfOptimizationOn("android-socket-ping-30s")),
+    );
+    expect(seen).toEqual([true]);
+
+    setPerfOff(["android-socket-ping-30s"]);
+    setPerfOff([]);
+    expect(seen).toEqual([true, false, true]);
+
+    stop();
+    setPerfOff(["android-socket-ping-30s"]);
+    expect(seen).toEqual([true, false, true]);
   });
 });

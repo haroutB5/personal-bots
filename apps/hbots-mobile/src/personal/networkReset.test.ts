@@ -4,6 +4,7 @@ const native = vi.hoisted(() => ({
   reset: vi.fn(),
   evictPool: vi.fn(),
   preconnectSocket: vi.fn<(url: string) => Promise<boolean>>(),
+  setSocketPingSeconds: vi.fn<(seconds: number) => number>((seconds) => seconds),
 }));
 
 vi.mock("expo", () => ({
@@ -11,13 +12,19 @@ vi.mock("expo", () => ({
     reset: native.reset,
     evictPool: native.evictPool,
     preconnectSocket: native.preconnectSocket,
+    setSocketPingSeconds: native.setSocketPingSeconds,
     isOnline: () => true,
     canReachNetwork: async () => true,
   }),
 }));
 
 import { resetPerfOffForTest, setPerfOff } from "../perfFlags";
-import { evictConnectionPool, preconnectSocket, resetNetworkClient } from "./networkReset";
+import {
+  SOCKET_PING_SECONDS,
+  evictConnectionPool,
+  preconnectSocket,
+  resetNetworkClient,
+} from "./networkReset";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -25,6 +32,30 @@ afterEach(() => {
   native.reset.mockReset();
   native.evictPool.mockReset();
   native.preconnectSocket.mockReset();
+});
+
+describe("socket ping interval", () => {
+  it("is set to 30 s at load, so a pong waiting behind a big 3G frame does not drop the socket", async () => {
+    expect(SOCKET_PING_SECONDS).toBe(30);
+    vi.resetModules();
+    native.setSocketPingSeconds.mockClear();
+    await import("./networkReset");
+    expect(native.setSocketPingSeconds).toHaveBeenCalledExactlyOnceWith(30);
+  });
+
+  it("follows the server's kill switch back to 15 s, and returns to 30 s when it is lifted", () => {
+    setPerfOff(["android-socket-ping-30s"]);
+    expect(native.setSocketPingSeconds).toHaveBeenLastCalledWith(15);
+    setPerfOff(["android-socket-preconnect"]);
+    expect(native.setSocketPingSeconds).toHaveBeenLastCalledWith(30);
+  });
+
+  it("keeps working on an APK whose setter throws", () => {
+    native.setSocketPingSeconds.mockImplementationOnce(() => {
+      throw new Error("no such function");
+    });
+    expect(() => setPerfOff(["android-socket-ping-30s"])).not.toThrow();
+  });
 });
 
 describe("evictConnectionPool", () => {

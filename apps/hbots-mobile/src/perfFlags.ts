@@ -20,12 +20,25 @@ export type AndroidPerfOptimization =
   /** Warm an HTTP/1.1 connection for the socket while its ticket is fetched (networkReset.ts). */
   | "android-socket-preconnect"
   /** A chat's snapshot request gives up after 15 s with no new bytes, not 20 s in all (threadSnapshotLoader.ts). */
-  | "android-snapshot-stall-timeout";
+  | "android-snapshot-stall-timeout"
+  /** OkHttp pings each WebSocket every 30 s, not 15 s, so a pong behind a big frame on 3G is not a drop (networkReset.ts). */
+  | "android-socket-ping-30s";
 
 let off: ReadonlySet<string> = new Set();
+const watchers = new Set<() => void>();
 
 export function setPerfOff(names: ReadonlyArray<string>): void {
   off = new Set(names);
+  for (const watcher of watchers) watcher();
+}
+
+/** Runs `apply` now and after each new switch list, for settings that live outside JS. */
+export function followPerfOff(apply: () => void): () => void {
+  watchers.add(apply);
+  apply();
+  return () => {
+    watchers.delete(apply);
+  };
 }
 
 export function androidPerfOptimizationOn(name: AndroidPerfOptimization): boolean {
@@ -33,5 +46,5 @@ export function androidPerfOptimizationOn(name: AndroidPerfOptimization): boolea
 }
 
 export function resetPerfOffForTest(): void {
-  off = new Set();
+  setPerfOff([]);
 }

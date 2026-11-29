@@ -49,8 +49,10 @@ describe("withSharedHttpClient", () => {
     const output = applyToMainApplication(TEMPLATE);
     expect(output).toContain("import com.facebook.react.modules.websocket.WebSocketModule");
     expect(output).toContain("import com.facebook.react.modules.network.CustomClientBuilder");
+    // The interval is read at each connect, so the server's kill switch reaches the next socket.
+    expect(output).toContain("import expo.modules.hbotsnetwork.SocketPing");
     expect(output).toContain(
-      "CustomClientBuilder { builder -> builder.pingInterval(15, TimeUnit.SECONDS) }",
+      "CustomClientBuilder { builder -> builder.pingInterval(SocketPing.seconds, TimeUnit.SECONDS) }",
     );
     expect(output.indexOf("WebSocketModule.setCustomClientBuilder(")).toBeGreaterThan(-1);
     expect(output.indexOf("WebSocketModule.setCustomClientBuilder(")).toBeLessThan(

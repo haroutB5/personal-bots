@@ -5,6 +5,7 @@ import com.facebook.react.modules.network.CustomClientBuilder
 import com.facebook.react.modules.network.OkHttpClientFactory
 import com.facebook.react.modules.network.OkHttpClientProvider
 import com.facebook.react.modules.websocket.WebSocketModule
+import expo.modules.hbotsnetwork.SocketPing
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.UnknownHostException
@@ -83,10 +84,11 @@ const FACTORY = `
       },
     )
     // React Native's WebSocket never pings, so a voice call on a link that went silent
-    // stayed "live" until its quiet timer. OkHttp pings every 15 s and fails the socket
-    // when the pong is not back by the next ping, and the call reconnects or ends.
+    // stayed "live" until its quiet timer. OkHttp pings (every 30 s, SocketPing.kt; read at
+    // each connect) and fails the socket when the pong is not back by the next ping, and
+    // the call reconnects or ends.
     WebSocketModule.setCustomClientBuilder(
-      CustomClientBuilder { builder -> builder.pingInterval(15, TimeUnit.SECONDS) },
+      CustomClientBuilder { builder -> builder.pingInterval(SocketPing.seconds, TimeUnit.SECONDS) },
     )`;
 
 function insertAfter(contents, anchor, insertion, description) {
