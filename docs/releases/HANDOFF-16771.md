@@ -49,6 +49,8 @@ Item 6 (`git revert ba228c6cd5`) is not in this release, per Opusito: this diff 
 - **Throwaway TLS handshakes at cold start.** In every cold start the proxy sees 4 extra connections to the tunnel of 723 B up and 2.8 to 3.3 KB down that close within a second of their handshake. They are OkHttp's HTTP/2 race: requests that start before the first connection finishes its handshake each open their own, and the losers are closed. About 12 KB down and 3 KB up per cold start. Not new; holding the first burst until one connection is up is a follow-up.
 - **Cold "chat list usable" is unchanged (about 2.05 s).** The list draws from the phone's cache, so it does not wait on the network; the time is the app's own start.
 - **Native static check.** `mobile-native-static-check.ts` needs ktlint and detekt, which this laptop does not have. The Kotlin is proven by the x86 and arm64 builds and the gates' Kotlin unit tests.
+- **Two new tests no gate runs.** The gate evidence lists `packages/shared/src/socketFrameDeflate.test.ts` (no gate covers `packages/shared`) and `apps/server/src/socketFrames.integration.test.ts` (outside the server-tests config) as "not run by any gate". Both were run by hand on the final HEAD `3d49f30fae77`: 5/5 and 1/1 (`qa/hbots-16771/ungated-deflate-tests.log`). The third file in that list, `throwaway-stop.test.mjs`, does run: `tools.test.mjs` imports it. A gate for `packages/shared` is a follow-up.
+- **A known typecheck finding in `packages/shared`** (`src/testing/xdgGlobalSetup.ts`, effect `nodeBuiltinImport`, TS377057) also fails on the 1.67.70 base. This release does not touch that file.
 
 ## Release notes for the phone
 
@@ -58,7 +60,7 @@ On a slow connection the app is live about a second sooner after it opens, and i
 
 **Unit and integration tests, per change** (each also in its commit message):
 
-- Frame deflate: shared `socketFrameDeflate` 5/5 (a compressible 990-character frame stays text, and fails with the size floor removed); server `socketFrames.integration.test` 4/4 runs on a real server (old phone, old phone with `frameParts`, switch off and a Pong stay text; deflated and deflated+parts replies decode to the same config); phone `nativeSession` + `pairing` 18/18.
+- Frame deflate: shared `socketFrameDeflate` 5/5 (a compressible 990-character frame stays text, and fails with the size floor removed); server `socketFrames.integration.test`, one test on a real server (old phone, old phone with `frameParts`, switch off and a Pong stay text; deflated and deflated+parts replies decode to the same config), passed 4 of 4 runs; phone `nativeSession` + `pairing` 18/18.
 - Parallel ticket: `pairing.test` 16/16 with the order proven both ways; forcing either path fails the other's tests.
 - Preconnect: `networkReset` 10/10, `nativeSession` 6/6; mutants caught (no wait, no kill switch, a 30 s bound).
 - P1: goalWaits, projectHandlers, PersonalProjectRepository and PersonalGoalKeeper 70/70; mutants caught (joining without settling, never dropping).
@@ -102,6 +104,27 @@ On a slow connection the app is live about a second sooner after it opens, and i
 - **The socket takes the warmed connection.** In each cold start the proxy's connection log (`phone-conns.json`) shows the preconnect's connection (#3, #22, #43) opening together with fetch's, before the ticket, and then carrying the socket for the rest of the run (about 4.5 KB up and 18.6 KB down). No connection opens when the socket comes up.
 - **Budgets.** `scripts/personal/perf/android3g/budget.json` caps the median of all 19 numbers (times p75 + 20% + 0.1 s, bytes p75 + 10% + 4 KB). 1.67.71 is within on all 19; 1.67.70 is over on 6 (cold live and synced, the three download sizes, the dead link), so a revert is caught. `run.sh` checks it after every run.
 
+## Emulator QA (all 14 flows)
+
+- **Release QA: 14/14 PASS in 280 s.** `verify.sh` ran all 14 flows (no `--tier`) on the x86_64 QA APK of `3d49f30fae77` (sha256 `d0dfae1fb3a3a661…`), with `VERIFY_RELEASE=3d49f30fae77`. The device was 1080x2355 at density 480 (360x785 at DPR 3), in Night mode. Flow 8 found FATAL 0 and JS errors 0, and flow 11 passed with its new drag. Evidence: `qa/hbots-16771/emulator/hbots-16771-release-qa-final-20261129T122243Z`.
+- **Earlier the same day, on `e1049986a637`:** 14/14 in 278 s, plus the three 14/14 runs of the P2 trial below. The only change since then is the gate leak fixes, which touch only gate tooling.
+
+## P2 trial: the blocking QA beside the gates (measurement only)
+
+The release rule is unchanged, and this release's QA ran on its own. For the trial, the full gates ran on `e1049986a637` (with `--skip-notes`) while three 14-flow QA runs went one after another on the android lane. Evidence: `qa/hbots-16771/p2-trial-evidence/`, `gates-trial.log`, `timing.log`, and `emulator/hbots-16771-p2-trial-{1,2,3}-*`.
+
+| Run                                                  | Wall                                                         |
+| ---------------------------------------------------- | ------------------------------------------------------------ |
+| Gates with 3 QA runs beside them (trial)             | 1497 s, and the 3 QA runs ended at 1072 s                    |
+| Gates alone on `3d49f30fae77` (with other bots busy) | last gate at 1818 s; 3714 s with the arm64 build (lane wait) |
+| 1.67.70 gates alone, for reference                   | 1209 to 1395 s                                               |
+| One 14-flow QA run alone                             | 278 s and 280 s                                              |
+
+- **QA in the trial.** 3 of 3 PASS, 42 of 42 flows, no retry: 293 s, 299 s and 470 s, of which 0 s, 2 s and 159 s were spent waiting for the lane. Flow 10's auto-decline came at 121 to 129 s, as in solo runs. No flake.
+- **Gates in the trial.** All PASS. The cost landed on the android lane: the Kotlin gate took 743 s, of which 419 s was its own work. It waited about 5 minutes because QA run 2 took the lane first, since the lane lock is not first-come, first-served.
+- **The solo run is not a clean baseline.** While it ran, other bots held the android lane (a rainhb emulator until 12:10, then a CalTrack emulator) and ran a 4-worker Playwright suite. Every gate was slower than in the trial (e2e 413 s against 296 s, release-tools 796 s against 541 s, server-tests 1389 s against 1117 s), and the background arm64 build waited about 26 minutes for the lane.
+- **Reading.** Running the one blocking QA run beside the gates saves at most its own 280 s per release, minus the lane contention it adds. In the trial, three runs added about 5 minutes of lane waiting to the Kotlin gate, so one run would save roughly 1 to 4 minutes. The bigger risk is that the lane lock is not first-come, first-served: a QA run can push the Kotlin gate or the arm64 build back. Nothing was flaky.
+
 ## Migration
 
 None (165 -> 165). The runner skips the backup.
@@ -113,3 +136,43 @@ Binary rollback to 1.67.70 (`fce1691735f5`). No schema change.
 - A 1.67.70 server ignores `frameDeflate` and `history`, so a 1.67.71 phone gets text frames and the full Stats ring, as before.
 - The `task-stuck:<id>` rows in `personal_meta` are keys 1.67.70 does not read.
 - A 1.67.71 phone on a 1.67.70 server keeps working: the preconnect GETs a route 1.67.70 serves, and the ticket and descriptor are the same calls.
+
+## Gate evidence
+
+<!-- gate-evidence:begin sha=3d49f30fae771b465d507907685f7ba87b4b9b2a release=3d49f30fae77 json-sha256=1b5ace28c5b0c678ec664841ca40885bec4a2a34ed9213ed8231cbd8e2d14b2b result=PASS -->
+
+- server-tests: PASS, exit 0
+- server-tsc: PASS, exit 0
+- web-tests: PASS, exit 0
+- web-tsc: PASS, exit 0
+- e2e: PASS, exit 0
+- personal-client: PASS, exit 0
+- hbots-mobile: PASS, exit 0
+- hbots-mobile-kotlin: PASS, exit 0
+- parity: PASS, exit 0
+- release-tools: PASS, exit 0
+- not run by any gate: apps/server/src/socketFrames.integration.test.ts
+- not run by any gate: packages/shared/src/socketFrameDeflate.test.ts
+- not run by any gate: scripts/personal/linux/dev-team-tools/tests/throwaway-stop.test.mjs
+
+<!-- gate-evidence:end -->
+
+<!-- gate-timing:begin -->
+
+```
+gate timing: 3714 s wall, 3856 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 7800 MB, swap growth 4480 MB, peak load 34
+  preflight            guards   start    0 s     17 s   1 job  PASS  |#
+  server-tests         whole    start  430 s   1389 s   4 jobs PASS  |       ######################
+  server-tsc           whole    start  912 s     61 s   1 job  PASS  |               #
+  web-tests            whole    start 1493 s    196 s   1 job  PASS  |                        ###
+  web-tsc              whole    start  973 s     36 s   1 job  PASS  |                #
+  e2e                  whole    start   17 s    413 s   1 job  PASS  |#######
+  personal-client      whole    start  811 s    101 s   1 job  PASS  |             ##
+  hbots-mobile         whole    start 1689 s    129 s   1 job  PASS  |                           ##
+  hbots-mobile-kotlin  whole    start   17 s    686 s   1 job  PASS  |###########
+  parity               whole    start 1009 s     32 s   1 job  PASS  |                #
+  release-tools        whole    start    0 s    796 s   1 job  PASS  |#############
+  arm64 build (bg)     android  start 1818 s   1896 s   1 job  PASS  |                             ###############################
+```
+
+<!-- gate-timing:end -->
