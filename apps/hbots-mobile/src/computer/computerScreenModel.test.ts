@@ -29,6 +29,8 @@ import {
   isTicketFresh,
   LIVE_VIEW_TICKET_TTL_MS,
   desktopDockPlace,
+  fullScreenBackHidesKeyboard,
+  KEYBOARD_BACK_GRACE_MS,
   liveKeyboardStep,
   liveViewMode,
   liveViewPasswordOpen,
@@ -670,6 +672,36 @@ describe("takeControlView", () => {
         urlError: null,
       }),
     ).toEqual({ kind: "waiting", message: "Starting Brave on the laptop." });
+  });
+});
+
+describe("fullScreenBackHidesKeyboard", () => {
+  it("hides the keyboard instead of closing full screen while it is up", () => {
+    expect(
+      fullScreenBackHidesKeyboard({ keyboardOpen: true, keyboardClosedAt: null, now: 5000 }),
+    ).toBe(true);
+  });
+
+  it("still counts a Back that lands just after the keyboard went down", () => {
+    expect(
+      fullScreenBackHidesKeyboard({ keyboardOpen: false, keyboardClosedAt: 4500, now: 5000 }),
+    ).toBe(true);
+    expect(
+      fullScreenBackHidesKeyboard({
+        keyboardOpen: false,
+        keyboardClosedAt: 5000 - KEYBOARD_BACK_GRACE_MS,
+        now: 5000,
+      }),
+    ).toBe(false);
+  });
+
+  it("closes full screen when the keyboard is down", () => {
+    expect(
+      fullScreenBackHidesKeyboard({ keyboardOpen: false, keyboardClosedAt: null, now: 5000 }),
+    ).toBe(false);
+    expect(
+      fullScreenBackHidesKeyboard({ keyboardOpen: false, keyboardClosedAt: 1000, now: 5000 }),
+    ).toBe(false);
   });
 });
 

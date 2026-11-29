@@ -511,6 +511,26 @@ export function desktopDockPlace(input: {
   return input.keyboardOpen ? "above" : "below";
 }
 
+/** How long after the phone keyboard went down a Back still counts as hiding it. */
+export const KEYBOARD_BACK_GRACE_MS = 600;
+
+/**
+ * Full screen is a Modal, and Android hands its Back to the Modal as well as to the phone
+ * keyboard: one Back hid the keyboard and closed full screen with it. A Back while the
+ * keyboard is up, or just after it went down (the two arrive in either order), only hides
+ * the keyboard.
+ */
+export function fullScreenBackHidesKeyboard(input: {
+  readonly keyboardOpen: boolean;
+  readonly keyboardClosedAt: number | null;
+  readonly now: number;
+}): boolean {
+  if (input.keyboardOpen) return true;
+  return (
+    input.keyboardClosedAt !== null && input.now - input.keyboardClosedAt < KEYBOARD_BACK_GRACE_MS
+  );
+}
+
 export type LiveKeyboardEvent =
   | { readonly kind: "focusReport"; readonly editable: boolean; readonly field?: string }
   | { readonly kind: "toggle" }

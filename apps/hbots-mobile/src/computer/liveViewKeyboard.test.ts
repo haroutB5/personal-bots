@@ -77,6 +77,30 @@ describe("ComputerLiveView keyboard wiring", () => {
     expect(screen).not.toMatch(/\[toolbar\.address, address\]/);
   });
 
+  it("lets full screen's Back hide the phone keyboard before it closes full screen", () => {
+    const screen = NodeFS.readFileSync(
+      NodePath.join(NodeURL.fileURLToPath(new URL(".", import.meta.url)), "ComputerScreen.tsx"),
+      "utf8",
+    );
+    const close = screen.slice(screen.indexOf("onRequestClose={() => {"));
+    const asks = close.indexOf("fullScreenLiveRef.current?.backHidesKeyboard() === true) return;");
+    expect(asks).toBeGreaterThan(0);
+    expect(close.indexOf("setFullScreenSource(null)")).toBeGreaterThan(asks);
+    // Both ways the keyboard goes down stamp the time, so a Back that lands just after still counts.
+    const blur = SOURCE.slice(SOURCE.indexOf("onBlur={() => {"));
+    expect(blur.slice(0, 200)).toContain("keyboardClosedAt.current = Date.now()");
+    const hidden = SOURCE.slice(SOURCE.indexOf('Keyboard.addListener("keyboardDidHide"'));
+    expect(hidden.slice(0, 200)).toContain("keyboardClosedAt.current = Date.now()");
+    expect(SOURCE).toContain("fieldRef.current?.blur();\n      return true;");
+  });
+
+  it("keeps the full-screen picture at the top while the phone keyboard is up", () => {
+    expect(SOURCE).toContain(
+      "fullScreen && interactive && keyboardOpen ? styles.fullRootTop : null",
+    );
+    expect(SOURCE).toContain('fullRootTop: { justifyContent: "flex-start" }');
+  });
+
   it("routes the dock button and the server's focus report through liveKeyboardStep", () => {
     expect(SOURCE).toContain('kind: "toggle"');
     expect(SOURCE).toContain('kind: "focusReport"');

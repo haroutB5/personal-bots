@@ -31,6 +31,7 @@ import { SheetAction, SheetShell } from "../sheets/SheetShell";
 import { tokens } from "../shell/tokens";
 import {
   desktopDockPlace,
+  fullScreenBackHidesKeyboard,
   liveKeyboardStep,
   liveViewPasswordOpen,
   mapFramePoint,
@@ -88,6 +89,8 @@ const timerSchedule =
 export interface ComputerLiveViewHandle extends LiveViewHandle {
   /** Sends one browser input, or does nothing while the socket is closed. */
   sendInput(message: PersonalBrowserInputMessage): void;
+  /** Full screen's Back: true when it only hides the phone keyboard (full screen stays). */
+  backHidesKeyboard(): boolean;
 }
 
 export function ComputerLiveView({
@@ -139,6 +142,8 @@ export function ComputerLiveView({
   const noticeRef = useRef<string | null>(null);
   const [gaveUp, setGaveUp] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  /** When the phone keyboard last went down: full screen's Back may arrive just after. */
+  const keyboardClosedAt = useRef<number | null>(null);
   const [field, setField] = useState<string>("text");
   const [keysOpen, setKeysOpen] = useState(false);
   const fieldRef = useRef<TextInput>(null);
@@ -388,6 +393,17 @@ export function ComputerLiveView({
   useImperativeHandle(ref, () => ({
     send: (message: string) => liveRef.current?.send(message),
     sendInput: (message: PersonalBrowserInputMessage) => send(message),
+    backHidesKeyboard: () => {
+      const hides = fullScreenBackHidesKeyboard({
+        keyboardOpen: keyboardOpenRef.current,
+        keyboardClosedAt: keyboardClosedAt.current,
+        now: Date.now(),
+      });
+      if (!hides) return false;
+      keyboardClosedAt.current = null;
+      fieldRef.current?.blur();
+      return true;
+    },
   }));
 
   useEffect(() => {
@@ -569,6 +585,7 @@ export function ComputerLiveView({
   useEffect(() => {
     // Back and the keyboard's own arrow hide the keyboard without blurring the field.
     const subscription = Keyboard.addListener("keyboardDidHide", () => {
+      if (keyboardOpenRef.current) keyboardClosedAt.current = Date.now();
       stepKeyboard({ kind: "keyboardHidden" });
     });
     return () => subscription.remove();
@@ -718,7 +735,12 @@ export function ComputerLiveView({
 
   const stage = (
     <View
-      style={[styles.root, fullScreen ? styles.fullRoot : { aspectRatio: aspect }]}
+      style={[
+        styles.root,
+        fullScreen ? styles.fullRoot : { aspectRatio: aspect },
+        // The phone keyboard covers the bottom of the edge-to-edge Modal: keep the picture at the top.
+        fullScreen && interactive && keyboardOpen ? styles.fullRootTop : null,
+      ]}
       onLayout={onLayout}
     >
       <View
@@ -788,6 +810,7 @@ export function ComputerLiveView({
               setKeyboardOpen(true);
             }}
             onBlur={() => {
+              if (keyboardOpenRef.current) keyboardClosedAt.current = Date.now();
               keyboardOpenRef.current = false;
               keyboardPinned.current = false;
               setKeyboardOpen(false);
@@ -1067,6 +1090,7 @@ function DockButton({
 const styles = StyleSheet.create({
   root: { width: "100%", backgroundColor: "#000", position: "relative", overflow: "hidden" },
   fullRoot: { flex: 1, alignItems: "center", justifyContent: "center" },
+  fullRootTop: { justifyContent: "flex-start" },
   fill: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   placeholder: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
   placeholderText: { color: tokens.textSecondary, fontSize: 14 },

@@ -1144,7 +1144,11 @@ export function ComputerScreen({
         animationType="fade"
         statusBarTranslucent
         navigationBarTranslucent
-        onRequestClose={() => setFullScreenSource(null)}
+        onRequestClose={() => {
+          // Back with the phone keyboard up only hides the keyboard.
+          if (fullScreenLiveRef.current?.backHidesKeyboard() === true) return;
+          setFullScreenSource(null);
+        }}
       >
         <View style={[styles.fullScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
           <View style={styles.controlBar}>
