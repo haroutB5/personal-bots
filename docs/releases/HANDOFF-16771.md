@@ -36,6 +36,11 @@ Built by Opuser for Opusito on Harout's instruction (29 Nov 2026: "Do all of the
 
 - **Flow 11 driver (`9e56941dac`).** The Restart laptop row is dragged to mid-screen before the hold-hint check (the flake was 5 failures in 32 runs in 1.67.70).
 - **Tool sync (D, `0e9d6247ec`).** `emulator-free.sh` is new in the repo copy, `throwaway-server.mjs` stops the server's whole process group, and its test makes 0700 roots. `restore-test.mjs` stays as it is: the repo copy is newer than the installed one. Re-checked after 1.67.70 went live: every other copied tool is byte-identical to `dev-team/tools`.
+- **A stopped gate run can no longer leak its e2e server.** A 1.67.69 gate run (release `8daeebd64a7f`) that was stopped at 01:51 left its e2e throwaway server serving in `heavy-job-1991423.scope` for nine hours. There were two holes:
+  - The collector's stop handler used `process.once`, which puts SIGTERM back to its default before the handler runs. That run was stopped with a group kill and then a PID kill, and the second SIGTERM ended the collector before its scope sweep. It is now `process.on` with a once-only guard (`929f21e7fe`). This is the repo copy of `gate-evidence.mjs`; the installed one gets it from `install.sh` once this release is live, as the handbook says.
+  - `e2e-smoke.mjs` had no signal handler, so its `throwaway.mjs stop` never ran. The server runs detached, and after a resilience journey restarted it, nothing in the run was its parent. The suite now runs the throwaway stop on SIGINT and SIGTERM. Its leftover check now finds the real `hbots-tw-<name>-<8 hex>` root; it used to look for `hbots-tw-<name>`, which never exists (`5a037d53ba`).
+  - The leaked scope was stopped with `systemctl --user stop heavy-job-1991423.scope`, and the server logged a clean shutdown. Its folder `/tmp/hbots-gate-rdxoZU` (132 MB) is still there for Harout to delete.
+  - The lesson for whoever stops a gate run: stop it by its scope (`systemctl --user stop heavy-job-<pid>.scope`), never by a list of PIDs.
 
 Item 6 (`git revert ba228c6cd5`) is not in this release, per Opusito: this diff touches the verify skill (flow 11), so item 6 ships on its own later.
 
@@ -59,6 +64,7 @@ On a slow connection the app is live about a second sooner after it opens, and i
 - P1: goalWaits, projectHandlers, PersonalProjectRepository and PersonalGoalKeeper 70/70; mutants caught (joining without settling, never dropping).
 - P2: engine reads, task service, repository and the stuck sweep 195/195, including a restart over the same database file that sends no repeat alert and keeps the badge; 6 mutants caught.
 - B1 to B4 and the timeouts: see their commits (desktop 247, Stats 14 + 5, secure 372 plus 2 Kotlin `ExtraWindowsTest` runs in the gates, snapshot 17, file text 4, shared client 6, photos 10).
+- Gate leak: the `tools.test` case "a second stop signal while the collector is stopping still ends in the scope sweep" fails on the old handler (no sweep line) and passes 3 of 3 on the new one. `e2e-smoke-stop.test` passes 2/2, and both of its tests fail on the old suite.
 - Server typecheck (all five configs) and mobile `tsc` exit 0.
 
 ## 3G (emulator through a phone-side slow-3G link)
