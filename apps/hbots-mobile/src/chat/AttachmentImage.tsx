@@ -34,6 +34,7 @@ export function AttachmentImage({
   const [open, setOpen] = useState(false);
   const [local, setLocal] = useState(() => localImages.uriFor(messageId, index));
   const [remoteDrawn, setRemoteDrawn] = useState(false);
+  const [remoteFailedUrl, setRemoteFailedUrl] = useState<string | null>(null);
   const state = assetUrlStateFromResult(
     useAtomValue(
       chat.assets.createUrl({
@@ -48,7 +49,9 @@ export function AttachmentImage({
     local,
     remoteUrl: state._tag === "Success" ? state.url : null,
     remoteDrawn,
+    remoteFailedUrl,
   });
+  const remoteUrl = layers.remote;
 
   if (layers.remote === null && layers.local === null) {
     return (
@@ -83,9 +86,9 @@ export function AttachmentImage({
               onError={() => setLocal(null)}
             />
           )}
-          {layers.remote === null ? null : (
+          {remoteUrl === null ? null : (
             <Image
-              source={{ uri: layers.remote }}
+              source={{ uri: remoteUrl }}
               style={StyleSheet.absoluteFill}
               resizeMode="cover"
               resizeMethod="resize"
@@ -95,6 +98,7 @@ export function AttachmentImage({
                 setRemoteDrawn(true);
                 localImages.drawn(messageId, index);
               }}
+              onError={() => setRemoteFailedUrl(remoteUrl)}
             />
           )}
         </View>

@@ -78,6 +78,35 @@ describe("own image from the tap until the server's copy draws", () => {
     });
   });
 
+  it("stops drawing a server link whose download failed, until a new link is minted", () => {
+    const failedUrl = "https://hbots.example/attachments/att-1?sig=x";
+    const renewedUrl = "https://hbots.example/attachments/att-1?sig=y";
+    expect(
+      imageLayers({
+        local: null,
+        remoteUrl: failedUrl,
+        remoteDrawn: false,
+        remoteFailedUrl: failedUrl,
+      }),
+    ).toEqual({ local: null, remote: null });
+    expect(
+      imageLayers({
+        local: photo.uri,
+        remoteUrl: failedUrl,
+        remoteDrawn: false,
+        remoteFailedUrl: failedUrl,
+      }),
+    ).toEqual({ local: photo.uri, remote: null });
+    expect(
+      imageLayers({
+        local: null,
+        remoteUrl: renewedUrl,
+        remoteDrawn: false,
+        remoteFailedUrl: failedUrl,
+      }),
+    ).toEqual({ local: null, remote: renewedUrl });
+  });
+
   it("shows today's placeholder when no local file is known", () => {
     expect(imageLayers({ local: null, remoteUrl: null, remoteDrawn: false })).toEqual({
       local: null,

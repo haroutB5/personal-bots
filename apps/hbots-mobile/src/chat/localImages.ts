@@ -59,9 +59,9 @@ export function createLocalImages(): LocalImages {
 export const localImages = createLocalImages();
 
 /**
- * What an image bubble draws. The local file shows at once and stays under the server's copy
- * until that copy has drawn, so there is no blank frame between them. With neither, the bubble
- * shows a placeholder.
+ * What an image bubble draws. The local file stays under the server's copy until that copy has
+ * drawn, so no blank frame. A server link whose download failed is not drawn again until a new
+ * link is minted (a reconnect or renewal); with nothing to draw the bubble shows a placeholder.
  */
 export interface ImageLayers {
   readonly local: string | null;
@@ -72,9 +72,11 @@ export function imageLayers(input: {
   readonly local: string | null;
   readonly remoteUrl: string | null;
   readonly remoteDrawn: boolean;
+  readonly remoteFailedUrl?: string | null;
 }): ImageLayers {
+  const failed = input.remoteUrl !== null && input.remoteUrl === input.remoteFailedUrl;
   return {
     local: input.remoteDrawn ? null : input.local,
-    remote: input.remoteUrl,
+    remote: failed ? null : input.remoteUrl,
   };
 }
