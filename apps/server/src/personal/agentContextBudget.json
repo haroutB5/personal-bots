@@ -1,7 +1,7 @@
 {
-  "appRulesBytes": 8301,
-  "claudeSystemAppendBytes": 10627,
-  "codexAdditionalContextBytes": 16708,
+  "appRulesBytes": 8489,
+  "claudeSystemAppendBytes": 10815,
+  "codexAdditionalContextBytes": 16896,
   "mcpToolCount": 79,
-  "mcpToolListJsonBytes": 65620
+  "mcpToolListJsonBytes": 65688
 }
