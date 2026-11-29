@@ -30,19 +30,27 @@ export const PERSONAL_BOT_DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "steer_task",
   "list_tasks",
   "update_work_record",
+  // Safety and end-your-turn: passwords, keys, sign-ins and blocked pages go
+  // through these, so a deferring bot never needs a search to reach them.
+  "use_login",
+  "request_login",
+  "request_secret",
+  "secret_request",
+  "request_browser_help",
+  // Deferred, one search away: close_browser, notify_user, stop_task,
+  // list_bot_chats, read_chat_history (no secret or pause; fits the budget).
 ]);
 
 /**
- * T3 desktop IDE tools that personal bots never call. Hiding them from personal-bot
- * `tools/list`, `tool_search`, and `tool_call` keeps the advertised MCP schema set compact
- * and prevents member bots from discovering or invoking desktop-only tools.
+ * T3 desktop IDE tools personal bots never call, hidden from their tools/list,
+ * tool_search and tool_call. Not t3_background_wait: a Claude bot's prompt
+ * marks background work with it, so its task stays Working until that ends.
  */
 const PERSONAL_BOT_HIDDEN_DESKTOP_TOOLS: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",
   "task_status",
   "task_cancel",
   "t3_workflow_stop",
-  "t3_background_wait",
   "schedule_task",
   "list_scheduled_tasks",
   "delete_scheduled_task",

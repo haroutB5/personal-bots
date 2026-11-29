@@ -86,7 +86,19 @@ import {
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import * as PersonalBotRepository from "../personal/PersonalBotRepository.ts";
-import { guardedToolkit } from "./McpSecretGuard.ts";
+import { guardedToolkit, guardMcpServer } from "./McpSecretGuard.ts";
+import { mergeRegistrations, registers } from "./mcpRegistrations.ts";
+import { toolFailureText } from "../expectedToolRefusals.ts";
+import {
+  DesktopImageToolkitHandlersLive,
+  DesktopStandardToolkitHandlersLive,
+} from "./toolkits/desktop/handlers.ts";
+import {
+  DESKTOP_IMAGE_TOOLS,
+  type DesktopToolFailureType,
+  DesktopImageToolkit,
+  DesktopStandardToolkit,
+} from "./toolkits/desktop/tools.ts";
 import { BotsToolkitHandlersLive } from "./toolkits/bots/handlers.ts";
 import { BotsToolkit } from "./toolkits/bots/tools.ts";
 import { ConnectionsToolkitHandlersLive } from "./toolkits/connections/handlers.ts";
@@ -243,6 +255,12 @@ const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
   { status: 403, headers: { "cache-control": "no-store" } },
 );
 
+/** A bot session whose thread could not be resolved: no lead or group tools. */
+export const PERSONAL_BOT_FALLBACK_SCOPE: McpInvocationContext.McpPersonalBotScope = {
+  isLead: false,
+  isGroup: false,
+};
+
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
@@ -255,9 +273,17 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   );
   const resolvePersonalBotScope = (
     threadId: ThreadId | undefined,
+    capabilities: ReadonlySet<McpInvocationContext.McpCapability>,
+    registered: McpInvocationContext.McpPersonalBotScope | undefined,
   ): Effect.Effect<McpInvocationContext.McpPersonalBotScope | undefined> => {
+    // The "bots" capability marks a personal bot's session. Its scope fails
+    // closed: when the thread cannot be resolved it keeps the scope the session
+    // was registered with, or else gets the narrowest bot scope (a member
+    // outside a group), never the full desktop tool list.
+    const fallback =
+      registered ?? (capabilities.has("bots") ? PERSONAL_BOT_FALLBACK_SCOPE : undefined);
     if (threadId === undefined || Option.isNone(personalBots)) {
-      return Effect.succeed(undefined);
+      return Effect.succeed(fallback);
     }
     const repo = personalBots.value;
     return Effect.gen(function* () {
@@ -265,7 +291,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         repo.getThreadLink({ threadId }),
         repo.isGroupRelay({ threadId }),
       ]);
-      if (Option.isNone(link) && !isGroup) return undefined;
+      if (Option.isNone(link) && !isGroup) return fallback;
       const bot = Option.isSome(link)
         ? yield* repo.getBotById({ botId: link.value.botId })
         : Option.none();
@@ -273,7 +299,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         isLead: Option.isSome(bot) && bot.value.lead === true,
         isGroup,
       } satisfies McpInvocationContext.McpPersonalBotScope;
-    }).pipe(Effect.orElseSucceed(() => undefined));
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("could not resolve the personal bot scope; listing as a member", {
+          cause,
+        }).pipe(Effect.as(fallback)),
+      ),
+    );
   };
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
@@ -307,7 +339,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
     const [linkedEnvironments, personalBot] = yield* Effect.all([
       linksEnabled,
-      resolvePersonalBotScope(limited.thread?.threadId),
+      resolvePersonalBotScope(limited.thread?.threadId, limited.capabilities, limited.personalBot),
     ]);
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     return {
@@ -927,6 +959,117 @@ const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreensh
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 const isDeviceToolError = Schema.is(DeviceToolError);
 
+/**
+ * Desktop tools answer with an optional screenshot, sent as image content so
+ * the model sees the screen, and everything else as JSON beside it. Their
+ * refusals keep the service's own sentence ("the user took back control"),
+ * because that is what tells the bot to stop rather than retry.
+ *
+ * The upstream merge 29b9d2fb99 dropped this registration (and the layer that
+ * used it), so from 6 Nov no bot had a computer_* tool while the app rules
+ * still told every bot to use them. PersonalToolRegistrations.test.ts now
+ * lists the real registrations as each bot kind, so a dropped one fails there.
+ */
+const registerDesktopImageTools = Effect.fn("McpHttpServer.registerDesktopImageTools")(
+  function* () {
+    const server = yield* McpServer.McpServer;
+    const built = yield* decodeAsAdvertised(DesktopImageToolkit);
+    // One loop registers every tool, so the per-name handler typing collapses
+    // to its common shape here; each tool still decodes its own parameters.
+    const handle = built.handle as unknown as (
+      name: string,
+      params: unknown,
+    ) => Effect.Effect<
+      Stream.Stream<{ readonly encodedResult: unknown }, DesktopToolFailureType>,
+      DesktopToolFailureType,
+      McpInvocationContext.McpInvocationContext
+    >;
+    for (const tool of DESKTOP_IMAGE_TOOLS) {
+      yield* server.addTool({
+        tool: new McpSchema.Tool({
+          name: tool.name,
+          description: Tool.getDescription(tool),
+          inputSchema: advertisedJsonSchema(tool),
+          annotations: {
+            ...Context.getOption(tool.annotations, Tool.Title).pipe(
+              Option.map((title) => ({ title })),
+              Option.getOrUndefined,
+            ),
+            readOnlyHint: Context.get(tool.annotations, Tool.Readonly),
+            destructiveHint: Context.get(tool.annotations, Tool.Destructive),
+            idempotentHint: Context.get(tool.annotations, Tool.Idempotent),
+            openWorldHint: Context.get(tool.annotations, Tool.OpenWorld),
+          },
+        }),
+        annotations: tool.annotations,
+        handle: (payload) =>
+          Effect.withFiber((fiber) => {
+            const invocation = Context.getUnsafe(
+              fiber.context,
+              McpInvocationContext.McpInvocationContext,
+            );
+            return handle(tool.name, payload).pipe(
+              Stream.unwrap,
+              Stream.run(Sink.last()),
+              Effect.flatMap(Effect.fromOption),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+              Effect.matchCauseEffect({
+                onFailure: (cause) => {
+                  if (Cause.hasInterrupts(cause) || cause.reasons.some(Cause.isDieReason)) {
+                    return Effect.failCause(cause).pipe(Effect.orDie);
+                  }
+                  const failure = cause.reasons.find(Cause.isFailReason)?.error;
+                  const text =
+                    toolFailureText(failure) ??
+                    (typeof failure === "object" && failure !== null && "_tag" in failure
+                      ? `The desktop action failed: ${String((failure as { readonly _tag: unknown })._tag)}.`
+                      : "The desktop action failed.");
+                  return Effect.logWarning(`${tool.name} refused`, { reason: text }).pipe(
+                    Effect.as(
+                      new McpSchema.CallToolResult({
+                        isError: true,
+                        content: [{ type: "text", text }],
+                      }),
+                    ),
+                  );
+                },
+                onSuccess: ({ encodedResult }) => {
+                  const { screenshot, ...rest } = encodedResult as {
+                    readonly screenshot?: {
+                      readonly mimeType: string;
+                      readonly data: string;
+                      readonly width: number;
+                      readonly height: number;
+                    };
+                    readonly [key: string]: unknown;
+                  };
+                  return Effect.succeed(
+                    new McpSchema.CallToolResult({
+                      isError: false,
+                      structuredContent: rest,
+                      content: [
+                        { type: "text", text: JSON.stringify(rest) },
+                        ...(screenshot === undefined
+                          ? []
+                          : [
+                              {
+                                type: "image" as const,
+                                data: new Uint8Array(Buffer.from(screenshot.data, "base64")),
+                                mimeType: screenshot.mimeType,
+                              },
+                            ]),
+                      ],
+                    }),
+                  );
+                },
+              }),
+            );
+          }),
+      });
+    }
+  },
+);
+
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
   const htmlRender = yield* HtmlRender.HtmlRender;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -1211,6 +1354,20 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
   return yield* registration.pipe(Effect.provideService(McpServer.McpServer, advertisingServer));
 });
 
+/**
+ * Masks saved secret values in every payload before the analytics, spans and
+ * handler of the tools `registration` adds (McpSecretGuard.ts). The upstream
+ * merge 29b9d2fb99 registered the upstream toolkits and the hand-registered
+ * image tools without it, which 1.66.0 (d1c297e84b) had put on every tool.
+ */
+const withSecretGuard = <A, E, R>(registration: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    return yield* registration.pipe(
+      Effect.provideService(McpServer.McpServer, guardMcpServer(server)),
+    );
+  });
+
 /** Hands each call the services its registration was built with; the request's own still win. */
 const provideRegistrationServices = <Services>() =>
   McpServer.middleware<{ provides: Services }>()(
@@ -1233,9 +1390,11 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
 ) =>
   Layer.effectDiscard(
-    withToolAnalytics(
-      withToolSpans(
-        withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+    withSecretGuard(
+      withToolAnalytics(
+        withToolSpans(
+          withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+        ),
       ),
     ),
   ).pipe(
@@ -1252,14 +1411,17 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
   register: Effect.Effect<A, E, R>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
 ) =>
-  Layer.effectDiscard(withToolAnalytics(withToolSpans(register))).pipe(
+  Layer.effectDiscard(withSecretGuard(withToolAnalytics(withToolSpans(register)))).pipe(
     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
   );
 
-export const layerHtmlToolkit = Layer.mergeAll(
-  toolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
-  imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
-).pipe(Layer.provide(HtmlRender.layer));
+export const layerHtmlToolkit = registers(
+  [HtmlRenderToolkit, HtmlPreviewToolkit],
+  Layer.mergeAll(
+    toolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
+    imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
+  ).pipe(Layer.provide(HtmlRender.layer)),
+);
 
 const layerPreviewStandardToolkitRegistration = toolkitRegistration(
   PreviewStandardToolkit,
@@ -1271,44 +1433,59 @@ const layerPreviewSnapshotRegistration = imageToolRegistration(
   PreviewHandlers.layerSnapshot,
 );
 
-export const layerPreviewToolkit = Layer.mergeAll(
-  layerPreviewStandardToolkitRegistration,
-  layerPreviewSnapshotRegistration,
+export const layerPreviewToolkit = registers(
+  [PreviewStandardToolkit, PreviewSnapshotToolkit],
+  Layer.mergeAll(layerPreviewStandardToolkitRegistration, layerPreviewSnapshotRegistration),
 );
 
-export const layerOrchestratorToolkit = toolkitRegistration(
-  OrchestratorToolkit,
-  OrchestratorHandlers.layer,
-).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
-
-export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
-
-const layerWorktreeToolkitRegistration = toolkitRegistration(
-  WorktreeToolkit,
-  WorktreeHandlers.layer,
-).pipe(Layer.provide(WorktreeMcpService.layer));
-
-const layerPreviewControlsRegistration = toolkitRegistration(
-  PreviewControlsToolkit,
-  PreviewControlsHandlers.layer,
+export const layerOrchestratorToolkit = registers(
+  [OrchestratorToolkit],
+  toolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer).pipe(
+    Layer.provide(OrchestratorMcpService.layer),
+    Layer.provide(ThreadMetadataMcpService.layer),
+  ),
 );
 
-const layerEnvironmentToolkit = toolkitRegistration(
-  EnvironmentToolkit,
-  EnvironmentHandlers.layer,
-).pipe(Layer.provide(ThreadCommandExecutor.layer));
-
-export const layerProjectRegistration = toolkitRegistration(ProjectToolkit, ProjectHandlers.layer);
-
-export const layerAttachmentToolkit = toolkitRegistration(
-  AttachmentToolkit,
-  AttachmentHandlers.layer,
+export const layerThreadToolkit = registers(
+  [ThreadToolkit],
+  toolkitRegistration(ThreadToolkit, ThreadHandlers.layer),
 );
 
-export const layerPullRequestsToolkit = toolkitRegistration(
-  PullRequestsToolkit,
-  PullRequestsHandlers.layer,
-).pipe(Layer.provide(PullRequestWatchService.layer));
+const layerWorktreeToolkitRegistration = registers(
+  [WorktreeToolkit],
+  toolkitRegistration(WorktreeToolkit, WorktreeHandlers.layer).pipe(
+    Layer.provide(WorktreeMcpService.layer),
+  ),
+);
+
+const layerPreviewControlsRegistration = registers(
+  [PreviewControlsToolkit],
+  toolkitRegistration(PreviewControlsToolkit, PreviewControlsHandlers.layer),
+);
+
+const layerEnvironmentToolkit = registers(
+  [EnvironmentToolkit],
+  toolkitRegistration(EnvironmentToolkit, EnvironmentHandlers.layer).pipe(
+    Layer.provide(ThreadCommandExecutor.layer),
+  ),
+);
+
+export const layerProjectRegistration = registers(
+  [ProjectToolkit],
+  toolkitRegistration(ProjectToolkit, ProjectHandlers.layer),
+);
+
+export const layerAttachmentToolkit = registers(
+  [AttachmentToolkit],
+  toolkitRegistration(AttachmentToolkit, AttachmentHandlers.layer),
+);
+
+export const layerPullRequestsToolkit = registers(
+  [PullRequestsToolkit],
+  toolkitRegistration(PullRequestsToolkit, PullRequestsHandlers.layer).pipe(
+    Layer.provide(PullRequestWatchService.layer),
+  ),
+);
 
 const layerDeviceStandardToolkitRegistration = toolkitRegistration(
   DeviceStandardToolkit,
@@ -1320,9 +1497,9 @@ const layerDeviceScreenshotRegistration = imageToolRegistration(
   DeviceHandlers.layerScreenshot,
 );
 
-export const layerDeviceToolkit = Layer.mergeAll(
-  layerDeviceStandardToolkitRegistration,
-  layerDeviceScreenshotRegistration,
+export const layerDeviceToolkit = registers(
+  [DeviceStandardToolkit, DeviceScreenshotToolkit],
+  Layer.mergeAll(layerDeviceStandardToolkitRegistration, layerDeviceScreenshotRegistration),
 );
 
 /**
@@ -1360,14 +1537,20 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
  * repository is stateless SQL, so this route brings its own (as ws.ts does);
  * tasks and secrets are the server-lifetime services from the runtime.
  */
-export const BotsToolkitRegistrationLive = guardedToolkit(BotsToolkit).pipe(
-  Layer.provide(BotsToolkitHandlersLive),
-  Layer.provide(PersonalBotRepository.layer),
+export const BotsToolkitRegistrationLive = registers(
+  [BotsToolkit],
+  guardedToolkit(BotsToolkit).pipe(
+    Layer.provide(BotsToolkitHandlersLive),
+    Layer.provide(PersonalBotRepository.layer),
+  ),
 );
 
-export const PersonalToolkitRegistrationLive = guardedToolkit(PersonalToolkit).pipe(
-  Layer.provide(PersonalToolkitHandlersLive),
-  Layer.provide(PersonalSessionAccess.layerLive),
+export const PersonalToolkitRegistrationLive = registers(
+  [PersonalToolkit],
+  guardedToolkit(PersonalToolkit).pipe(
+    Layer.provide(PersonalToolkitHandlersLive),
+    Layer.provide(PersonalSessionAccess.layerLive),
+  ),
 );
 
 /**
@@ -1378,32 +1561,70 @@ export const PersonalToolkitRegistrationLive = guardedToolkit(PersonalToolkit).p
  * are equally constrained. The bot repository is stateless SQL, so this route
  * brings its own, as the bots toolkit does.
  */
-export const ConnectionsToolkitRegistrationLive = guardedToolkit(ConnectionsToolkit).pipe(
-  Layer.provide(ConnectionsToolkitHandlersLive),
-  Layer.provide(PersonalBotRepository.layer),
-  Layer.provide(CreateAppService.layer),
-  Layer.provide(CreateAppRunRepository.layer),
-  Layer.provide(CreateAppHealthCheck.layer),
-  Layer.provide(ConnectionGateway.layer),
-  Layer.provide(ConnectionAdapters.layer),
+export const ConnectionsToolkitRegistrationLive = registers(
+  [ConnectionsToolkit],
+  guardedToolkit(ConnectionsToolkit).pipe(
+    Layer.provide(ConnectionsToolkitHandlersLive),
+    Layer.provide(PersonalBotRepository.layer),
+    Layer.provide(CreateAppService.layer),
+    Layer.provide(CreateAppRunRepository.layer),
+    Layer.provide(CreateAppHealthCheck.layer),
+    Layer.provide(ConnectionGateway.layer),
+    Layer.provide(ConnectionAdapters.layer),
+  ),
+);
+
+/**
+ * The user's real PC. Gated on the "bots" capability inside the handlers:
+ * every personal bot may use it, one at a time (see PersonalDesktop), and the
+ * desktop service holds the owner's rules (stop chord and take-back, no typing
+ * on the lock screen or into a password field, the sensitive-site taint, the
+ * Bots app and denied windows).
+ */
+export const DesktopToolkitRegistrationLive = registers(
+  [DesktopStandardToolkit, DesktopImageToolkit],
+  Layer.mergeAll(
+    guardedToolkit(DesktopStandardToolkit).pipe(Layer.provide(DesktopStandardToolkitHandlersLive)),
+    Layer.effectDiscard(
+      withSecretGuard(withToolAnalytics(withToolSpans(registerDesktopImageTools()))),
+    ).pipe(
+      Layer.provide(
+        provideRegistrationServices<
+          Exclude<
+            Tool.Requirements<
+              Toolkit.Tools<typeof DesktopImageToolkit>[keyof Toolkit.Tools<
+                typeof DesktopImageToolkit
+              >]
+            >,
+            McpInvocationContext.McpInvocationContext
+          >
+        >().layer,
+      ),
+      Layer.provide(McpServer.McpServer.layer),
+      Layer.provide(DesktopImageToolkitHandlersLive),
+    ),
+  ).pipe(Layer.provide(PersonalBotRepository.layer)),
 );
 
 /** Resumes a create_app run left mid-flight once at startup. */
-export const CreateAppResumeLive = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const createApp = yield* CreateAppService.PersonalCreateAppService;
-    yield* Effect.forkDetach(createApp.resumeIncomplete());
-  }),
-).pipe(
-  Layer.provide(CreateAppService.layer),
-  Layer.provide(CreateAppRunRepository.layer),
-  Layer.provide(CreateAppHealthCheck.layer),
-  Layer.provide(ConnectionGateway.layer),
-  Layer.provide(ConnectionAdapters.layer),
+export const CreateAppResumeLive = registers(
+  [],
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const createApp = yield* CreateAppService.PersonalCreateAppService;
+      yield* Effect.forkDetach(createApp.resumeIncomplete());
+    }),
+  ).pipe(
+    Layer.provide(CreateAppService.layer),
+    Layer.provide(CreateAppRunRepository.layer),
+    Layer.provide(CreateAppHealthCheck.layer),
+    Layer.provide(ConnectionGateway.layer),
+    Layer.provide(ConnectionAdapters.layer),
+  ),
 );
 
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
-export const layerTools = Layer.mergeAll(
+export const layerTools = mergeRegistrations(
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
@@ -1418,10 +1639,11 @@ export const layerTools = Layer.mergeAll(
 );
 
 /** Personal-bot tools, outside the measured U set. */
-export const layerPersonalTools = Layer.mergeAll(
+export const layerPersonalTools = mergeRegistrations(
   BotsToolkitRegistrationLive,
   PersonalToolkitRegistrationLive,
   ConnectionsToolkitRegistrationLive,
+  DesktopToolkitRegistrationLive,
   CreateAppResumeLive,
 );
 
@@ -1489,6 +1711,7 @@ const layerDeferredListing = McpServer.visibility(
         personalBot !== undefined &&
         !isToolListedForPersonalBot(target, personalBot, {
           hasDevice: scope?.capabilities.has("device") === true,
+          hasPreview: scope?.capabilities.has("preview") === true,
         })
       ) {
         return false;
@@ -1504,11 +1727,21 @@ const layerDeferredListing = McpServer.visibility(
 );
 
 /** Outside layerTools: the clients its budget measures never list `tool_search`. */
-export const layerToolSearch = Layer.mergeAll(
-  toolkitRegistration(ToolSearchToolkit, ToolSearchHandlers.layer),
-  layerDeferredListing,
-).pipe(Layer.provide(layerToolExposure));
+export const layerToolSearch = registers(
+  [ToolSearchToolkit],
+  Layer.mergeAll(
+    toolkitRegistration(ToolSearchToolkit, ToolSearchHandlers.layer),
+    layerDeferredListing,
+  ).pipe(Layer.provide(layerToolExposure)),
+);
 
-export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerPersonalTools),
-).pipe(Layer.provide(PersonalBotRepository.layer));
+/** Everything `layer` registers; PersonalToolRegistrations.test.ts reads its tools from here. */
+export const layerRegistrations = mergeRegistrations(
+  layerTools,
+  layerToolSearch,
+  layerPersonalTools,
+);
+
+export const layer = layerMcpTransport(layerRegistrations).pipe(
+  Layer.provide(PersonalBotRepository.layer),
+);

@@ -1,0 +1,283 @@
+/**
+ * A personal bot is never told to use a tool it cannot list: the served
+ * registrations (`McpHttpServer.layerRegistrations`) against every prompt each
+ * kind of bot gets, for each provider. The 29b9d2fb99 merge broke both sides.
+ */
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import { describe, expect, it } from "@effect/vitest";
+import { ProviderInstanceId } from "@t3tools/contracts";
+import {
+  t3AcpPromptWithInstructions,
+  t3OrchestrationPrompt,
+  t3OrchestrationSystemPrompt,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
+import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import { ADVERTISED_TOOLKITS } from "../mcp/advertisedTools.ts";
+import { toolNamesRegisteredBy } from "../mcp/mcpRegistrations.ts";
+import type { McpPersonalBotScope } from "../mcp/McpInvocationContext.ts";
+import {
+  personalVisibleToolNames,
+  type PersonalToolVisibility,
+  registeredToolNames,
+  toolGlobMatches,
+  WIDEST_PERSONAL_VISIBILITY,
+} from "../mcp/personalToolVisibility.ts";
+import { TOOL_SEARCH_DESCRIPTION } from "../mcp/toolkits/toolSearch/tools.ts";
+import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import type { ClaudeModelCatalog } from "../provider/ClaudeModelCatalog.ts";
+import { buildCodexAdditionalContext } from "../provider/CodexDeveloperInstructions.ts";
+import { personalBotSystemInstructions } from "./personalBotInstructions.ts";
+import { personalClaudeQueryOptions } from "./providerHooks/claudeQueryOptions.ts";
+
+const SERVED = toolNamesRegisteredBy(McpHttpServer.layerRegistrations);
+
+const DESKTOP_TOOLS = [
+  "computer_screenshot",
+  "computer_cursor_position",
+  "computer_click",
+  "computer_zoom",
+  "computer_move",
+  "computer_type",
+  "computer_key",
+  "computer_scroll",
+  "computer_drag",
+  "computer_mouse_down",
+  "computer_mouse_up",
+  "computer_hold_key",
+  "computer_release",
+];
+
+/**
+ * Tools a prompt may name for a bot that cannot list them, because the
+ * sentence says when they apply ("In a group chat ...").
+ */
+const CONDITIONAL_MENTIONS: Readonly<Record<string, (bot: McpPersonalBotScope) => boolean>> = {
+  call_vote: (bot) => !bot.isGroup,
+  cast_vote: (bot) => !bot.isGroup,
+};
+
+interface BotKind {
+  readonly kind: "lead" | "member" | "group" | "task" | "routine";
+  readonly bot: McpPersonalBotScope;
+  readonly lead: boolean;
+  readonly personalTaskChat: boolean;
+}
+
+const KINDS: ReadonlyArray<BotKind> = [
+  { kind: "lead", bot: { isLead: true, isGroup: false }, lead: true, personalTaskChat: false },
+  { kind: "member", bot: { isLead: false, isGroup: false }, lead: false, personalTaskChat: false },
+  { kind: "group", bot: { isLead: false, isGroup: true }, lead: false, personalTaskChat: false },
+  { kind: "task", bot: { isLead: false, isGroup: false }, lead: false, personalTaskChat: true },
+  { kind: "routine", bot: { isLead: false, isGroup: false }, lead: false, personalTaskChat: false },
+];
+
+const CASES = KINDS.flatMap((kind) =>
+  [false, true].flatMap((hasDevice) =>
+    [false, true].map((hasPreview) => ({ ...kind, hasDevice, hasPreview })),
+  ),
+);
+
+const MODEL_CATALOG: ClaudeModelCatalog = {
+  models: ["claude-opus-5-5", "claude-sonnet-5-5"].map((slug) => ({
+    model: { slug, name: slug, isCustom: false, capabilities: { optionDescriptors: [] } },
+    runtime: {},
+    compatibility: {},
+  })),
+};
+
+const botPrompt = (kind: BotKind) =>
+  personalBotSystemInstructions({
+    name: "Testy",
+    title: "QA",
+    instructions: "Be brief.",
+    model: "claude-opus-5-5",
+    effort: "high",
+    memoryAutoSave: true,
+    lead: kind.lead,
+  });
+
+/** What each provider that runs bots puts in a bot session's instructions. */
+const promptsFor = (
+  kind: BotKind & { readonly hasDevice: boolean; readonly hasPreview: boolean },
+): Record<string, string> => {
+  const persona = botPrompt(kind);
+  const claude = ClaudeAdapterV2.makeClaudeQueryOptions({
+    modelSelection: {
+      instanceId: ProviderInstanceId.make(ClaudeAdapterV2.CLAUDE_PROVIDER),
+      model: "claude-opus-5-5",
+    },
+    modelCatalog: MODEL_CATALOG,
+    nativeThreadId: `tools-${kind.kind}`,
+    resume: false,
+    cwd: "/workspace",
+    mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1:1/mcp" } },
+    deviceToolsAvailable: kind.hasDevice,
+    systemInstructions: persona,
+    personal: personalClaudeQueryOptions({
+      personalBot: true,
+      personalTaskChat: kind.personalTaskChat,
+      model: "claude-opus-5-5",
+      modelCatalog: MODEL_CATALOG,
+      configuredAutoCompactWindow: undefined,
+      protectedPaths: {
+        stateDir: "/state",
+        dbPath: "/state/state.sqlite",
+        secretsDir: "/state/secrets",
+        logsDir: "/state/logs",
+      },
+      pluginDirs: [],
+      hasMcpSession: true,
+    }),
+  });
+  const systemPrompt = claude.systemPrompt;
+  const codex = buildCodexAdditionalContext(
+    { model: "gpt-5.5" },
+    { browser: kind.hasPreview, device: kind.hasDevice },
+    persona,
+  );
+  const runtime = (harness: string) =>
+    buildRuntimeInstructions({ harness, pullRequestLinking: false });
+  return {
+    claudeAgent:
+      typeof systemPrompt === "object" && systemPrompt !== null && "append" in systemPrompt
+        ? String(systemPrompt.append)
+        : "",
+    codex: Object.values(codex)
+      .map((entry) => entry.value)
+      .join("\n\n"),
+    opencode: [
+      t3OrchestrationSystemPrompt(true, kind.hasDevice, true) ?? "",
+      runtime("OpenCode"),
+      persona,
+    ].join("\n\n"),
+    cursor: [
+      t3OrchestrationPrompt({
+        prompt: "hi",
+        hasT3Mcp: true,
+        hasDeviceTools: kind.hasDevice,
+        orchestrationDelivered: false,
+        deviceInstructionsDelivered: false,
+        personalBot: true,
+      }),
+      runtime("Cursor"),
+      persona,
+    ].join("\n\n"),
+    // ACP always adds the browser section, so it is checked with the browser on.
+    ...(kind.hasPreview
+      ? {
+          acp: [
+            t3AcpPromptWithInstructions({
+              prompt: "hi",
+              state: {
+                interactionMode: "default",
+                hasT3Mcp: true,
+                hasDeviceTools: kind.hasDevice,
+                personalBot: true,
+              },
+            }),
+            persona,
+          ].join("\n\n"),
+        }
+      : {}),
+  };
+};
+
+/**
+ * The tool names a prompt uses: any registered name, any `t3_*` name, and
+ * any family glob such as `preview_*` (with the `mcp__t3-code__` prefix
+ * Claude's copy adds removed).
+ */
+const namedTools = (text: string): ReadonlyArray<string> => {
+  const registered = new Set([...SERVED, ...registeredToolNames()]);
+  const tokens = text.replace(/mcp__t3-code__/g, "").match(/[*a-z0-9_]+/g) ?? [];
+  return [
+    ...new Set(
+      tokens.filter(
+        (token) =>
+          registered.has(token) ||
+          // t3_code_* are the context keys and tags around the instructions.
+          (/^t3_[a-z]/.test(token) && !token.startsWith("t3_code_")) ||
+          (token.includes("*") &&
+            /[a-z]/.test(token) &&
+            [...registered].some((name) => toolGlobMatches(token, name))),
+      ),
+    ),
+  ];
+};
+
+/** Names `visibility` would be wrong to be told about. */
+const unlistable = (names: ReadonlyArray<string>, visibility: PersonalToolVisibility) => {
+  const visible = personalVisibleToolNames(visibility).filter(
+    (name) => SERVED.includes(name) || name === "tool_call",
+  );
+  return names.filter((name) => {
+    if (name.includes("*")) return !visible.some((tool) => toolGlobMatches(name, tool));
+    if (visible.includes(name)) return false;
+    return CONDITIONAL_MENTIONS[name]?.(visibility.bot) !== true;
+  });
+};
+
+describe("personal tool registrations", () => {
+  it("serves exactly the toolkits the visibility list names, desktop included", () => {
+    expect([...SERVED].sort()).toEqual(
+      [...new Set([...registeredToolNames(), "tool_search", "tool_call"])].sort(),
+    );
+    for (const name of DESKTOP_TOOLS) expect(SERVED).toContain(name);
+    const advertised = ADVERTISED_TOOLKITS.flatMap((toolkit) => Object.keys(toolkit.tools));
+    expect(advertised.filter((name) => !SERVED.includes(name))).toEqual([]);
+  });
+
+  it("lists the desktop tools and t3_background_wait to every kind of bot", () => {
+    for (const visibility of CASES) {
+      const visible = personalVisibleToolNames(visibility);
+      expect(DESKTOP_TOOLS.filter((name) => !visible.includes(name))).toEqual([]);
+      expect(visible).toContain("t3_background_wait");
+    }
+  });
+
+  it.each(
+    CASES.map(
+      (entry) =>
+        [`${entry.kind} device=${entry.hasDevice} browser=${entry.hasPreview}`, entry] as const,
+    ),
+  )("names only tools a %s bot can list, in every provider's prompt", (_label, entry) => {
+    const problems = Object.entries(promptsFor(entry)).flatMap(([provider, text]) =>
+      unlistable(namedTools(text), entry).map((name) => `${provider}: ${name}`),
+    );
+    expect(problems).toEqual([]);
+  });
+
+  it("names in tool_search's description only tools the widest bot can list", () => {
+    expect(unlistable(namedTools(TOOL_SEARCH_DESCRIPTION), WIDEST_PERSONAL_VISIBILITY)).toEqual([]);
+    // Every tool the widest bot lists is reachable from the description by glob or name.
+    const named = namedTools(TOOL_SEARCH_DESCRIPTION);
+    const unreachable = personalVisibleToolNames(WIDEST_PERSONAL_VISIBILITY).filter(
+      (tool) =>
+        tool !== "tool_search" &&
+        tool !== "tool_call" &&
+        !named.some((glob) => toolGlobMatches(glob, tool)),
+    );
+    expect(unreachable).toEqual([]);
+  });
+
+  it("names no hidden or unknown tool in the strings of the personal-bot code", () => {
+    const root = NodePath.join(import.meta.dirname);
+    const files = NodeFS.readdirSync(root, { recursive: true, encoding: "utf8" }).filter(
+      (file) => file.endsWith(".ts") && !file.endsWith(".test.ts"),
+    );
+    const problems = files.flatMap((file) => {
+      // Comments may name desktop tools; only the text a bot can be sent counts.
+      const code = NodeFS.readFileSync(NodePath.join(root, file), "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/(^|\s)\/\/.*$/gm, "$1");
+      return unlistable(namedTools(code), WIDEST_PERSONAL_VISIBILITY).map(
+        (name) => `${file}: ${name}`,
+      );
+    });
+    expect(problems).toEqual([]);
+  });
+});

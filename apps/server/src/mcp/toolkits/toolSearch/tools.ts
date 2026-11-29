@@ -4,10 +4,18 @@ import { Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolExposure from "../../McpToolExposure.ts";
+import { toolSearchHint } from "../../personalToolVisibility.ts";
+
+/**
+ * Generated from the tools a personal bot can list (personalToolVisibility.ts),
+ * so it never names a tool the caller cannot reach. A family a bot lacks (its
+ * device or browser tools are off, it is not a lead or in a group) simply
+ * finds nothing. Desktop T3 threads still find their own tools by exact name.
+ */
+export const TOOL_SEARCH_DESCRIPTION = `Load tools you do not have yet, then call them by name (or via tool_call if your client does not refresh tool lists). Search by name or purpose: ${toolSearchHint()}. Exact names work too.`;
 
 const ToolSearchTool = Tool.make(McpToolExposure.TOOL_SEARCH, {
-  description:
-    "Load tools you do not have yet, then call them by name (or via tool_call if your client does not refresh tool lists). Search by name or purpose: preview_* browser, computer_* desktop, *_routine schedules, connection_* and create_app*, use_login/request_secret/secret_request, usage_status, device_*, html_preview/html_render, threads (t3_thread_*), projects (t3_project_*), worktrees, schedule_task, pull requests, attachments, environment links. Exact names work too.",
+  description: TOOL_SEARCH_DESCRIPTION,
   parameters: Schema.Struct({ query: Schema.String.check(Schema.isMaxLength(500)) }),
   success: Schema.Struct({
     tools: Schema.Array(
