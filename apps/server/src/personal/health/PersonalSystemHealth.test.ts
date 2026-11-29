@@ -29,6 +29,7 @@ const answered = (stdout: string, exitCode = 0): CommandReading => ({
 
 const HEALTHY: SystemHealthReadings = {
   linux: true,
+  userBus: true,
   systemctl: answered("running\n"),
   mounts: "/dev/root / ext4 rw 0 0\n",
   stateDir: "/home/h/.t3/userdata",
@@ -172,6 +173,48 @@ describe("PersonalSystemHealth", () => {
         expect(yield* health.checkNow).toBeNull();
         expect(yield* health.latest).toBe(good);
         expect(world.notified).toEqual([]);
+      }),
+  );
+
+  it.effect(
+    "a round past 20 s is dropped once, reported as a stuck disk the second time, and cleared by a finished round",
+    () =>
+      Effect.gen(function* () {
+        const world = newWorld();
+        const health = yield* makeWith(depsFor(world));
+        const good = yield* health.checkNow;
+        world.gate = new Promise<void>(() => undefined); // statfs never answers
+        const timedOut = () =>
+          Effect.gen(function* () {
+            world.nowMs += 20_000;
+            const fiber = yield* Effect.forkChild(health.checkNow);
+            yield* TestClock.adjust(Duration.seconds(20));
+            return yield* Fiber.join(fiber);
+          });
+        expect(yield* timedOut()).toBeNull();
+        expect(yield* health.latest).toBe(good);
+        expect(world.notified).toEqual([]);
+
+        const stuck = yield* timedOut();
+        expect(stuck?.status).toBe("fail");
+        expect(stuck?.checks.map((entry) => [entry.id, entry.status, entry.summary])).toEqual([
+          [
+            "disk_writable",
+            "fail",
+            "The laptop's disk seems stuck: two health checks in a row could not finish in 20 s. Restart the laptop.",
+          ],
+          ["disk_space", "unknown", "Not checked: the disk did not answer."],
+        ]);
+        expect(yield* health.latest).toBe(stuck);
+        expect(world.notified.map((entry) => entry.ids)).toEqual([["disk_writable"]]);
+
+        world.gate = null;
+        world.nowMs += 20_000;
+        expect((yield* health.checkNow)?.status).toBe("ok");
+        // A single slow round after a good one is dropped again, not reported.
+        world.gate = new Promise<void>(() => undefined);
+        expect(yield* timedOut()).toBeNull();
+        expect(world.notified).toHaveLength(1);
       }),
   );
 

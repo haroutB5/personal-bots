@@ -12,6 +12,11 @@
  *   is usually a program choosing to stop);
  * - `failed_units`: user services systemd marks failed.
  *
+ * A server started outside a login session (no user session bus, as a
+ * throwaway test server is) cannot reach the user manager at all, which says
+ * nothing about the laptop: its two systemctl checks are "unknown", never a
+ * failure.
+ *
  * Probes live in systemHealthProbes.ts and the timer in PersonalSystemHealth.ts.
  */
 import { explainSystemFailure } from "@t3tools/shared/systemFailure";
@@ -75,6 +80,12 @@ export interface CrashRecord {
 export interface SystemHealthReadings {
   /** False off Linux: only the disk checks run there. */
   readonly linux: boolean;
+  /**
+   * The server can reach the user's session bus (XDG_RUNTIME_DIR or
+   * DBUS_SESSION_BUS_ADDRESS is set). Without it `systemctl --user` always
+   * fails to connect, so the systemctl probes are not run.
+   */
+  readonly userBus: boolean;
   /** `systemctl --user is-system-running`. */
   readonly systemctl: CommandReading | null;
   /** `/proc/self/mounts`, or null when unreadable. */
@@ -95,6 +106,10 @@ export const SYSTEM_HEALTH_INTERVAL_MS = 5 * 60_000;
 export const SYSTEM_HEALTH_MIN_ON_DEMAND_MS = 15_000;
 /** Each probe command gets this long before it counts as not answering. */
 export const SYSTEM_HEALTH_COMMAND_TIMEOUT_MS = 5_000;
+/** A whole round gets this long; past it the round is dropped (see stuckRoundReport). */
+export const SYSTEM_HEALTH_ROUND_DEADLINE_MS = 20_000;
+/** Rounds in a row that must miss the deadline before the disk counts as stuck. */
+export const SYSTEM_HEALTH_STUCK_ROUNDS = 2;
 /** How far back a crash still counts as new; recurring crashes keep one spell. */
 export const SYSTEM_HEALTH_CRASH_WINDOW_MINUTES = 60;
 
@@ -148,8 +163,10 @@ const MANAGER_CRASHING =
   "The laptop's system service manager is crashing (systemctl). Restart the laptop.";
 const MANAGER_SILENT =
   "The laptop's user service manager isn't answering (systemd --user). Log out of the laptop and back in, or restart it.";
+const NO_USER_BUS = "Not checked: this server runs outside a login session.";
 
-function serviceManagerCheck(reading: CommandReading | null): SystemHealthCheck {
+function serviceManagerCheck(reading: CommandReading | null, userBus: boolean): SystemHealthCheck {
+  if (!userBus) return check("service_manager", "unknown", NO_USER_BUS);
   if (reading === null || reading.missing) {
     return check("service_manager", "unknown", "systemctl is not installed.");
   }
@@ -322,7 +339,9 @@ export function parseFailedUnits(stdout: string): ReadonlyArray<string> {
 function failedUnitsCheck(
   reading: CommandReading | null,
   managerFailing: boolean,
+  userBus: boolean,
 ): SystemHealthCheck {
+  if (!userBus) return check("failed_units", "unknown", NO_USER_BUS);
   if (managerFailing) {
     return check("failed_units", "unknown", "Not checked while the service manager is failing.");
   }
@@ -343,6 +362,30 @@ function failedUnitsCheck(
 
 const RANK: Record<SystemHealthCheckStatus, number> = { ok: 0, unknown: 0, warn: 1, fail: 2 };
 
+const DISK_STUCK =
+  "The laptop's disk seems stuck: two health checks in a row could not finish in 20 s. Restart the laptop.";
+
+/**
+ * The report when rounds keep missing their deadline. Every probe command is
+ * killed at 5 s, so only the filesystem reads (statfs, access, the mounts
+ * file) can hold a round past 20 s: the disk is not answering. One slow round
+ * can be load, so the service reports this only after SYSTEM_HEALTH_STUCK_ROUNDS.
+ */
+export function stuckRoundReport(timing: {
+  readonly checkedAt: string;
+  readonly durationMs: number;
+}): SystemHealthReport {
+  return {
+    checkedAt: timing.checkedAt,
+    status: "fail",
+    checks: [
+      check("disk_writable", "fail", DISK_STUCK, "stuck"),
+      check("disk_space", "unknown", "Not checked: the disk did not answer."),
+    ],
+    durationMs: timing.durationMs,
+  };
+}
+
 /** The report for one round of readings. Off Linux only the disk checks are reported. */
 export function evaluateSystemHealth(
   readings: SystemHealthReadings,
@@ -350,12 +393,14 @@ export function evaluateSystemHealth(
 ): SystemHealthReport {
   const checks: Array<SystemHealthCheck> = [];
   if (readings.linux) {
-    const manager = serviceManagerCheck(readings.systemctl);
+    const manager = serviceManagerCheck(readings.systemctl, readings.userBus);
     checks.push(manager);
     checks.push(diskWritableCheck(readings));
     checks.push(diskSpaceCheck(readings.disk));
     checks.push(crashesCheck(readings.crashes));
-    checks.push(failedUnitsCheck(readings.failedUnits, manager.status === "fail"));
+    checks.push(
+      failedUnitsCheck(readings.failedUnits, manager.status === "fail", readings.userBus),
+    );
   } else {
     checks.push(diskWritableCheck(readings));
     checks.push(diskSpaceCheck(readings.disk));

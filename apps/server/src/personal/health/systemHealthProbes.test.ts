@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  hasUserBus,
   readCrashes,
   readSystemHealth,
   runCommand,
@@ -49,6 +50,7 @@ const deps = (
   overrides: Partial<SystemHealthProbeDeps> = {},
 ): SystemHealthProbeDeps => ({
   platform: "linux",
+  userBus: true,
   stateDir: "/home/h/.t3/userdata",
   run,
   readMounts: async () => "/dev/root / ext4 rw 0 0\n",
@@ -122,6 +124,7 @@ describe("readSystemHealth", () => {
     const readings = await readSystemHealth(deps(run));
     expect(readings).toMatchObject({
       linux: true,
+      userBus: true,
       systemctl: { stdout: "running\n" },
       mounts: "/dev/root / ext4 rw 0 0\n",
       stateDir: "/home/h/.t3/userdata",
@@ -192,11 +195,36 @@ describe("readSystemHealth", () => {
   });
 });
 
+describe("without a user session bus", () => {
+  it("runs no systemctl probe, and still reads the crash log and the disk", async () => {
+    const { run, calls } = fakeRunner({});
+    const readings = await readSystemHealth(deps(run, { userBus: false }));
+    expect(readings).toMatchObject({
+      linux: true,
+      userBus: false,
+      systemctl: null,
+      failedUnits: null,
+      crashes: [],
+    });
+    expect(readings.disk).not.toBeNull();
+    expect(calls.map((call) => call.file)).toEqual(["journalctl", "journalctl"]);
+  });
+
+  it("counts XDG_RUNTIME_DIR or DBUS_SESSION_BUS_ADDRESS as a bus, and blanks as none", () => {
+    expect(hasUserBus({ XDG_RUNTIME_DIR: "/run/user/1000" })).toBe(true);
+    expect(hasUserBus({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" })).toBe(true);
+    expect(hasUserBus({})).toBe(false);
+    expect(hasUserBus({ XDG_RUNTIME_DIR: " ", DBUS_SESSION_BUS_ADDRESS: "" })).toBe(false);
+  });
+});
+
 describe("runCommand", () => {
-  it("reports a crash as its signal, not as a timeout", async () => {
-    const result = await runCommand("sh", ["-c", "kill -SEGV $$"], 5_000);
+  it("reports a death by signal as that signal, not as a timeout", async () => {
+    // SIGKILL rather than a real crash: a SIGSEGV here left a coredump in the laptop's
+    // journal on every test run, which the live health check then reported.
+    const result = await runCommand("sh", ["-c", "kill -KILL $$"], 5_000);
     expect(result).toMatchObject({
-      signal: "SIGSEGV",
+      signal: "SIGKILL",
       timedOut: false,
       missing: false,
       exitCode: null,

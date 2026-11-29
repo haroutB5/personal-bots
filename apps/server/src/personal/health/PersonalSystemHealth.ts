@@ -12,6 +12,8 @@
  *   again; a check that recovers and fails later is new.
  * - On-demand checks closer than 15 s apart reuse the last report, and runs
  *   never overlap.
+ * - A round that cannot finish in 20 s is dropped and the last report stays;
+ *   the second such round in a row is reported as a stuck disk.
  * - The timer stays off with T3CODE_PERSONAL_SCHEDULERS=off (restored test
  *   copies), where only on-demand checks run.
  *
@@ -39,16 +41,18 @@ import {
   newlyFailing,
   parseAnnounced,
   serializeAnnounced,
+  stuckRoundReport,
   SYSTEM_HEALTH_INTERVAL_MS,
   SYSTEM_HEALTH_MIN_ON_DEMAND_MS,
+  SYSTEM_HEALTH_ROUND_DEADLINE_MS,
+  SYSTEM_HEALTH_STUCK_ROUNDS,
   type SystemHealthCheck,
   type SystemHealthReadings,
   type SystemHealthReport,
 } from "./systemHealthPolicy.ts";
 
 export const SYSTEM_HEALTH_ANNOUNCED_META_KEY = "system_health_announced";
-/** A round that takes longer than this (a hung filesystem) is dropped, not reported. */
-const ROUND_DEADLINE = Duration.seconds(20);
+const ROUND_DEADLINE = Duration.millis(SYSTEM_HEALTH_ROUND_DEADLINE_MS);
 
 interface DepFailure {
   readonly _tag: string;
@@ -84,6 +88,7 @@ export const makeWith = (
     let latest: SystemHealthReport | null = null;
     let latestAtMs: number | null = null;
     let announced: ReadonlyMap<string, string> | null = null;
+    let missedRounds = 0;
 
     const loadAnnounced = Effect.gen(function* () {
       if (announced !== null) return announced;
@@ -97,13 +102,27 @@ export const makeWith = (
     const round = Effect.gen(function* () {
       const startedMs = deps.now();
       const readings = yield* Effect.promise(() => deps.read()).pipe(
-        Effect.timeout(ROUND_DEADLINE),
+        Effect.timeoutOption(ROUND_DEADLINE),
       );
       const finishedMs = deps.now();
-      const report = evaluateSystemHealth(readings, {
+      const timing = {
         checkedAt: new Date(finishedMs).toISOString(),
         durationMs: Math.max(0, finishedMs - startedMs),
-      });
+      };
+      if (Option.isNone(readings)) {
+        missedRounds += 1;
+        if (missedRounds < SYSTEM_HEALTH_STUCK_ROUNDS) {
+          yield* Effect.logWarning("laptop health check did not finish in time; dropped", {
+            missedRounds,
+          });
+          return null;
+        }
+      } else {
+        missedRounds = 0;
+      }
+      const report = Option.isSome(readings)
+        ? evaluateSystemHealth(readings.value, timing)
+        : stuckRoundReport(timing);
       latest = report;
       latestAtMs = finishedMs;
       const before = yield* loadAnnounced;

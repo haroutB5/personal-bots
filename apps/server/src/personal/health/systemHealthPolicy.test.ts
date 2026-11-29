@@ -41,6 +41,7 @@ const MOUNTS = [
 /** A healthy laptop: every check ok. */
 const healthy = (overrides: Partial<SystemHealthReadings> = {}): SystemHealthReadings => ({
   linux: true,
+  userBus: true,
   systemctl: answered("running\n"),
   mounts: MOUNTS,
   stateDir: "/home/h/.t3/userdata",
@@ -265,6 +266,26 @@ describe("evaluateSystemHealth", () => {
       healthy({ failedUnits: { ...answered(""), exitCode: null, timedOut: true } }),
     );
     expect(byId(unlisted, "failed_units").status).toBe("unknown");
+  });
+
+  it("never fails the systemctl checks of a server started outside a login session", () => {
+    // A throwaway server has no XDG_RUNTIME_DIR: its systemctl could only fail to connect.
+    const report = evaluate(
+      healthy({
+        userBus: false,
+        systemctl: null,
+        failedUnits: null,
+        crashes: [{ program: "systemctl", signal: "SIGSEGV", pid: 9 }],
+      }),
+    );
+    const skipped = "Not checked: this server runs outside a login session.";
+    expect(byId(report, "service_manager")).toMatchObject({ status: "unknown", summary: skipped });
+    expect(byId(report, "failed_units")).toMatchObject({ status: "unknown", summary: skipped });
+    // The laptop's own crash log still counts.
+    expect(byId(report, "crashes").status).toBe("fail");
+    expect(evaluate(healthy({ userBus: false, systemctl: null, failedUnits: null })).status).toBe(
+      "ok",
+    );
   });
 
   it("checks only the disk off Linux, and counts unknown as ok", () => {

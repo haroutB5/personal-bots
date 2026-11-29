@@ -136,6 +136,8 @@ export async function readCrashes(
 
 export interface SystemHealthProbeDeps {
   readonly platform: NodeJS.Platform;
+  /** The server has a user session bus to ask; without one the systemctl probes are skipped. */
+  readonly userBus: boolean;
   /** The directory holding the server's data: its drive is the one checked. */
   readonly stateDir: string;
   readonly run: CommandRunner;
@@ -148,8 +150,13 @@ export interface SystemHealthProbeDeps {
   readonly timeoutMs?: number;
 }
 
+/** What `systemctl --user` needs to find the user manager (sd_bus_open_user). */
+export const hasUserBus = (env: NodeJS.ProcessEnv): boolean =>
+  Boolean(env.XDG_RUNTIME_DIR?.trim() || env.DBUS_SESSION_BUS_ADDRESS?.trim());
+
 export const liveProbeDeps = (stateDir: string): SystemHealthProbeDeps => ({
   platform: process.platform,
+  userBus: hasUserBus(process.env),
   stateDir,
   run: runCommand,
   readMounts: () => NodeFSP.readFile("/proc/self/mounts", "utf8"),
@@ -163,9 +170,10 @@ export const liveProbeDeps = (stateDir: string): SystemHealthProbeDeps => ({
 /** One round of readings, every probe at once. Never rejects. */
 export async function readSystemHealth(deps: SystemHealthProbeDeps): Promise<SystemHealthReadings> {
   const linux = deps.platform === "linux";
+  const systemd = linux && deps.userBus;
   const timeoutMs = deps.timeoutMs ?? SYSTEM_HEALTH_COMMAND_TIMEOUT_MS;
   const [systemctl, mounts, stateDirReadOnly, disk, crashes, failedUnits] = await Promise.all([
-    linux ? deps.run("systemctl", ["--user", "is-system-running"], timeoutMs) : null,
+    systemd ? deps.run("systemctl", ["--user", "is-system-running"], timeoutMs) : null,
     linux ? deps.readMounts().catch(() => null) : null,
     deps.accessWritable(deps.stateDir).then(
       () => false,
@@ -173,7 +181,7 @@ export async function readSystemHealth(deps: SystemHealthProbeDeps): Promise<Sys
     ),
     deps.statfs(deps.stateDir).catch(() => null),
     linux ? readCrashes(deps.run, timeoutMs).catch(() => null) : null,
-    linux
+    systemd
       ? deps.run(
           "systemctl",
           ["--user", "--failed", "--plain", "--no-legend", "--no-pager"],
@@ -183,6 +191,7 @@ export async function readSystemHealth(deps: SystemHealthProbeDeps): Promise<Sys
   ]);
   return {
     linux,
+    userBus: deps.userBus,
     systemctl,
     mounts,
     stateDir: deps.stateDir,
