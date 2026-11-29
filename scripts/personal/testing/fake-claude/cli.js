@@ -728,13 +728,16 @@ Text after the placeholder.
   }
   // LONGREPLY<n> / LONGPLAIN<n> (1.67.73, replies in one go): a long answer streamed over n
   // seconds the way a model writes it, in small deltas, so the 3G harness can weigh what a
-  // streaming reply costs the phone. LONGREPLY first says one line and runs a Bash step.
-  const long = text.match(/LONG(REPLY|PLAIN)(\d+)/);
+  // streaming reply costs the phone. LONGREPLY first says one line and runs a Bash step. An
+  // optional word after it (LONGPLAIN8 t2) tags each paragraph and the last line ("[t2]"), so a
+  // check can tell this answer from an earlier one still on screen.
+  const long = text.match(/LONG(REPLY|PLAIN)(\d+)(?: ([A-Za-z0-9]+))?/);
   if (long) {
+    const tag = long[3] === undefined ? "" : ` [${long[3]}]`;
     const paragraph = (n) =>
-      `Paragraph ${n} of the long reply. The release notes, the gate results and the 3G numbers ` +
-      `all go here, written a few words at a time the way a model streams them to the app.`;
-    const answer = `${Array.from({ length: 30 }, (_, n) => paragraph(n + 1)).join("\n\n")}\n\nEnd of the long reply.`;
+      `Paragraph ${n} of the long reply.${tag} The release notes, the gate results and the 3G ` +
+      `numbers all go here, written a few words at a time the way a model streams them to the app.`;
+    const answer = `${Array.from({ length: 30 }, (_, n) => paragraph(n + 1)).join("\n\n")}\n\nEnd of the long reply.${tag}`;
     const seconds = Number(long[2]);
     const writeAnswer = () => {
       const id = `msg_${NodeCrypto.randomUUID()}`;

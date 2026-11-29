@@ -362,4 +362,9 @@ NodeTest.test("LONGPLAIN and LONGREPLY stream one long answer over the seconds a
   // The in-between line, the Bash step (no text), then the answer.
   NodeAssert.match(withTool, /^Checking the build first\.\n\nParagraph 1/);
   NodeAssert.match(withTool, /End of the long reply\.$/);
+
+  // A tag tells one answer from another.
+  const tagged = await prompt("LONGPLAIN1 t2");
+  NodeAssert.match(tagged, /^Paragraph 1 of the long reply\. \[t2\] /);
+  NodeAssert.match(tagged, /End of the long reply\. \[t2\]$/);
 });
