@@ -62,14 +62,22 @@ interface MessagePlace {
   readonly finalAnswer: boolean;
 }
 
-/** Ordered by position when the message has a row; by time when the server left it out. */
+/**
+ * Said before a step or wait: by position, or by time. A line's row is placed when its text is
+ * flushed, so a line written just before an approval can sit after the approval's row (QA 1.67.73:
+ * the line started 4 ms earlier and showed only after Approve).
+ */
 function isBefore(
   message: OrchestrationV2ConversationMessage,
   place: MessagePlace | undefined,
   row: ProjectedRow,
 ): boolean {
-  if (place?.position != null) return place.position < row.position;
-  return DateTime.toEpochMillis(message.createdAt) < itemMillis(row.item);
+  const written = DateTime.toEpochMillis(message.createdAt);
+  if (place?.position == null) return written < itemMillis(row.item);
+  if (place.position < row.position) return true;
+  // Only the step's start: a long step's last update comes after the answer.
+  const started = row.item.startedAt;
+  return started != null && written <= DateTime.toEpochMillis(started);
 }
 
 /** Which assistant messages the chat leaves out, and which of those are in-between lines. */

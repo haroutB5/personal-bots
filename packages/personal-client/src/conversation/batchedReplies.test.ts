@@ -309,6 +309,65 @@ describe("replies in one go: what the chat shows", () => {
     expect(shownIds(finished)).toEqual(["a", "c"]);
   });
 
+  // QA 1.67.73 (emulator, TEXTASK): the line was started 4 ms before the approval, but its row was
+  // placed when its text was flushed, after the approval's. It must still show with the card.
+  it("3. shows a line said just before an approval whose row landed after the card's", () => {
+    const raced = turn("waiting", [
+      { wait: "approval_request" },
+      { said: "Before I run it, the plan: clean the old build, then rebuild.", id: "a" },
+    ]);
+    const [approval] = raced.items;
+    const startedFirst = DateTime.subtract(approval!.startedAt!, { milliseconds: 4 });
+    const fixed = {
+      ...raced,
+      messages: raced.messages.map((message) => ({ ...message, createdAt: startedFirst })),
+    };
+    expect(shownIds(projection(fixed))).toEqual(["a"]);
+    // Approved and finished with a reply: the line stays and the reply shows.
+    const answered = turn("completed", [
+      { wait: "approval_request", status: "completed" },
+      { said: "Before I run it, the plan: clean the old build, then rebuild.", id: "a" },
+      { said: "Approved: the command ran.", id: "b" },
+    ]);
+    const answeredFixed = {
+      ...answered,
+      messages: answered.messages.map((message) =>
+        message.id === "a" ? { ...message, createdAt: startedFirst } : message,
+      ),
+    };
+    expect(shownIds(projection(answeredFixed))).toEqual(["a", "b"]);
+  });
+
+  it("2. a line said just before a tool step stays in the steps view though its row came after", () => {
+    const raced = turn("completed", [
+      { tool: "build" },
+      { said: "Checking the build first.", id: "a" },
+      { said: "Build green.", id: "b" },
+    ]);
+    const [tool] = raced.items;
+    const startedFirst = DateTime.subtract(tool!.startedAt!, { milliseconds: 4 });
+    const fixed = {
+      ...raced,
+      messages: raced.messages.map((message) =>
+        message.id === "a" ? { ...message, createdAt: startedFirst } : message,
+      ),
+    };
+    expect(shownIds(projection(fixed))).toEqual(["b"]);
+    expect([...batchReplies(projection(fixed)).said]).toEqual(["a"]);
+  });
+
+  it("2. a long step's late updates do not pull the answer before it", () => {
+    const done = turn("completed", [
+      { tool: "watch the build" },
+      { said: "Here is the answer.", id: "a" },
+    ]);
+    // The step started first and was still updating after the answer was written.
+    const items = done.items.map((item) =>
+      item.type === "command_execution" ? { ...item, updatedAt: second(500) } : item,
+    );
+    expect(shownIds(projection({ ...done, items }))).toEqual(["a"]);
+  });
+
   it("4. shows everything a failed, interrupted or cancelled turn said, at once", () => {
     for (const status of ["failed", "interrupted", "cancelled"] as const) {
       const ended = projection(
