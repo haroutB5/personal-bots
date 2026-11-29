@@ -24,6 +24,7 @@ interface NetworkResetModule {
   readonly cancelUpload?: (uploadId: string) => boolean;
   readonly preconnectSocket?: (url: string) => Promise<boolean>;
   readonly setSocketPingSeconds?: (seconds: number) => number;
+  readonly setColdConnectionGate?: (on: boolean) => boolean;
   readonly addListener?: (
     event: "onUploadProgress",
     listener: (event: { readonly uploadId: string; readonly sent: number }) => void,
@@ -47,6 +48,15 @@ followPerfOff(() => {
     native?.setSocketPingSeconds?.(seconds);
   } catch {
     // An APK without the setter keeps the interval it was built with.
+  }
+});
+
+// The native gate (ColdConnectionGate.kt) starts on; the server's switch turns it off at once.
+followPerfOff(() => {
+  try {
+    native?.setColdConnectionGate?.(androidPerfOptimizationOn("android-cold-connection-gate"));
+  } catch {
+    // An APK without the setter has no gate to turn off.
   }
 });
 

@@ -5,6 +5,7 @@ import com.facebook.react.modules.network.CustomClientBuilder
 import com.facebook.react.modules.network.OkHttpClientFactory
 import com.facebook.react.modules.network.OkHttpClientProvider
 import com.facebook.react.modules.websocket.WebSocketModule
+import expo.modules.hbotsnetwork.ColdConnectionGate
 import expo.modules.hbotsnetwork.SocketPing
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -73,6 +74,10 @@ const CLIENT_PROPERTY = `
       // React Native's WebSocket sets its own read timeout of 0 (the pings set in
       // onCreate watch it), and the Stats stream sends a sample every 2 s.
       .readTimeout(30, TimeUnit.SECONDS)
+      // A call that starts while another to the same host is still connecting waits for that
+      // connection (3 s at most) instead of paying a TLS handshake OkHttp then throws away.
+      .addInterceptor(ColdConnectionGate.holdBehindConnecting)
+      .addNetworkInterceptor(ColdConnectionGate.releaseOnConnected)
       .build()
   }
 `;

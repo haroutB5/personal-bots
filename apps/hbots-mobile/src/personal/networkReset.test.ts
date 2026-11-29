@@ -5,6 +5,7 @@ const native = vi.hoisted(() => ({
   evictPool: vi.fn(),
   preconnectSocket: vi.fn<(url: string) => Promise<boolean>>(),
   setSocketPingSeconds: vi.fn<(seconds: number) => number>((seconds) => seconds),
+  setColdConnectionGate: vi.fn<(on: boolean) => boolean>((on) => on),
 }));
 
 vi.mock("expo", () => ({
@@ -13,6 +14,7 @@ vi.mock("expo", () => ({
     evictPool: native.evictPool,
     preconnectSocket: native.preconnectSocket,
     setSocketPingSeconds: native.setSocketPingSeconds,
+    setColdConnectionGate: native.setColdConnectionGate,
     isOnline: () => true,
     canReachNetwork: async () => true,
   }),
@@ -55,6 +57,29 @@ describe("socket ping interval", () => {
       throw new Error("no such function");
     });
     expect(() => setPerfOff(["android-socket-ping-30s"])).not.toThrow();
+  });
+});
+
+describe("cold connection gate", () => {
+  it("is on at load", async () => {
+    vi.resetModules();
+    native.setColdConnectionGate.mockClear();
+    await import("./networkReset");
+    expect(native.setColdConnectionGate).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("follows the server's kill switch off, and back on when it is lifted", () => {
+    setPerfOff(["android-cold-connection-gate"]);
+    expect(native.setColdConnectionGate).toHaveBeenLastCalledWith(false);
+    setPerfOff([]);
+    expect(native.setColdConnectionGate).toHaveBeenLastCalledWith(true);
+  });
+
+  it("keeps working on an APK whose setter throws", () => {
+    native.setColdConnectionGate.mockImplementationOnce(() => {
+      throw new Error("no such function");
+    });
+    expect(() => setPerfOff(["android-cold-connection-gate"])).not.toThrow();
   });
 });
 

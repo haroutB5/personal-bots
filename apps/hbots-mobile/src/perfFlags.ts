@@ -22,7 +22,9 @@ export type AndroidPerfOptimization =
   /** A chat's snapshot request gives up after 15 s with no new bytes, not 20 s in all (threadSnapshotLoader.ts). */
   | "android-snapshot-stall-timeout"
   /** OkHttp pings each WebSocket every 30 s, not 15 s, so a pong behind a big frame on 3G is not a drop (networkReset.ts). */
-  | "android-socket-ping-30s";
+  | "android-socket-ping-30s"
+  /** A call waits for another's connection to the same host instead of opening a throwaway one (networkReset.ts). */
+  | "android-cold-connection-gate";
 
 let off: ReadonlySet<string> = new Set();
 const watchers = new Set<() => void>();

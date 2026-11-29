@@ -60,6 +60,17 @@ describe("withSharedHttpClient", () => {
     );
   });
 
+  it("holds a call behind one still connecting, so it shares that connection", () => {
+    const output = applyToMainApplication(TEMPLATE);
+    const builder = output.slice(
+      output.indexOf("OkHttpClientProvider.createClientBuilder(this)"),
+      output.indexOf(".build()"),
+    );
+    expect(output).toContain("import expo.modules.hbotsnetwork.ColdConnectionGate");
+    expect(builder).toContain(".addInterceptor(ColdConnectionGate.holdBehindConnecting)");
+    expect(builder).toContain(".addNetworkInterceptor(ColdConnectionGate.releaseOnConnected)");
+  });
+
   it("writes no response to a disk cache", () => {
     const output = applyToMainApplication(TEMPLATE);
     const builder = output.slice(

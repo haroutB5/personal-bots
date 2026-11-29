@@ -225,7 +225,13 @@ class HbotsNetworkModule : Module() {
       thread(name = "hbots-socket-preconnect", isDaemon = true) {
         val warmed =
           try {
-            val request = Request.Builder().url(url).header("Cache-Control", "no-cache").build()
+            val request =
+              Request.Builder()
+                .url(url)
+                .header("Cache-Control", "no-cache")
+                // Its HTTP/1.1 connection is the socket's: it neither waits for nor holds fetch.
+                .tag(ColdConnectionGate.OwnConnection::class.java, ColdConnectionGate.OwnConnection)
+                .build()
             preconnectClient().newCall(request).execute().use { response ->
               response.body?.bytes()
               response.header("Connection")?.equals("close", ignoreCase = true) != true
@@ -288,6 +294,8 @@ class HbotsNetworkModule : Module() {
 
     // The server's kill switch for the 30 s WebSocket ping, for the sockets opened next.
     Function("setSocketPingSeconds") { seconds: Int -> SocketPing.set(seconds.toLong()).toInt() }
+
+    Function("setColdConnectionGate") { on: Boolean -> ColdConnectionGate.setEnabled(on) }
 
     Function("isOnline") {
       // A thrown check crosses the bridge as a rejected promise and takes the
