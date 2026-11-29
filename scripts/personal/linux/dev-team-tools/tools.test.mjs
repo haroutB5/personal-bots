@@ -1270,3 +1270,39 @@ else console.log('Tests 1 passed (1)');`);
   assert.throws(()=>process.kill(pid,0),'the build process is gone');
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });
+test('finisher --check fails notes the publisher would refuse (length and items), counted as it counts them',()=>{
+ const root=fs.mkdtempSync('/tmp/hbots-finish-notes.');
+ try{
+  const qa=path.join(root,'qa'),runDir=path.join(root,'run'),apk=path.join(root,'app.apk');
+  for(const d of [qa,runDir])fs.mkdirSync(d,{recursive:true});
+  fs.writeFileSync(apk,'not an apk');
+  const repoRoot=path.resolve(here,'../../../..');
+  const env={...process.env,HBOTS_FINISH_TOOLS:here,HBOTS_FINISH_RUN_DIR:runDir,HBOTS_FINISH_LOG_DIR:runDir,HBOTS_FINISH_URL:'http://127.0.0.1:9'};
+  const check=(worktree,...notes)=>{
+   const r=run('bash',[path.join(here,'hbots-release-finish.sh'),'--check','--version','9.9.9','--release','a'.repeat(12),'--main-sha','b'.repeat(40),
+    '--apk',apk,'--apk-sha256','c'.repeat(64),...notes,'--worktree',worktree,'--qa-dir',qa,'--repo',root,'--out',root,
+    '--node',process.execPath,'--java-home',path.join(root,'no-java')],{env,timeout:60000});
+   assert.equal(r.status,1,r.stderr);// java and the fake APK fail too: only the notes lines matter here
+   return r.stdout.split('\n').filter(l=>/notes/.test(l)).join('\n');
+  };
+  // At the limit (whitespace around it trimmed, as the publisher trims): OK, limits read from the worktree.
+  assert.match(check(repoRoot,'--notes',' '+'x'.repeat(500)+'\n '),/^OK {4}notes: 500 of 500 characters, 1 of 8 items \(androidRelease\.ts\)$/m);
+  // One over: FAIL with the count, so --check and therefore --launch refuse.
+  assert.match(check(repoRoot,'--notes','x'.repeat(501)),/^FAIL {2}notes are 501 characters, the publisher allows 500 \(androidRelease\.ts\)$/m);
+  // JS length, like the publisher: an emoji is two.
+  assert.match(check(repoRoot,'--notes','\u{1F600}'.repeat(251)),/^FAIL {2}notes are 502 characters/m);
+  // Nine --note items: more than the phone's What's new shows.
+  const nine=Array.from({length:9},(_,i)=>['--note','item '+i]).flat();
+  assert.match(check(repoRoot,...nine),/^FAIL {2}notes have 9 items, the publisher allows 8 \(androidRelease\.ts\)$/m);
+  assert.match(check(repoRoot,...nine.slice(2)),/^OK {4}notes: \d+ of 500 characters, 8 of 8 items/m);
+  // A worktree without the publisher still gets the same limits.
+  assert.match(check(root,'--notes','x'.repeat(501)),/^FAIL {2}notes are 501 characters, the publisher allows 500 \(built-in limits\)$/m);
+  // The built-in limits are the publisher's.
+  const publisher=fs.readFileSync(path.join(repoRoot,'apps/hbots-mobile/scripts/androidRelease.ts'),'utf8');
+  const finisher=fs.readFileSync(path.join(here,'hbots-release-finish.sh'),'utf8');
+  const built=finisher.match(/let max=(\d+),items=(\d+),from="built-in limits"/);
+  assert.ok(built,'built-in limits line');
+  assert.equal(built[1],publisher.match(/export const NOTES_MAX_LENGTH = (\d+);/)[1]);
+  assert.equal(built[2],publisher.match(/export const NOTES_MAX_ITEMS = (\d+);/)[1]);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

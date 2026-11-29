@@ -199,6 +199,24 @@ run_check() {
   fi
   got=$(sha256sum "$APK" | cut -c1-64)
   if [[ $got == "$APK_SHA" ]]; then ok "APK sha256 matches ($(stat -c %s "$APK") bytes)"; else fail "APK sha256 is $got, expected $APK_SHA"; fi
+  # The publisher's own notes rules (NOTES_MAX_LENGTH and NOTES_MAX_ITEMS in the worktree's
+  # androidRelease.ts, counted as it counts them: trimmed, JS length, one item per line), so a
+  # check that passes never meets "refused: notes are ..." at publish (1.67.71 review).
+  # The built-in 500 and 8 apply only when that file cannot be read (tools.test.mjs keeps them equal).
+  got=$("$N" --no-warnings --input-type=module -e '
+    const [wt,notes]=process.argv.slice(1);
+    let max=500,items=8,from="built-in limits";
+    try{const m=await import(wt+"/apps/hbots-mobile/scripts/androidRelease.ts");
+      if(Number.isInteger(m.NOTES_MAX_LENGTH)&&Number.isInteger(m.NOTES_MAX_ITEMS)){max=m.NOTES_MAX_LENGTH;items=m.NOTES_MAX_ITEMS;from="androidRelease.ts";}}catch{}
+    const t=notes.trim(),n=t.split("\n").length;
+    console.log(t.length>max?`FAIL notes are ${t.length} characters, the publisher allows ${max} (${from})`
+      :n>items?`FAIL notes have ${n} items, the publisher allows ${items} (${from})`
+      :`OK notes: ${t.length} of ${max} characters, ${n} of ${items} items (${from})`);' "$WT" "$NOTES" 2>&1 | tail -1)
+  case $got in
+    "OK "*) ok "${got#OK }";;
+    "FAIL "*) fail "${got#FAIL }";;
+    *) fail "the notes length check did not run: $got";;
+  esac
   fi
   if "$N" --version >/dev/null 2>&1; then ok "node $("$N" --version) at $N"; else fail "node does not run: $N"; fi
   if [[ -d $WT ]] && git -C "$WT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
