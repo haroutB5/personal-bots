@@ -24,6 +24,7 @@ import { nativeNotify } from "../notifications/nativeNotify";
 import { back, parseDeepLink, type NavState, type Route, type TabName } from "../nav/routes";
 import { chatStackAnimation, type ChatEntry } from "../nav/chatEntry";
 import { openChat, replaceWithChat, warmLinkedChat, type ChatTarget } from "./openChat";
+import type { SecureScreen } from "../chat/secretGuard";
 import { BotFormScreen } from "../bots/BotFormScreen";
 import { BotThreadsScreen } from "../bots/BotThreadsScreen";
 import { BotNewChatScreen } from "../screens/BotNewChatScreen";
@@ -104,8 +105,9 @@ export type RootStackParamList = {
   ThisPhone: undefined;
   SettingsDevices: undefined;
   Memory: undefined;
-  Passwords: undefined;
-  ApiKeys: undefined;
+  /** `startNew` opens the new-login or new-key form at once, never with any of its values. */
+  Passwords: { readonly startNew?: boolean } | undefined;
+  ApiKeys: { readonly startNew?: boolean } | undefined;
   Connections: undefined;
   ConnectionsEmail: undefined;
   ExternalMcp: undefined;
@@ -113,6 +115,17 @@ export type RootStackParamList = {
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
+
+interface NavigatesToSecureScreen {
+  navigate(name: "Passwords", params: { readonly startNew: boolean }): void;
+  navigate(name: "ApiKeys", params: { readonly startNew: boolean }): void;
+}
+
+/** "Use secure form" with no form open in the chat: an empty new login or new API key. */
+function openSecureScreen(navigator: NavigatesToSecureScreen, screen: SecureScreen): void {
+  if (screen === "passwords") navigator.navigate("Passwords", { startNew: true });
+  else navigator.navigate("ApiKeys", { startNew: true });
+}
 const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
 const navigationTheme: Theme = {
@@ -402,6 +415,7 @@ function Shell({ props }: { readonly props: AppShellProps }) {
                   onEditBot={(botId) => navigation.navigate("BotEdit", { botId })}
                   onOpenRoutine={(routineId) => navigation.navigate("Routine", { routineId })}
                   onOpenComputer={() => navigation.navigate("Tabs", chatComputerTarget())}
+                  onOpenSecureScreen={(screen) => openSecureScreen(navigation, screen)}
                 />
               </>
             )}
@@ -490,6 +504,7 @@ function Shell({ props }: { readonly props: AppShellProps }) {
                 onBack={() => navigation.goBack()}
                 onOpenChat={(botId, threadId) => replaceWithChat(navigation, { botId, threadId })}
                 onEditBot={(botId) => navigation.navigate("BotEdit", { botId })}
+                onOpenSecureScreen={(screen) => openSecureScreen(navigation, screen)}
               />
             )}
           </Stack.Screen>
@@ -624,13 +639,21 @@ function Shell({ props }: { readonly props: AppShellProps }) {
             )}
           </Stack.Screen>
           <Stack.Screen name="Passwords">
-            {({ navigation }) => (
-              <PasswordsScreen native={props.native} onBack={() => navigation.goBack()} />
+            {({ navigation, route }) => (
+              <PasswordsScreen
+                native={props.native}
+                startNew={route.params?.startNew === true}
+                onBack={() => navigation.goBack()}
+              />
             )}
           </Stack.Screen>
           <Stack.Screen name="ApiKeys">
-            {({ navigation }) => (
-              <ApiKeysScreen native={props.native} onBack={() => navigation.goBack()} />
+            {({ navigation, route }) => (
+              <ApiKeysScreen
+                native={props.native}
+                startNew={route.params?.startNew === true}
+                onBack={() => navigation.goBack()}
+              />
             )}
           </Stack.Screen>
           <Stack.Screen name="Connections">

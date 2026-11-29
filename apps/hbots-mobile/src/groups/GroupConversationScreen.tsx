@@ -56,6 +56,7 @@ import {
   groupMenuActions,
   groupScreenState,
 } from "./groupScreenModel";
+import { secureFormTarget, type SecureScreen } from "../chat/secretGuard";
 
 function failureText(result: { readonly _tag: string }, fallback: string): string | null {
   if (result._tag === "Success") return null;
@@ -70,6 +71,7 @@ export function GroupConversationScreen({
   onBack,
   onOpenChat,
   onEditBot,
+  onOpenSecureScreen,
 }: {
   readonly native: NativePersonal;
   readonly chat: ReturnType<typeof import("../chat/chatEnvironment").createChatEnvironment>;
@@ -77,6 +79,8 @@ export function GroupConversationScreen({
   readonly onBack: () => void;
   readonly onOpenChat: (botId: string, threadId: string) => void;
   readonly onEditBot: (botId: string) => void;
+  /** Opens a new login or API key form, for a secret kept out of a message. */
+  readonly onOpenSecureScreen: (screen: SecureScreen) => void;
 }) {
   const insets = useSafeAreaInsets();
   const environmentId = native.environmentId;
@@ -437,7 +441,15 @@ export function GroupConversationScreen({
           ) : null}
 
           <View style={{ paddingBottom: Math.max(insets.bottom, 8) }}>
-            <GroupComposer mode={composerMode} onSend={send} onStop={stopGroup} />
+            <GroupComposer
+              mode={composerMode}
+              onSend={send}
+              onStop={stopGroup}
+              onUseSecureForm={(kind) => {
+                const target = secureFormTarget([], kind);
+                if (target.kind === "screen") onOpenSecureScreen(target.screen);
+              }}
+            />
           </View>
         </>
       )}

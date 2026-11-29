@@ -73,6 +73,8 @@ import type { NativePersonal } from "../personal/nativePersonalClient";
 import { tokens } from "../shell/tokens";
 import { attachmentName } from "./attachmentName";
 import { PrewarmAttachmentImages } from "./AttachmentImage";
+import type { SecretKind } from "./secretGuard";
+import { useSecretCheck, withoutSecrets } from "./secretPrompt";
 import { AttachSheet } from "./AttachSheet";
 import {
   attachPhotos,
@@ -195,6 +197,7 @@ export function Composer({
   onInterrupt,
   onSent,
   control,
+  onUseSecureForm,
 }: {
   readonly native: NativePersonal;
   readonly chat: ChatEnvironment;
@@ -213,6 +216,8 @@ export function Composer({
   readonly onInterrupt: () => Promise<void>;
   readonly onSent: () => void;
   readonly control?: { current: ComposerControl | null } | undefined;
+  /** Opens where a password or key found in a message can be given safely. */
+  readonly onUseSecureForm?: ((kind: SecretKind) => void) | undefined;
 }) {
   const key = draftKey(native.environmentId, threadId);
   const outgoingKey = outgoingStorageKey(native.environmentId, threadId);
@@ -227,6 +232,7 @@ export function Composer({
   const uploadCancels = useRef(new Set<string>());
   const uploads = useUploadProgress();
   const claimedIntakes = useRef(new Map<string, Map<string, string>>());
+  const checkSecrets = useSecretCheck();
   const setDraft = (update: ComposerDraft | ((current: ComposerDraft) => ComposerDraft)) => {
     const next = typeof update === "function" ? update(draftRef.current) : update;
     draftRef.current = next;
@@ -1046,8 +1052,16 @@ export function Composer({
   const send = async (followUp?: ThreadTurnFollowUp) => {
     const current = draftRef.current;
     if (!hasDraftContent(current) || preparing) return;
+    const textValue = current.text.trim();
+    const secretCheck = await checkSecrets(textValue);
+    if (secretCheck.kind === "hold") return;
+    if (secretCheck.kind === "remove") {
+      setDraft((latest) => ({ ...latest, text: withoutSecrets(latest.text) }));
+      if (secretCheck.secure !== null) onUseSecureForm?.(secretCheck.secure);
+      return;
+    }
     await submit({
-      textValue: current.text.trim(),
+      textValue,
       snapshot: current.attachments,
       followUp,
       quote: replyTo,

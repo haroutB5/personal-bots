@@ -25,9 +25,12 @@ import { Field, PrimaryButton, TextButton } from "./SettingsUi";
 
 export function ApiKeysScreen({
   native,
+  startNew = false,
   onBack,
 }: {
   readonly native: NativePersonal;
+  /** Opens with an empty new-key form, as "Use secure form" from a chat does. */
+  readonly startNew?: boolean;
   readonly onBack: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -42,7 +45,7 @@ export function ApiKeysScreen({
   const setMode = native.client.useAtomCommand(native.secrets.personalSecretSetMode, {
     reportFailure: false,
   });
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(startNew);
   const [name, setName] = useState("");
   const [label, setLabel] = useState("");
   const [value, setValue, clearValue] = useSecretDraft();

@@ -2,6 +2,8 @@ import { IconArrowUp, IconPlayerStop } from "../ui/icons";
 import { useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
+import type { SecretKind } from "../chat/secretGuard";
+import { useSecretCheck, withoutSecrets } from "../chat/secretPrompt";
 import type { GroupComposerMode } from "./groupScreenModel";
 import { tokens } from "../shell/tokens";
 
@@ -13,12 +15,16 @@ export function GroupComposer({
   mode,
   onSend,
   onStop,
+  onUseSecureForm,
 }: {
   readonly mode: GroupComposerMode;
   readonly onSend: (text: string) => Promise<string | null>;
   readonly onStop: () => Promise<string | null>;
+  /** Opens where a password or key found in a message can be given safely. */
+  readonly onUseSecureForm?: ((kind: SecretKind) => void) | undefined;
 }) {
   const [text, setText] = useState("");
+  const checkSecrets = useSecretCheck();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,9 +66,17 @@ export function GroupComposer({
 
   const send = async () => {
     if (!canSend) return;
+    const message = text.trim();
+    const secretCheck = await checkSecrets(message);
+    if (secretCheck.kind === "hold") return;
+    if (secretCheck.kind === "remove") {
+      setText((latest) => withoutSecrets(latest));
+      if (secretCheck.secure !== null) onUseSecureForm?.(secretCheck.secure);
+      return;
+    }
     setBusy(true);
     setError(null);
-    const failure = await onSend(text.trim());
+    const failure = await onSend(message);
     if (failure !== null) {
       setError(failure);
     } else {

@@ -80,6 +80,7 @@ import {
   botVoiceCallsEnabled,
 } from "@hbots/personal-client/voice/botVoiceCalls";
 import { Composer } from "../chat/Composer";
+import { secureFormTarget, type SecureScreen } from "../chat/secretGuard";
 import type { ComposerControl } from "../chat/Composer";
 import { buildChatChips, chatContextUsage, chatHeaderModel, findChatBot } from "../chat/chatModel";
 import { wasChatStartedHere } from "../chat/useStartChat";
@@ -141,6 +142,7 @@ export function ChatScreen({
   onEditBot,
   onOpenRoutine,
   onOpenComputer,
+  onOpenSecureScreen,
 }: {
   readonly native: NativePersonal;
   readonly chat: ChatEnvironment;
@@ -153,6 +155,8 @@ export function ChatScreen({
   readonly onEditBot: (botId: string) => void;
   readonly onOpenRoutine: (routineId: string) => void;
   readonly onOpenComputer: () => void;
+  /** Opens a new login or API key form, for a secret kept out of a message. */
+  readonly onOpenSecureScreen: (screen: SecureScreen) => void;
 }) {
   const insets = useSafeAreaInsets();
   const environmentId = native.environmentId;
@@ -1139,6 +1143,11 @@ export function ChatScreen({
                     }}
                     onSent={() => permissionCardStore.messageSent()}
                     control={composerControl}
+                    onUseSecureForm={(kind) => {
+                      const target = secureFormTarget(cards.items, kind);
+                      if (target.kind === "card") revealCard(target.itemId);
+                      else onOpenSecureScreen(target.screen);
+                    }}
                   />
                 </View>
               </>

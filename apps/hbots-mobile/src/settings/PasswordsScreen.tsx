@@ -24,9 +24,12 @@ type Editing = { readonly kind: "new" } | { readonly kind: "edit"; readonly logi
 
 export function PasswordsScreen({
   native,
+  startNew = false,
   onBack,
 }: {
   readonly native: NativePersonal;
+  /** Opens with an empty new-login form, as "Use secure form" from a chat does. */
+  readonly startNew?: boolean;
   readonly onBack: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -47,7 +50,7 @@ export function PasswordsScreen({
   const setSensitive = native.client.useAtomCommand(native.logins.personalLoginSetSensitive, {
     reportFailure: false,
   });
-  const [editing, setEditing] = useState<Editing | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(startNew ? { kind: "new" } : null);
   const [draft, setDraft] = useState<PasswordDraft>(emptyPasswordDraft());
   const [password, setPassword, clearPassword] = useSecretDraft();
   useSecureScreen(editing !== null && password.length > 0);
