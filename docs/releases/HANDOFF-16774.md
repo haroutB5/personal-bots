@@ -24,7 +24,7 @@ Built by Opuser for Opusito on Harout's request: "make sure everything else is w
 
 - for lead, member, group, task and routine bots;
 - with device tools on and off, and the browser on and off;
-- for the Claude, Codex, OpenCode, Cursor and ACP prompts.
+- for the Claude, Codex, OpenCode 1 and 2, Cursor, ACP and Antigravity prompts, each built from the builders its adapter calls, in the adapter's order (OpenCode 2 and Antigravity added after review; a test fails if a provider drops out).
 
 It also checks the `tool_search` description, the visible desktop tools and `t3_background_wait`, and the strings in `src/personal/**`. **24 of 24 fail on base** (`qa/hbots-16774/permanent-test-on-base.log`, with the annotation-only diff in `base-proof-annotation.diff`), and 24 of 24 pass here.
 
@@ -36,7 +36,7 @@ It also checks the `tool_search` description, the visible desktop tools and `t3_
 
 They now get personal sections: subagents through the native tool, background work, visuals and devices. This covers Claude, Codex (developer instructions), OpenCode 1 and 2, Cursor, ACP and Antigravity, all without PR linking. The desktop T3 prompt is unchanged.
 
-**`t3_background_wait`: listed for bots.** Claude bots' prompts already tell them to mark background commands with it (`CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS`), so a task stays Working until the command ends. Hiding it left that instruction pointing at nothing. It is the only `t3_*` tool a bot can list.
+**`t3_background_wait`: listed for Claude bots only.** Claude bots' prompts already tell them to mark background commands with it (`CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS`), so a task stays Working until the command ends. Hiding it left that instruction pointing at nothing. Its description says "Claude only" and only the Claude adapter supports it, so after review a session gets the new `background-wait` MCP capability only when its adapter's driver is `claudeAgent` (`ProviderSessionManager`), and `tools/list`, `tool_search` and `tool_call` hide the tool without it (`personalBotListingOptions`). It is the only `t3_*` tool a bot can list.
 
 **Deferred exposure (`McpToolExposure.ts`, `personalToolVisibility.ts`).**
 
@@ -52,7 +52,7 @@ They now get personal sections: subagents through the native tool, background wo
 **`device_close` (`22028cb183`).**
 
 - **Why it failed.** Live failed 19 times: agent-device's release or the hub's power-off answered `request_failed`. 16 of 17 were the power-off, mostly for an emulator that was already gone. The session stayed registered, so every retry failed the same way.
-- **The fix.** The MCP tool now closes best-effort (`DeviceService.close(input, { bestEffort: true })`). An unconfirmed step is logged and reported in the note ("most likely already gone … do not retry"), and the session ends. A second close says "nothing to close". The panel keeps upstream's strict, retryable close (`a17ab2e984`).
+- **The fix.** The MCP tool now closes best-effort (`DeviceService.close(input, { bestEffort: true })`). An unconfirmed step is logged and reported in the note ("… so it may still be running. Call device_list to check; closing again here finds nothing open."), and the session ends. A second close says "nothing to close". The panel keeps upstream's strict, retryable close (`a17ab2e984`).
 - **Tests.** Best-effort close on a reject, an HTTP error and a malformed answer, then a clean repeat. A power-off the hub does not confirm. The `closeNote` texts.
 
 **Codex: no `t3-code-direct` server for bots.** A bot's tools come through the scoped `t3-code` server only.
@@ -65,7 +65,7 @@ They now get personal sections: subagents through the native tool, background wo
 - routine: the Assistant's event routine, fired by its hook file;
 - group: Developer and Researcher.
 
-Each kind lists its tools over MCP and calls the harmless read-only ones. Only the lead looks at the desktop: `computer_screenshot`, `computer_cursor_position`, then `computer_release`. The reports never contain image data.
+Each kind lists its tools over MCP and calls the harmless read-only ones. The desktop step is off by default: only with `--desktop` (which prints a warning first) does the lead call `computer_screenshot`, `computer_cursor_position`, then `computer_release` on the real desktop of the machine running it. Every kind still has to list the 13 `computer_*` tools either way. The reports never contain image data.
 
 ## Findings
 
@@ -83,6 +83,10 @@ Each kind lists its tools over MCP and calls the harmless read-only ones. Only t
 | `device_close` failed 19×                                                                                                                     | Best-effort for agents, idempotent, tested                             | `22028cb183`               |
 | Codex `t3-code-direct` for bots                                                                                                               | Skipped for bots                                                       | `a0bc1ce54f`               |
 | No live check of what bots list                                                                                                               | `toolCheck.mjs` + `MCPPROBE`                                           | `234e21fd08`, `33954eb393` |
+| Review P2: tool check screenshots the machine it runs on                                                                                      | Desktop step only with `--desktop`, with a warning                     | `329843bacf`               |
+| Review P2: `device_close` note says the emulator is "most likely already gone"                                                                | Says it may still be running; check `device_list`                      | `329843bacf`               |
+| Review P2: Antigravity and OpenCode v2 prompts not in the permanent test                                                                      | Both reuse covered builders; exact cases added                         | `329843bacf`               |
+| Review P2: `t3_background_wait` ("Claude only") listed for every bot                                                                          | Claude bots only (`background-wait` capability)                        | `329843bacf`               |
 
 ## Live tool check
 
@@ -107,7 +111,7 @@ The same check against **live 1.67.72** (`cfac6bf9e9ff`) fails for every kind: n
 ## Known and left for later
 
 - **The `tool_search` description is one string for every bot.** It is generated from the widest bot (a lead in a group, with browser and device tools on). A narrower bot can search a family it lacks; the search then finds nothing, and `tools/list` and `tool_call` stay scope-filtered.
-- **ACP always adds the browser section**, even with preview off (`t3AcpPromptWithInstructions`). No bot runs on ACP today.
+- **ACP always adds the browser section**, even with preview off (`t3AcpPromptWithInstructions`). Antigravity runs on the ACP adapter, so this applies to it too. No bot runs on ACP today.
 - **The guarded personal toolkits still lack upstream's tool analytics and spans.** They have the secret guard and the compact schema, but not `withToolAnalytics` or `withToolSpans`. That would also mean moving them to `decodeAsAdvertised`, which changes decoding, so it is left out of this release.
 - **The agent context budget measures `ADVERTISED_TOOLKITS`**, not the served list, so it could not see the schema drop above. The permanent test now checks the served toolkits, and the HTTP test checks the served schemas.
 - **Pre-existing failures, not from this release.**
