@@ -13,19 +13,34 @@ const ROW_DP = 16;
 /** More characters fit a line than a phone shows, so the line count stays low. */
 const CHARS_PER_LINE = 60;
 
-/** A height (dp) the row is at least as tall as. */
+/** A link's target is not drawn, only its text. */
+const LINK_TARGET = /\]\([^)]*\)/g;
+
+/**
+ * A height (dp) the row is at least as tall as: per source line, a code fence or table line is
+ * one drawn line (it scrolls sideways), prose wraps at no fewer than CHARS_PER_LINE characters,
+ * and a blank line is a gap, not a line.
+ */
 export function rowHeightFloor(row: Row): number {
   if (row.kind !== "item") return ROW_DP;
   const item = row.item;
   if (item.kind !== "message" && item.kind !== "group-message") return ROW_DP;
-  const text = item.message.text;
-  let breaks = 0;
-  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
-    breaks += 1;
+  let lines = 0;
+  let inFence = false;
+  for (const line of item.message.text.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (trimmed === "") continue;
+    if (inFence || trimmed.startsWith("|")) {
+      lines += 1;
+      continue;
+    }
+    lines += Math.ceil(trimmed.replace(LINK_TARGET, "]").length / CHARS_PER_LINE);
   }
-  // A blank line between paragraphs is a gap, not a line: half the breaks count.
-  const lines = Math.max(1, Math.ceil(text.length / CHARS_PER_LINE), Math.ceil(breaks / 2) + 1);
-  return ROW_DP + lines * LINE_DP;
+  return ROW_DP + Math.max(1, lines) * LINE_DP;
 }
 
 /** Rows (newest first) to render on open so they cover `viewportDp`, plus one; at most 24. */

@@ -53,4 +53,21 @@ describe("rows a chat renders on open", () => {
     const work: Row = { kind: "work", key: "work:r", work: {} as never };
     expect(rowHeightFloor(work)).toBe(16);
   });
+
+  it("counts a long one-line code line, a table row and a link target as no more than drawn", () => {
+    // Each scrolls sideways or is hidden, so it draws one line however long the source is.
+    const code = "```ts\n" + "x".repeat(2000) + "\n```";
+    expect(rowHeightFloor(message("c", code))).toBe(16 + 1 * 16);
+    const table = "| a | b |\n| --- | --- |\n| " + "y".repeat(500) + " | z |";
+    expect(rowHeightFloor(message("t", table))).toBe(16 + 3 * 16);
+    const link = `see [the report](https://example.com/${"p".repeat(400)})`;
+    expect(rowHeightFloor(message("l", link))).toBe(16 + 1 * 16);
+  });
+
+  it("never opens with too few rows because one newest reply holds a long code line", () => {
+    const code = message("c", "```\n" + "x".repeat(5000) + "\n```");
+    const rows = [code, ...Array.from({ length: 30 }, (_, k) => message(`m${k}`, "short"))];
+    // 1.67.75 before review: the 5000-char line counted as 84 lines, so 2 rows opened.
+    expect(openRowCount(rows, 785)).toBeGreaterThanOrEqual(20);
+  });
 });
