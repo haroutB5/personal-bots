@@ -70,6 +70,7 @@ import { PersonalProviders } from "./engine/PersonalProviders.ts";
 import * as PersonalEngine from "./engine/PersonalEngine.ts";
 import { PersonalEngineV2Live } from "./engine/PersonalEngineV2Live.ts";
 import * as PersonalBotRepository from "./PersonalBotRepository.ts";
+import * as PersonalProjectRepository from "./projects/PersonalProjectRepository.ts";
 import {
   isPlaceholderChatTitle,
   requireFreeOwnerTitle,
@@ -366,6 +367,7 @@ export const make = Effect.gen(function* () {
   const repository = yield* PersonalBotRepository.PersonalBotRepository;
   const engine = yield* PersonalEngine.PersonalEngine;
   const providerPort = yield* PersonalProviders;
+  const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
   const linkChanges = yield* PubSub.unbounded<PersonalBotLinkChange>();
   const publishLinkChange = (threadId: ThreadId) =>
     PubSub.publish(linkChanges, { threadId }).pipe(Effect.asVoid);
@@ -970,6 +972,7 @@ export const make = Effect.gen(function* () {
               return yield* notFound(`Personal bot thread '${input.threadId}' was not found.`);
             }
             yield* stopArchivedSession(input.threadId);
+            yield* closeArchivedChatGoals(input.threadId);
             return updated.value;
           }),
         );
@@ -1086,6 +1089,31 @@ export const make = Effect.gen(function* () {
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt
           : Effect.logWarning("personal chat archive could not stop its session", {
+              threadId,
+              cause: Cause.pretty(cause),
+            }),
+      ),
+    );
+
+  /**
+   * An archived chat's open goals close with it (done when every step is
+   * done and no linked task still runs, else dropped), so a goal never stays
+   * open, and overdue, out of sight. A failure only logs: the archive stands.
+   */
+  const closeArchivedChatGoals = (threadId: ThreadId) =>
+    projects.closeForArchivedChats({ threadId }).pipe(
+      Effect.flatMap((closed) =>
+        closed.length === 0
+          ? Effect.void
+          : Effect.logInfo("personal chat archive closed its goals", {
+              threadId,
+              goals: closed.map((goal) => `${goal.projectId} ${goal.state}`),
+            }),
+      ),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("personal chat archive could not close its goals", {
               threadId,
               cause: Cause.pretty(cause),
             }),
@@ -1415,7 +1443,9 @@ export const make = Effect.gen(function* () {
  * through PersonalEngine, so the layer exports the engine too. A service that
  * needs the seam gets it from the bot service it already depends on.
  */
-export const layerRequiringEngine = Layer.effect(PersonalBotService, make);
+export const layerRequiringEngine = Layer.effect(PersonalBotService, make).pipe(
+  Layer.provide(PersonalProjectRepository.layer),
+);
 
 export const layer = layerRequiringEngine.pipe(Layer.provideMerge(PersonalEngineV2Live));
 

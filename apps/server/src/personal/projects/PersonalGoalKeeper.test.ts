@@ -313,4 +313,49 @@ describe("PersonalGoalKeeper", () => {
       );
     }),
   );
+
+  it.effect("closes the goals of archived chats once at start, even with the schedulers off", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DAY_MS);
+      for (const schedulersOff of [false, true]) {
+        const world = newWorld([]);
+        world.schedulersOff = schedulersOff;
+        const count = { runs: 0 };
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const keeper = yield* makeWith(
+              depsFor(world, {
+                closeArchivedGoals: () =>
+                  Effect.sync(() => {
+                    count.runs += 1;
+                    return 2;
+                  }),
+              }),
+            );
+            yield* keeper.start();
+            for (let round = 0; round < 50 && count.runs < 1; round += 1) {
+              yield* Effect.yieldNow;
+            }
+            expect(count.runs).toBe(1);
+            // Only at start: the five-minute sweep does not repeat it.
+            yield* TestClock.adjust(Duration.minutes(11));
+            expect(count.runs).toBe(1);
+          }),
+        );
+      }
+      // A failing close only logs; the keeper still starts.
+      const failing = newWorld([]);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const keeper = yield* makeWith(
+            depsFor(failing, {
+              closeArchivedGoals: () => Effect.fail(new PersonalTasksError({ message: "db busy" })),
+            }),
+          );
+          yield* keeper.start();
+          yield* keeper.closeArchived;
+        }),
+      );
+    }),
+  );
 });

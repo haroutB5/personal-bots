@@ -8,6 +8,9 @@
  *   owner long enough earns its one "Waiting on you" reminder, recorded on the
  *   step. Never in quiet hours (00:00-07:00 London): the first sweep after
  *   07:00 sends it.
+ * - Once at start, open goals whose chat is already archived are closed
+ *   (archiving a chat closes its goals from 1.67.76; this catches the goals
+ *   of chats archived before, or one whose close failed). Idempotent.
  * - The timer stays off with T3CODE_PERSONAL_SCHEDULERS=off; task endings are
  *   still settled.
  *
@@ -71,6 +74,8 @@ export interface PersonalGoalKeeperDeps {
   /** Minutes a step waits before its reminder, in ms; null sends none. */
   readonly remindAfterMs: number | null;
   readonly schedulersOff: () => boolean;
+  /** Closes the open goals of archived chats; how many it closed. Absent: no start sweep. */
+  readonly closeArchivedGoals?: () => Effect.Effect<number, PersonalTasksError>;
 }
 
 export interface PersonalGoalKeeperShape {
@@ -78,6 +83,8 @@ export interface PersonalGoalKeeperShape {
   readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   /** One sweep now: settle every open goal and send the reminders that are due. */
   readonly sweep: Effect.Effect<void>;
+  /** Closes the open goals whose chat is archived (run once at start). */
+  readonly closeArchived: Effect.Effect<void>;
 }
 
 const logFailure = (message: string, extra: Record<string, unknown> = {}) =>
@@ -135,8 +142,17 @@ export const makeWith = (deps: PersonalGoalKeeperDeps): Effect.Effect<PersonalGo
             );
     };
 
+    const closeArchived: PersonalGoalKeeperShape["closeArchived"] = lock.withPermits(1)(
+      Effect.gen(function* () {
+        if (deps.closeArchivedGoals === undefined) return;
+        const closed = yield* deps.closeArchivedGoals();
+        yield* Effect.logInfo("goals of archived chats closed at start", { closed });
+      }).pipe(logFailure("goals of archived chats could not be closed")),
+    );
+
     const start: PersonalGoalKeeperShape["start"] = () =>
       Effect.gen(function* () {
+        yield* forkParked(closeArchived);
         if (deps.taskChanges !== null) {
           yield* forkParked(Stream.runForEach(deps.taskChanges, onTask));
         }
@@ -145,7 +161,7 @@ export const makeWith = (deps: PersonalGoalKeeperDeps): Effect.Effect<PersonalGo
         }
       });
 
-    return { start, sweep };
+    return { start, sweep, closeArchived };
   });
 
 export class PersonalGoalKeeper extends Context.Service<
@@ -168,6 +184,8 @@ export const make = Effect.gen(function* () {
     notify: push.notifyGoalWaiting,
     remindAfterMs: goalRemindAfterMs(process.env.T3CODE_PERSONAL_GOAL_REMIND_MINUTES),
     schedulersOff: () => personalSchedulersOff(),
+    closeArchivedGoals: () =>
+      projects.closeForArchivedChats().pipe(Effect.map((closed) => closed.length)),
   });
 });
 

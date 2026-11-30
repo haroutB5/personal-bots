@@ -20,6 +20,7 @@ import * as PersonalEngine from "./engine/PersonalEngine.ts";
 import { PersonalProviders } from "./engine/PersonalProviders.ts";
 import * as PersonalBotRepository from "./PersonalBotRepository.ts";
 import * as PersonalBotService from "./PersonalBotService.ts";
+import * as PersonalProjectRepository from "./projects/PersonalProjectRepository.ts";
 import { personalTestDatabase } from "./test/personalReadsTestLayer.ts";
 
 /** Settings > Voice calls with nothing saved: the defaults every profile carries. */
@@ -1000,6 +1001,72 @@ it.live(
     }).pipe(Effect.provide(makeTestLayer(context)));
   },
 );
+
+it.live("archiving a chat closes its open goals: done when finished, else dropped", () => {
+  const context = makeContext();
+  return Effect.gen(function* () {
+    const service = yield* PersonalBotService.PersonalBotService;
+    const created = yield* service.create(botInput("bot-goal-lead"));
+    const archived = ThreadId.make("thread-goal-archived");
+    const kept = ThreadId.make("thread-goal-kept");
+    yield* service.createThread({ botId: created.botId, threadId: archived });
+    yield* service.createThread({ botId: created.botId, threadId: kept });
+    const goals = yield* Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      const finished = yield* projects.update({
+        leadBotId: created.botId,
+        threadId: archived,
+        name: "Finished goal",
+        steps: [{ label: "Ship", state: "done" }],
+      });
+      const overdue = yield* projects.update({
+        leadBotId: created.botId,
+        threadId: archived,
+        name: "Garmin UK Transit Nav",
+        steps: [
+          { label: "Build", state: "done" },
+          { label: "Test", state: "doing" },
+        ],
+        minutesLeft: 30,
+      });
+      const elsewhere = yield* projects.update({
+        leadBotId: created.botId,
+        threadId: kept,
+        name: "Other chat goal",
+        steps: [{ label: "Build", state: "doing" }],
+      });
+      return { finished, overdue, elsewhere };
+    }).pipe(Effect.provide(PersonalProjectRepository.layer));
+
+    yield* service.archiveThread({ threadId: archived, archived: true });
+
+    const after = yield* Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      return {
+        finished: yield* projects.get(goals.finished.projectId),
+        overdue: yield* projects.get(goals.overdue.projectId),
+        elsewhere: yield* projects.get(goals.elsewhere.projectId),
+        open: yield* projects.listOpenForLead(created.botId),
+      };
+    }).pipe(Effect.provide(PersonalProjectRepository.layer));
+    expect(after.finished?.state.kind).toBe("done");
+    expect(after.overdue?.state.kind).toBe("dropped");
+    expect(after.elsewhere?.state.kind).toBe("open");
+    expect(after.open.map((goal) => goal.name)).toEqual(["Other chat goal"]);
+
+    // Unarchiving does not reopen a goal; archiving again changes nothing.
+    yield* service.archiveThread({ threadId: archived, archived: false });
+    yield* service.archiveThread({ threadId: archived, archived: true });
+    const again = yield* Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      return yield* projects.get(goals.overdue.projectId);
+    }).pipe(Effect.provide(PersonalProjectRepository.layer));
+    expect(again?.state.kind).toBe("dropped");
+    expect(again?.state.kind === "open" ? null : again?.state.closedAt).toEqual(
+      after.overdue?.state.kind === "open" ? null : after.overdue?.state.closedAt,
+    );
+  }).pipe(Effect.provide(makeTestLayer(context)));
+});
 
 it.live("searchMessages ignores a too-short query and returns one hit per chat", () => {
   const context = makeContext();

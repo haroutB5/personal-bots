@@ -707,3 +707,176 @@ describe("PersonalProjectRepository goal waits", () => {
     }).pipe(Effect.provide(layer)),
   );
 });
+
+describe("PersonalProjectRepository closing rules (1.67.76)", () => {
+  const insertTask = (taskId: string, projectId: string | null, status: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO personal_tasks (
+          task_id, root_task_id, bot_id, thread_id, title, objective, status, source,
+          idempotency_key, depth, max_depth, max_children, project_id, created_at, updated_at
+        )
+        VALUES (
+          ${taskId}, ${taskId}, 'bot-builder', ${`thread-${taskId}`}, 'Task', 'Do it.',
+          ${status}, 'delegation', ${taskId}, 1, 3, 5, ${projectId},
+          '2026-11-15T08:00:00.000Z', '2026-11-15T08:00:00.000Z'
+        )
+      `;
+    });
+
+  const setStatus = (taskId: string, status: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE personal_tasks SET status = ${status} WHERE task_id = ${taskId}`;
+    });
+
+  const chat = (threadId: string, archivedAt: string | null) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT OR IGNORE INTO personal_bots (
+          bot_id, name, description, instructions, avatar_shape, avatar_color,
+          model_selection_json, enabled, sort_order, created_at, updated_at
+        )
+        VALUES (
+          ${LEAD}, 'Lead', '', '', 'blob', '#000000', '{}', 1, 0,
+          '2026-11-15T08:00:00.000Z', '2026-11-15T08:00:00.000Z'
+        )
+      `;
+      yield* sql`
+        INSERT INTO personal_bot_threads (thread_id, bot_id, created_at, archived_at)
+        VALUES (${threadId}, ${LEAD}, '2026-11-15T08:00:00.000Z', ${archivedAt})
+      `;
+    });
+
+  it.effect("close done is refused while a linked task is running or queued; dropped is not", () =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      const goal = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "Matchday basketball",
+        steps: [{ label: "Build", state: "done" }],
+      });
+      yield* insertTask("9cfc0c8f-running", goal.projectId, "running");
+      yield* insertTask("queued-task", goal.projectId, "queued");
+      yield* insertTask("done-task", goal.projectId, "completed");
+
+      const refused = yield* Effect.flip(
+        projects.update({
+          leadBotId: LEAD,
+          threadId: null,
+          name: "Matchday basketball",
+          close: "done",
+        }),
+      );
+      expect(refused.message).toBe(
+        'The goal "Matchday basketball" still has 2 tasks running or queued: 9cfc0c8f (running), queued-t (queued). Close it as done once they finish, or close it as dropped.',
+      );
+      expect((yield* projects.get(goal.projectId))?.state.kind).toBe("open");
+
+      // Waiting on the user still counts as unfinished.
+      yield* setStatus("9cfc0c8f-running", "waiting_for_user");
+      yield* setStatus("queued-task", "completed");
+      const stillRefused = yield* Effect.flip(
+        projects.update({
+          leadBotId: LEAD,
+          threadId: null,
+          name: "matchday basketball",
+          close: "done",
+        }),
+      );
+      expect(stillRefused.message).toContain(
+        "still has 1 task running or queued: 9cfc0c8f (waiting for user)",
+      );
+
+      yield* setStatus("9cfc0c8f-running", "completed");
+      const done = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "Matchday basketball",
+        close: "done",
+      });
+      expect(done.state.kind).toBe("done");
+
+      const other = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "Stopped goal",
+        steps: [{ label: "Build", state: "doing" }],
+      });
+      yield* insertTask("still-running", other.projectId, "running");
+      const dropped = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "Stopped goal",
+        close: "dropped",
+      });
+      expect(dropped.state.kind).toBe("dropped");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("the start sweep closes open goals of archived chats only, and is idempotent", () =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      yield* chat("thread-archived", "2026-11-29T10:00:00.000Z");
+      yield* chat("thread-open", null);
+      const finished = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: thread("thread-archived"),
+        name: "Finished",
+        steps: [{ label: "Ship", state: "done" }],
+      });
+      const overdue = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: thread("thread-archived"),
+        name: "Garmin UK Transit Nav",
+        steps: [{ label: "Build", state: "doing" }],
+        minutesLeft: 5,
+      });
+      const doneButRunning = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: thread("thread-archived"),
+        name: "Steps done, task runs",
+        steps: [{ label: "Ship", state: "done" }],
+      });
+      yield* insertTask("late-task", doneButRunning.projectId, "running");
+      const live = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: thread("thread-open"),
+        name: "Live chat goal",
+        steps: [{ label: "Build", state: "doing" }],
+      });
+      const noChat = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: null,
+        name: "No chat goal",
+        steps: [{ label: "Build", state: "doing" }],
+      });
+
+      const closed = yield* projects.closeForArchivedChats();
+      expect(closed.map((goal) => `${goal.name}:${goal.state}`).toSorted()).toEqual([
+        "Finished:done",
+        "Garmin UK Transit Nav:dropped",
+        "Steps done, task runs:dropped",
+      ]);
+      const stateOf = (projectId: PersonalProjectId) =>
+        projects.get(projectId).pipe(Effect.map((goal) => goal?.state.kind));
+      expect(yield* stateOf(finished.projectId)).toBe("done");
+      expect(yield* stateOf(overdue.projectId)).toBe("dropped");
+      expect(yield* stateOf(doneButRunning.projectId)).toBe("dropped");
+      expect(yield* stateOf(live.projectId)).toBe("open");
+      expect(yield* stateOf(noChat.projectId)).toBe("open");
+
+      // A second run (the next start) finds nothing and changes nothing.
+      const before = yield* projects.get(overdue.projectId);
+      expect(yield* projects.closeForArchivedChats()).toEqual([]);
+      expect(yield* projects.get(overdue.projectId)).toEqual(before);
+      // One chat only: another archived chat's goals are left for the sweep.
+      expect(yield* projects.closeForArchivedChats({ threadId: thread("thread-open") })).toEqual(
+        [],
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+});

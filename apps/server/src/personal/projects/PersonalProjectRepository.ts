@@ -10,6 +10,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import {
   PERSONAL_PROJECT_CHATS_MAX,
   PERSONAL_PROJECT_WHY_MAX,
+  PERSONAL_TASK_TERMINAL_STATUSES,
+  PersonalTaskStatus,
   PersonalBotId,
   PersonalProjectId,
   PersonalProjectHistoryEntry,
@@ -39,6 +41,35 @@ export const PROJECT_MINUTES_LEFT_MAX = 10_080;
 export const PROJECT_CLOSED_LIST_DAYS = 30;
 
 export type PersonalProjectClose = "done" | "dropped";
+
+/** Task statuses that can still move: a goal with such a task linked is not done yet. */
+const TASK_UNFINISHED_STATUSES = PersonalTaskStatus.literals.filter(
+  (status) => !PERSONAL_TASK_TERMINAL_STATUSES.includes(status),
+);
+
+/** The same statuses as a SQL list; fixed literals, never input. */
+const UNFINISHED_STATUS_LIST = TASK_UNFINISHED_STATUSES.map((status) => `'${status}'`).join(", ");
+
+/** A goal closed because its chat was archived. */
+export interface PersonalProjectClosedForArchive {
+  readonly projectId: PersonalProjectId;
+  readonly name: string;
+  readonly state: PersonalProjectClose;
+}
+
+/** Why a goal with unfinished tasks cannot close as done. */
+export const unfinishedTasksProblem = (
+  name: string,
+  tasks: ReadonlyArray<{ readonly taskId: string; readonly status: string }>,
+): string => {
+  const listed = tasks
+    .slice(0, 5)
+    .map((task) => `${task.taskId.slice(0, 8)} (${task.status.replaceAll("_", " ")})`)
+    .join(", ");
+  const more = tasks.length > 5 ? ` and ${tasks.length - 5} more` : "";
+  const count = tasks.length === 1 ? "1 task" : `${tasks.length} tasks`;
+  return `The goal "${name}" still has ${count} running or queued: ${listed}${more}. Close it as done once they finish, or close it as dropped.`;
+};
 
 export interface PersonalProjectUpdateInput {
   readonly leadBotId: PersonalBotId;
@@ -247,6 +278,15 @@ export class PersonalProjectRepository extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<PersonalProject>, PersonalTasksError>;
     /** Every open project, plus those closed in the last 30 days. */
     readonly list: () => Effect.Effect<ReadonlyArray<PersonalProject>, PersonalTasksError>;
+    /**
+     * Closes the open goals whose own chat is archived (its bot link has
+     * archived_at): as done when every step is done and no linked task can
+     * still move, else as dropped. With a thread id, only that chat's goals.
+     * Idempotent: a closed goal is never touched again.
+     */
+    readonly closeForArchivedChats: (input?: {
+      readonly threadId?: ThreadId;
+    }) => Effect.Effect<ReadonlyArray<PersonalProjectClosedForArchive>, PersonalTasksError>;
     /** One project's recorded plan changes, newest first. Empty when it is missing. */
     readonly history: (
       projectId: PersonalProjectId,
@@ -328,6 +368,14 @@ const make = Effect.gen(function* () {
   const history: PersonalProjectRepository["Service"]["history"] = (projectId) =>
     selectById(projectId).pipe(Effect.map((rows) => rows[0]?.history ?? []));
 
+  const unfinishedLinkedTasks = (projectId: PersonalProjectId) =>
+    sql<{ readonly taskId: string; readonly status: string }>`
+      SELECT task_id AS "taskId", status AS "status"
+      FROM personal_tasks
+      WHERE project_id = ${projectId} AND ${sql.in("status", TASK_UNFINISHED_STATUSES)}
+      ORDER BY created_at, task_id
+    `.pipe(Effect.mapError(sqlFailure("read")));
+
   const openNames = (leadBotId: PersonalBotId) =>
     listOpenForLead(leadBotId).pipe(
       Effect.map((projects) =>
@@ -392,6 +440,12 @@ const make = Effect.gen(function* () {
                 )
               `.pipe(Effect.mapError(sqlFailure("save")));
               return created;
+            }
+            if (input.close === "done") {
+              const unfinished = yield* unfinishedLinkedTasks(existing.project.projectId);
+              if (unfinished.length > 0) {
+                return yield* fail(unfinishedTasksProblem(existing.project.name, unfinished));
+              }
             }
             const nextSteps =
               steps === undefined ? undefined : carryStepWaits(existing.project.steps, steps, now);
@@ -477,6 +531,48 @@ const make = Effect.gen(function* () {
       return projects.map((project) => ({
         ...project,
         chats: chats.get(project.projectId) ?? [],
+      }));
+    });
+
+  const closeForArchivedChats: PersonalProjectRepository["Service"]["closeForArchivedChats"] = (
+    input,
+  ) =>
+    Effect.gen(function* () {
+      const at = DateTime.formatIso(yield* DateTime.now);
+      const threadId = input?.threadId ?? null;
+      const rows = yield* sql<{
+        readonly projectId: string;
+        readonly name: string;
+        readonly state: string;
+      }>`
+        UPDATE personal_projects AS p
+        SET state = CASE
+              WHEN NOT EXISTS (
+                SELECT 1 FROM json_each(p.steps_json) AS s
+                WHERE json_extract(s.value, '$.state') IS NOT 'done'
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM personal_tasks t
+                WHERE t.project_id = p.project_id
+                  AND t.status IN (${sql.literal(UNFINISHED_STATUS_LIST)})
+              )
+              THEN 'done'
+              ELSE 'dropped'
+            END,
+            closed_at = ${at},
+            updated_at = ${at}
+        WHERE p.state = 'open'
+          AND p.thread_id IS NOT NULL
+          AND (${threadId} IS NULL OR p.thread_id = ${threadId})
+          AND p.thread_id IN (
+            SELECT b.thread_id FROM personal_bot_threads b WHERE b.archived_at IS NOT NULL
+          )
+        RETURNING project_id AS "projectId", name AS "name", state AS "state"
+      `.pipe(Effect.mapError(sqlFailure("close")));
+      return rows.map((row): PersonalProjectClosedForArchive => ({
+        projectId: PersonalProjectId.make(row.projectId),
+        name: row.name,
+        state: row.state === "done" ? "done" : "dropped",
       }));
     });
 
@@ -613,6 +709,7 @@ const make = Effect.gen(function* () {
     listOpenForLead,
     list,
     history,
+    closeForArchivedChats,
     removeForLead,
     ownerAction,
     settle,
