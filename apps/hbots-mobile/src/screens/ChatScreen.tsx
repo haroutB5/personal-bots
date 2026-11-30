@@ -833,7 +833,7 @@ export function ChatScreen({
     noteScreenStage(threadId, "body", performance.now());
   }
   return (
-    <View ref={screenRef} style={[styles.screen, { paddingTop: insets.top }]}>
+    <View ref={screenRef} collapsable={false} style={[styles.screen, { paddingTop: insets.top }]}>
       <ServerUpdateBanner native={native} />
       {searchOpen ? (
         <View style={styles.searchHeader}>

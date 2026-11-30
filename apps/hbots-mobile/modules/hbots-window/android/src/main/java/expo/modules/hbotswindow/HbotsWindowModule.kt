@@ -1,6 +1,8 @@
 package expo.modules.hbotswindow
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
@@ -33,6 +35,14 @@ class HbotsWindowModule : Module() {
      * Back pops that screen here at once, with the screen's own slide, instead of waiting for
      * JS to handle Back and commit the pop. null hands Back to JS again.
      */
+    // A JS reload builds a new module: the old one's callback must not stay ahead of RN's.
+    OnDestroy {
+      val callback = backCallback
+      backCallback = null
+      backViewTag = null
+      if (callback != null) Handler(Looper.getMainLooper()).post { callback.remove() }
+    }
+
     Function("setNativeBack") { viewTag: Int? ->
       val activity = appContext.currentActivity as? ComponentActivity
       activity?.runOnUiThread { applyNativeBack(activity, viewTag) }
@@ -74,7 +84,9 @@ class HbotsWindowModule : Module() {
     val callback =
       existing
         ?: object : OnBackPressedCallback(false) {
-          override fun handleOnBackPressed() = onBack(activity, this)
+          // The activity of the moment, never the one this was made for: a recreated activity
+          // (font scale, locale) gets the same callback, and a dead one's dispatcher runs nothing.
+          override fun handleOnBackPressed() = onBack(this)
         }.also { backCallback = it }
     // The dispatcher runs the newest enabled callback first: add it again so it stays ahead of
     // React Native's own (which sends Back to JS).
@@ -83,7 +95,7 @@ class HbotsWindowModule : Module() {
     callback.isEnabled = true
   }
 
-  private fun onBack(activity: ComponentActivity, callback: OnBackPressedCallback) {
+  private fun onBack(callback: OnBackPressedCallback) {
     val at = SystemClock.uptimeMillis()
     val screen = backViewTag?.let { appContext.findView<View>(it) }?.let(::screenOf)
     val stack = screen?.container as? ScreenStack
@@ -97,7 +109,7 @@ class HbotsWindowModule : Module() {
       return
     }
     Log.i(BACK_TAG, "to js at $at")
-    activity.onBackPressedDispatcher.onBackPressed()
+    (appContext.currentActivity as? ComponentActivity)?.onBackPressedDispatcher?.onBackPressed()
   }
 
   private fun screenOf(view: View): Screen? {
