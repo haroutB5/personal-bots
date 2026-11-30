@@ -19,7 +19,7 @@ import {
   IconSearch,
   IconX,
 } from "../ui/icons";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Linking,
@@ -78,7 +78,7 @@ import { useRepliesStreamed } from "../chat/replySetting";
 import { useBatchedReplies } from "../chat/useBatchedReplies";
 import { useBotShells } from "../personal/useBotShells";
 import { holdChat, takeChatTap } from "../personal/chatOpenIntent";
-import { takeChatOpenReport } from "../personal/chatOpenPerf";
+import { noteScreenStage, takeChatOpenReport } from "../personal/chatOpenPerf";
 import { takeFirstOpenProcessStart } from "../personal/processStart";
 import { reportPerf } from "../crash/crashReporter";
 import { chatLoadRetryDelayMs } from "./chatLoadRetry";
@@ -207,6 +207,7 @@ export function ChatScreen({
   // eslint-disable-next-line react/purity -- open latency starts once per mount
   const openedAt = useRef(performance.now());
   const openLogged = useRef(false);
+  const openStagesNoted = useRef({ body: false, commit: false });
   const keyboard = useKeyboardInset();
   const [composerHeight, setComposerHeight] = useState(0);
   const [dockHeight, setDockHeight] = useState(36);
@@ -531,6 +532,12 @@ export function ChatScreen({
 
   const contextMessageId = useMemo(() => lastTurnStartMessageId(cards.items), [cards.items]);
 
+  useLayoutEffect(() => {
+    if (thread === null || openStagesNoted.current.commit) return;
+    openStagesNoted.current.commit = true;
+    noteScreenStage(threadId, "commit", performance.now());
+  });
+
   useEffect(() => {
     if (thread === null || openLogged.current) return;
     openLogged.current = true;
@@ -811,6 +818,14 @@ export function ChatScreen({
     );
   }
 
+  // A measurement of the first render with data; it does not change what is drawn.
+  // eslint-disable-next-line react-hooks/refs -- noted once per mount
+  if (thread !== null && !openStagesNoted.current.body) {
+    // eslint-disable-next-line react-hooks/refs -- noted once per mount
+    openStagesNoted.current.body = true;
+    // eslint-disable-next-line react/purity -- a measurement
+    noteScreenStage(threadId, "body", performance.now());
+  }
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       <ServerUpdateBanner native={native} />

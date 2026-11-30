@@ -60,6 +60,23 @@ export function noteListCommit(threadId: string, commit: ListCommit): void {
   listCommits.set(threadId, commit);
 }
 
+/**
+ * Stages of the chat screen's first render with data: when its own body finished (before its
+ * children render) and when its whole tree committed (its layout effect). Noted once per mount.
+ */
+interface ScreenStages {
+  bodyAt?: number;
+  commitAt?: number;
+}
+const screenStages = new Map<string, ScreenStages>();
+
+export function noteScreenStage(threadId: string, stage: "body" | "commit", at: number): void {
+  const stages = screenStages.get(threadId) ?? {};
+  if (stage === "body") stages.bodyAt = at;
+  else stages.commitAt = at;
+  screenStages.set(threadId, stages);
+}
+
 export function noteRequestStart(threadId: string, at: number, prefetched = false): void {
   requests.set(threadId, [...(requests.get(threadId) ?? []).slice(-3), { at, prefetched }]);
 }
@@ -106,9 +123,12 @@ export function takeChatOpenReport(
   const ownRequest = ownMark?.at;
   const listCommit = listCommits.get(threadId);
   const ownList = listCommit !== undefined && listCommit.at >= openedAt ? listCommit : undefined;
+  const stages = screenStages.get(threadId);
+  const ownStages = stages?.bodyAt !== undefined && stages.bodyAt >= openedAt ? stages : undefined;
   reads.delete(threadId);
   requests.delete(threadId);
   listCommits.delete(threadId);
+  screenStages.delete(threadId);
   // A copy that arrived after the request left was too late: the deadline had passed it over.
   const store: ChatOpenStore =
     ownRead?.hit === true && (ownRequest === undefined || ownRead.at <= ownRequest)
@@ -143,6 +163,21 @@ export function takeChatOpenReport(
     body.listMs = Math.round(ownList.ms);
     body.rows = ownList.rows;
   }
+  // Where the wait went: the screen's own render, its list's render and commit, the whole
+  // tree's commit, then the frame (`ms`).
+  let stageText = "";
+  if (ownStages?.bodyAt !== undefined) {
+    body.screenMs = Math.round(ownStages.bodyAt - openedAt);
+    stageText += ` screen-ms ${body.screenMs}`;
+    if (ownList !== undefined) {
+      body.listStartMs = Math.round(ownList.at - ownList.ms - openedAt);
+      stageText += ` list-start-ms ${body.listStartMs}`;
+    }
+    if (ownStages.commitAt !== undefined && ownStages.commitAt >= ownStages.bodyAt) {
+      body.commitMs = Math.round(ownStages.commitAt - openedAt);
+      stageText += ` commit-ms ${body.commitMs}`;
+    }
+  }
   if (write !== null) {
     body.writeMs = Math.round(write.ms);
     body.writeBytes = write.bytes;
@@ -153,7 +188,7 @@ export function takeChatOpenReport(
       tapAt === undefined ? "" : ` from-tap-ms ${body.fromTapMs}`
     }${ownList === undefined ? "" : ` list-ms ${body.listMs}`}${
       processStartAt === undefined ? "" : ` process-ms ${body.processToOpenMs}`
-    }`,
+    }${stageText}`,
     body,
   };
 }

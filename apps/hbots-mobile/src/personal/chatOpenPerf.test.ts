@@ -6,6 +6,7 @@ import {
   noteListCommit,
   noteRequestDone,
   noteRequestStart,
+  noteScreenStage,
   takeChatOpenReport,
 } from "./chatOpenPerf";
 
@@ -204,6 +205,26 @@ describe("chat open timings", () => {
     expect(takeChatOpenReport("t-list-tap", 5_200, 5_400, 5_100).line).toBe(
       "[perf] chat-open-ms 200 memory request-at-ms - from-tap-ms 300 list-ms 41",
     );
+  });
+
+  it("splits the open into the screen's render, its list and the whole commit (1.67.75)", () => {
+    noteScreenStage("t-stages", "body", 6_120);
+    noteListCommit("t-stages", { at: 6_500, ms: 300, rows: 24 });
+    noteScreenStage("t-stages", "commit", 6_560);
+
+    const report = takeChatOpenReport("t-stages", 6_000, 6_700, 5_990);
+
+    expect(report.line).toBe(
+      "[perf] chat-open-ms 700 memory request-at-ms - from-tap-ms 710 list-ms 300 screen-ms 120 list-start-ms 200 commit-ms 560",
+    );
+    expect(report.body).toMatchObject({ screenMs: 120, listStartMs: 200, commitMs: 560 });
+    // Taken: the next open of the chat starts clean.
+    expect(takeChatOpenReport("t-stages", 7_000, 7_100).line).not.toContain("screen-ms");
+  });
+
+  it("ignores screen stages older than the open", () => {
+    noteScreenStage("t-stages-old", "body", 100);
+    expect(takeChatOpenReport("t-stages-old", 6_000, 6_100).body).not.toHaveProperty("screenMs");
   });
 
   it("counts processToOpenMs from the press when one is known", () => {

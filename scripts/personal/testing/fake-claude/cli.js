@@ -12,6 +12,8 @@
 //   ASKQ   asks the owner a question (AskUserQuestion) and waits for the answer.
 //   BADCHOICES, CHOICESBUSY, CHOICES, CHOICES6, CHOICES7  replies that end with a choices block.
 //   LONGMSG  a long multi-paragraph reply.   SLOW<n>  works for n seconds, then answers.
+//   PERFDOC<k>  one long markdown report (tables, lists, code) at once; PERFLIVE<n>  a busy live turn
+//     of about n seconds: wrapping Bash steps and streamed markdown sections (the chat perf probe, 1.67.75).
 //   LATEQ<n>  stays silent for n seconds, then asks a choices question (a question that lands after the owner left).
 //   A message that arrives while a SLOW job runs is folded into it ("Folded in: ...", no result
 //   of its own) like the real CLI's steer, and every prompt reports command_lifecycle frames
@@ -241,6 +243,50 @@ const streamAssistantText = (id, text) => {
     });
   }
   streamEvent({ type: "content_block_stop", index: 0 });
+};
+// A long bot report for the chat perf probe (PERFDOC, PERFLIVE): `sections` sections of a
+// heading, a paragraph with bold, inline code and a link, a list, an 8-row table, and every
+// other section a code block. Deterministic for a given seed.
+const perfReport = (seed, sections) => {
+  const places = [
+    "Kings Cross",
+    "Victoria",
+    "EC2A 4EG",
+    "Hoxton",
+    "Bank",
+    "Waterloo",
+    "Euston",
+    "Angel",
+  ];
+  const parts = [`Report ${seed}: what the run found, step by step.`];
+  for (let s = 0; s < sections; s += 1) {
+    const n = seed * 7 + s;
+    parts.push(
+      `## ${s + 1}. Live plans from 51.51${n % 10},-0.14${n % 7}`,
+      `The **nonsense query** takes nearly ${(n % 6) + 2} s to fail; the time is spent in \`lookup.ts\` on the outside service, and the [gate log](https://example.com/run/${n}) shows the same wait on every retry. Still open from before: copying the cable \`.prg\` to the watch and uploading the \`.iq\` beta.`,
+      [
+        `- **Search:** debounce it to roughly ${300 + (n % 5) * 50} ms after the last key, with only one request at a time.`,
+        `- **Recents:** the last ${(n % 4) + 3} destinations are stored on the watch, shown first when search opens.`,
+        `- **Typing on the phone:** the existing "Send to Watch" page also lets him type on his phone.`,
+        `- Files are in \`round${(n % 5) + 1}/\` and \`dist/watch-${n}.prg\`.`,
+      ].join("\n"),
+      [
+        "| To | Result | Time |",
+        "| --- | --- | --- |",
+        ...places.map(
+          (place, i) =>
+            `| "${place}" | ${i % 4 === 3 ? "404 no_route after" : "200,"} ${place} ${i % 2 === 0 ? "International" : "same station"} | ${((n + i) % 9) + 1}.${i} s |`,
+        ),
+      ].join("\n"),
+    );
+    if (s % 2 === 0) {
+      parts.push(
+        `\`\`\`bash\nuntil [ -f /home/harout/Claude/AI/_wt/gates-perf/run-${n}/done ]; do sleep 1; done\ntail -n 40 /home/harout/Claude/AI/_wt/gates-perf/run-${n}/log.txt\n\`\`\``,
+      );
+    }
+  }
+  parts.push(`Those are yours. End of report ${seed}.`);
+  return parts.join("\n\n");
 };
 const assistant = (text, stop = "end_turn") => {
   const id = `msg_${NodeCrypto.randomUUID()}`;
@@ -796,6 +842,136 @@ Text after the placeholder.
       `A wide code block:\n\n${fence}bash\nkubectl get pods --namespace production --output wide --watch --selector app=hbots-release-runner,team=dev\ngit log --format='%h %an %ad %s' --date=iso --since='3 weeks ago' --author=harout_b5@live.com\n${fence}\n`,
     );
     finish("ok", false);
+    return;
+  }
+  // PERFDOC<k> (1.67.75 chat perf probe): one long markdown reply at once, the shape of a real
+  // bot's report (headings, bold, inline code, lists, two tables, a code block), so a seeded chat
+  // weighs what Harout's long chats weigh. <k> varies the words, so no two replies are equal.
+  const perfDoc = text.match(/PERFDOC(\d+)/);
+  if (perfDoc) {
+    const reply = perfReport(Number(perfDoc[1]), 3);
+    assistant(reply);
+    log(`perf doc ${perfDoc[1]}: ${reply.length} chars`);
+    finish("ok", false);
+    return;
+  }
+  // PERFLIVE<n> (1.67.75 chat perf probe): a busy live turn of about n seconds, like a long agent
+  // run. Each step is a Bash tool call with a long description (the header's "Running: …" line,
+  // long enough to wrap at 360 dp) and a long command (the live work row) for 2.5 s, then a
+  // markdown section streamed in 40 ms deltas for 3 s ("Writing reply…"), so the header flips
+  // between a long and a short status and the chat takes a delta every 40 ms the whole time. The
+  // last 6 s stream the final report.
+  const perfLive = text.match(/PERFLIVE(\d+)/);
+  if (perfLive) {
+    const total = Number(perfLive[1]) * 1000;
+    const stepsUntil = Date.now() + total - 6000;
+    let step = 0;
+    const streamText = (answer, ms, stop, done) => {
+      const id = `msg_${NodeCrypto.randomUUID()}`;
+      startAssistantMessage(id);
+      streamEvent({
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "" },
+      });
+      const every = 40;
+      const size = Math.max(8, Math.ceil(answer.length / Math.max(1, Math.floor(ms / every))));
+      let at = 0;
+      const timer = setInterval(() => {
+        streamEvent({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: answer.slice(at, at + size) },
+        });
+        at += size;
+        if (at < answer.length) return;
+        clearInterval(timer);
+        streamEvent({ type: "content_block_stop", index: 0 });
+        out({
+          type: "assistant",
+          session_id: sessionId,
+          uuid: NodeCrypto.randomUUID(),
+          parent_tool_use_id: null,
+          message: {
+            id,
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-5-5",
+            content: [{ type: "text", text: answer }],
+            stop_reason: stop,
+            usage: { input_tokens: 10, output_tokens: 5 },
+          },
+        });
+        done();
+      }, every);
+    };
+    const runStep = () => {
+      if (Date.now() >= stepsUntil) {
+        const answer = perfReport(1000 + step, 4);
+        streamText(answer, 6000, "end_turn", () => {
+          log(`perf live: ${step} steps, ${answer.length} chars in the final report`);
+          finish("ok", false);
+        });
+        return;
+      }
+      step += 1;
+      const toolId = `toolu_${NodeCrypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
+      const toolMessage = `msg_${NodeCrypto.randomUUID()}`;
+      startAssistantMessage(toolMessage);
+      out({
+        type: "assistant",
+        session_id: sessionId,
+        uuid: NodeCrypto.randomUUID(),
+        parent_tool_use_id: null,
+        message: {
+          id: toolMessage,
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-5-5",
+          content: [
+            {
+              type: "tool_use",
+              id: toolId,
+              name: "Bash",
+              input: {
+                command: `until [ -f /home/harout/Claude/AI/_wt/gates-perf/run-${step}/done ]; do sleep 1; done; tail -n 40 /home/harout/Claude/AI/_wt/gates-perf/run-${step}/log.txt`,
+                description:
+                  step % 2 === 1
+                    ? `Wait for frames through the tube ride and the gate log, step ${step}`
+                    : `Check the gate log and the frame counts for step ${step}`,
+              },
+            },
+          ],
+          stop_reason: "tool_use",
+          usage: { input_tokens: 10, output_tokens: 5 },
+        },
+      });
+      setTimeout(() => {
+        out({
+          type: "user",
+          session_id: sessionId,
+          uuid: NodeCrypto.randomUUID(),
+          parent_tool_use_id: null,
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: toolId,
+                content: `step ${step} ok`,
+                is_error: false,
+              },
+            ],
+          },
+        });
+        const section = perfReport(500 + step, 1)
+          .split("\n\n")
+          .slice(1, 4)
+          .join("\n\n");
+        streamText(section, 3000, "tool_use", runStep);
+      }, 2500);
+    };
+    runStep();
     return;
   }
   // LONGREPLY<n> / LONGPLAIN<n> (1.67.73, replies in one go): a long answer streamed over n
