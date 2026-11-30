@@ -164,14 +164,23 @@ function offsets(cut: number, shapeLength: number, phase: number): number[] {
   return out;
 }
 
+const SECRET_LENGTHS = [12, 700] as const;
+const SHAPE_GROUPS = 3;
+
+interface SweepCase {
+  readonly label: string;
+  readonly text: string;
+  readonly secret: string;
+  readonly length: number;
+  readonly group: number;
+}
+
 /** The sweep's cases: every shape, a short and a long secret, the fillers in turn. */
-function sweepCases(
-  cut: number,
-): ReadonlyArray<{ readonly label: string; readonly text: string; readonly secret: string }> {
+function sweepCases(cut: number): ReadonlyArray<SweepCase> {
   const random = seeded(12_345);
   const fillers = Object.entries(FILLERS);
-  const out: Array<{ readonly label: string; readonly text: string; readonly secret: string }> = [];
-  for (const [lengthIndex, length] of [12, 700].entries()) {
+  const out: SweepCase[] = [];
+  for (const [lengthIndex, length] of SECRET_LENGTHS.entries()) {
     for (const [index, shape] of shapes(length, random).entries()) {
       const [name, filler] = fillers[(index + lengthIndex) % fillers.length]!;
       for (const before of offsets(cut, shape.text.length, index)) {
@@ -181,6 +190,8 @@ function sweepCases(
           label: `${shape.name}/${name}/${String(length)} at ${String(before)}`,
           text: `${head}${shape.text} ${filler(MASK_CUT_MARGIN_CHARS + 64)}`,
           secret: shape.secret,
+          length,
+          group: index % SHAPE_GROUPS,
         });
       }
     }
@@ -188,16 +199,42 @@ function sweepCases(
   return out;
 }
 
+const casesByCut = new Map<number, ReadonlyArray<SweepCase>>();
+const casesFor = (cut: number) => {
+  let cases = casesByCut.get(cut);
+  if (cases === undefined) casesByCut.set(cut, (cases = sweepCases(cut)));
+  return cases;
+};
+
+// One test per surface, secret length and third of the shapes, so each stays well inside
+// the gate's 5 s timeout on a loaded machine.
+const SWEEP_PARTS = SURFACES.flatMap((surface) =>
+  SECRET_LENGTHS.flatMap((length) =>
+    Array.from({ length: SHAPE_GROUPS }, (_, group) => ({
+      name: `${surface.name}, a ${String(length)}-character secret, shapes ${String(group + 1)}/${String(SHAPE_GROUPS)}`,
+      surface,
+      length,
+      group,
+    })),
+  ),
+);
+
 describe("no cut shows a secret (the review's sweep, in small)", () => {
-  it.each(SURFACES)("$name", (surface) => {
-    const cases = sweepCases(surface.cut);
+  it.each(SWEEP_PARTS)("$name", ({ surface, length, group }) => {
+    const cases = casesFor(surface.cut).filter(
+      (sweep) => sweep.length === length && sweep.group === group,
+    );
     const leaks: string[] = [];
     for (const { label, text, secret } of cases) {
       const piece = leakedPiece(surface.show(text), secret);
       if (piece !== null && leaks.length < 5) leaks.push(`${label}: ${piece}`);
     }
     expect(leaks).toEqual([]);
-    expect(cases.length).toBeGreaterThan(1_200);
+    expect(cases.length).toBeGreaterThan(150);
+  });
+
+  it("covers every surface with more than 1,200 cases", () => {
+    for (const surface of SURFACES) expect(casesFor(surface.cut).length).toBeGreaterThan(1_200);
   });
 });
 
