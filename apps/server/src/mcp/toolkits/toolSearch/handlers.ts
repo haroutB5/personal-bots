@@ -50,19 +50,7 @@ export const layer = McpToolAccess.toLayer(ToolSearchToolkit, {
           message: `Tool '${name}' requires the '${missingCapability}' capability.`,
         });
       }
-      if (
-        scope.personalBot !== undefined &&
-        !McpToolExposure.isToolListedForPersonalBot(
-          name,
-          scope.personalBot,
-          McpToolExposure.personalBotListingOptions(scope.capabilities),
-        )
-      ) {
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: `Tool '${name}' is not available to this bot.`,
-        });
-      }
+      yield* McpToolExposure.refuseUnlistedPersonalTool(scope, name);
       const exposure = yield* McpToolExposure.McpToolExposure;
       const isReadOnlyMode =
         scope.client?.access === "read-only" ||

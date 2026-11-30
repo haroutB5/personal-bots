@@ -9,6 +9,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { describe, expect, it } from "@effect/vitest";
+import { Tool } from "effect/ai";
 import { ANTIGRAVITY_DEFAULT_MODEL, ProviderInstanceId } from "@t3tools/contracts";
 import {
   t3AcpPromptWithInstructions,
@@ -21,8 +22,9 @@ import {
 } from "@t3tools/provider-core/server/runtimeInstructions";
 
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import { advertisedJsonSchema } from "../mcp/advertisedJsonSchema.ts";
 import { ADVERTISED_TOOLKITS } from "../mcp/advertisedTools.ts";
-import { toolNamesRegisteredBy } from "../mcp/mcpRegistrations.ts";
+import { toolkitsRegisteredBy, toolNamesRegisteredBy } from "../mcp/mcpRegistrations.ts";
 import type { McpPersonalBotScope } from "../mcp/McpInvocationContext.ts";
 import {
   personalVisibleToolNames,
@@ -244,6 +246,12 @@ const namedTools = (text: string): ReadonlyArray<string> => {
   ];
 };
 
+/** The built-ins a bot's Claude session does not get that `text` names. */
+const namesDisallowedBuiltIns = (text: string): ReadonlyArray<string> =>
+  PERSONAL_BOT_DISALLOWED_TOOLS.filter((name) =>
+    new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(text),
+  );
+
 /** Names `visibility` would be wrong to be told about. */
 const unlistable = (names: ReadonlyArray<string>, visibility: PersonalToolVisibility) => {
   const visible = personalVisibleToolNames(visibility).filter(
@@ -301,19 +309,50 @@ describe("personal tool registrations", () => {
 
   // 1.67.73 takes these built-ins away from a bot's Claude session (personalContextBudget.ts),
   // so no bot prompt may name one, not even to say "don't": e.g. a reminder is create_routine,
-  // never CronCreate.
+  // never CronCreate. Each prompt must be the bot's whole prompt (its own instructions and
+  // the app rule that names create_routine), so an empty or cut one cannot pass (review of
+  // 32a41959ab68).
   it.each(
     CASES.map(
       (entry) =>
         [`${entry.kind} device=${entry.hasDevice} browser=${entry.hasPreview}`, entry] as const,
     ),
   )("names no disallowed built-in in a %s bot's prompt, for any provider", (_label, entry) => {
-    const problems = Object.entries(promptsFor(entry)).flatMap(([provider, text]) =>
-      PERSONAL_BOT_DISALLOWED_TOOLS.filter((name) =>
-        new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(text),
-      ).map((name) => `${provider}: ${name}`),
+    const prompts = Object.entries(promptsFor(entry));
+    expect(prompts.length).toBeGreaterThanOrEqual(5);
+    for (const [provider, text] of prompts) {
+      expect({ provider, persona: text.includes("Be brief.") }).toEqual({
+        provider,
+        persona: true,
+      });
+      expect({ provider, routine: text.includes("create_routine") }).toEqual({
+        provider,
+        routine: true,
+      });
+    }
+    const problems = prompts.flatMap(([provider, text]) =>
+      namesDisallowedBuiltIns(text).map((name) => `${provider}: ${name}`),
     );
     expect(problems).toEqual([]);
+  });
+
+  it("names no disallowed built-in in any tool the server lists", () => {
+    const toolkits = toolkitsRegisteredBy(McpHttpServer.layerRegistrations);
+    const tools = toolkits.flatMap((toolkit) => Object.values(toolkit.tools));
+    expect(new Set(tools.map((tool) => tool.name)).size).toBe(SERVED.length);
+    const problems = tools.flatMap((tool) => {
+      const description = Tool.getDescription(tool) ?? "";
+      expect({ tool: tool.name, described: description.length > 0 }).toEqual({
+        tool: tool.name,
+        described: true,
+      });
+      const listed = JSON.stringify({ description, inputSchema: advertisedJsonSchema(tool) });
+      return namesDisallowedBuiltIns(listed).map((name) => `${tool.name}: ${name}`);
+    });
+    expect(problems).toEqual([]);
+    expect(namesDisallowedBuiltIns(TOOL_SEARCH_DESCRIPTION)).toEqual([]);
+    // The check itself finds one.
+    expect(namesDisallowedBuiltIns("Use CronCreate for a reminder.")).toEqual(["CronCreate"]);
   });
 
   it("names in tool_search's description only tools the widest bot can list", () => {

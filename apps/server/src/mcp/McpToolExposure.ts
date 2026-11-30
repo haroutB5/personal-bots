@@ -170,6 +170,32 @@ export const isToolListedForPersonalBot = (
   return true;
 };
 
+/**
+ * A bot session refused a tool it does not list, with tool_call's error. Called at call
+ * time for t3_background_wait, which a session capability gates; other hidden tools stay
+ * listing-only, and device and preview tools check their own capability when they run.
+ */
+export const refuseUnlistedPersonalTool = (
+  scope: {
+    readonly personalBot?: McpPersonalBotScope | undefined;
+    readonly capabilities: ReadonlySet<McpCapability>;
+  },
+  toolName: string,
+): Effect.Effect<void, OrchestratorMcpFailure> =>
+  scope.personalBot === undefined ||
+  isToolListedForPersonalBot(
+    toolName,
+    scope.personalBot,
+    personalBotListingOptions(scope.capabilities),
+  )
+    ? Effect.void
+    : Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `Tool '${toolName}' is not available to this bot.`,
+        }),
+      );
+
 export const isPersonalBotDirectTool = (toolName: string, bot: McpPersonalBotScope): boolean =>
   PERSONAL_BOT_DIRECT_TOOLS.has(toolName) ||
   (bot.isGroup && GROUP_CHAT_ONLY_MCP_TOOLS.has(toolName)) ||

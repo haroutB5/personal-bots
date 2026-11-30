@@ -58,6 +58,12 @@ import * as McpToolExposure from "./McpToolExposure.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
@@ -2267,6 +2273,163 @@ it.effect(
         }
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+// Review of 32a41959ab68: listing-only hiding let a bot that is not Claude call
+// t3_background_wait directly. It now gets tool_call's error, directly and through tool_call.
+it.effect("refuses t3_background_wait to a bot whose session does not list it, when called", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const scopeFor = (
+        token: string,
+        personalBot: McpInvocationContext.McpPersonalBotScope | undefined,
+        capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
+      ): McpInvocationContext.McpThreadInvocationScope => ({
+        environmentId,
+        requestNamespace: token,
+        thread: {
+          threadId: ThreadId.make(`thread-${token}`),
+          providerSessionId: token,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        capabilities: new Set(capabilities),
+        issuedAt: 1,
+        ...(personalBot === undefined ? {} : { personalBot }),
+      });
+      // The session's capability is what counts: ProviderSessionManager gives
+      // "background-wait" to a Claude session only.
+      const member = { isLead: false, isGroup: false };
+      const scopes = new Map([
+        ["codexBot", scopeFor("codexBot", member, ["orchestration", "bots", "personal"])],
+        [
+          "claudeBot",
+          scopeFor("claudeBot", member, ["orchestration", "bots", "personal", "background-wait"]),
+        ],
+        ["codexThread", scopeFor("codexThread", undefined, ["orchestration"])],
+      ]);
+      const waited: Array<string> = [];
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        Layer.mergeAll(
+          McpHttpServer.toolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer),
+          McpHttpServer.layerToolSearch,
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: (threadId) =>
+              Effect.succeed(McpToolAccessTestkit.liveThreadShell(threadId)),
+            awaitBackgroundTasks: (input) =>
+              Effect.sync(() => {
+                waited.push(input.threadId);
+                return { matched: input.taskIds, unmatched: [] };
+              }),
+          }),
+        ),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({}),
+            Layer.mock(ThreadMetadataMcpService.ThreadMetadataMcpService)({}),
+            Layer.mock(PeerForwarding.PeerForwarding)({}),
+            Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+            Layer.mock(PeerLinks.PeerLinks)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              resolve: (token) => Effect.succeed(scopes.get(token)),
+            }),
+          ),
+        ),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const call = (token: string, name: string, args: object) =>
+        Effect.gen(function* () {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${token}`,
+          };
+          const initialize = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+          const response = yield* httpClient.post("/mcp", {
+            headers: {
+              ...headers,
+              "mcp-session-id": initialize.headers["mcp-session-id"]!,
+              "mcp-protocol-version": "2025-06-18",
+            },
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 2,
+                method: "tools/call",
+                params: { name, arguments: args },
+              }),
+              "application/json",
+            ),
+          });
+          const text = yield* response.text;
+          const message = text
+            .split("\n")
+            .filter((line) => line.startsWith("data: ") || line.startsWith("{"))
+            .map(
+              (line) =>
+                JSON.parse(line.replace(/^data: /u, "")) as {
+                  id?: number;
+                  result?: {
+                    isError?: boolean;
+                    content?: ReadonlyArray<{ text?: string }>;
+                    structuredContent?: unknown;
+                  };
+                },
+            )
+            .find((entry) => entry.id === 2);
+          const result = message?.result;
+          return {
+            isError: result?.isError === true,
+            body:
+              result?.isError === true
+                ? decodeJsonText(result.content?.[0]?.text ?? "")
+                : result?.structuredContent,
+          };
+        });
+      const refused = {
+        isError: true,
+        body: expect.objectContaining({
+          code: "capability_denied",
+          message: "Tool 't3_background_wait' is not available to this bot.",
+        }),
+      };
+      const args = { taskIds: ["task-1"] };
+      expect(yield* call("codexBot", "t3_background_wait", args)).toEqual(refused);
+      expect(
+        yield* call("codexBot", "tool_call", { name: "t3_background_wait", arguments: args }),
+      ).toEqual({
+        isError: true,
+        body: expect.objectContaining({
+          code: "capability_denied",
+          message: "Tool 't3_background_wait' is not available to this bot.",
+        }),
+      });
+      expect(waited).toEqual([]);
+      // A bot with the capability (Claude), and a thread that is no bot, reach the wait.
+      expect(yield* call("claudeBot", "t3_background_wait", args)).toEqual({
+        isError: false,
+        body: { matched: ["task-1"], unmatched: [] },
+      });
+      expect(yield* call("codexThread", "t3_background_wait", args)).toEqual({
+        isError: false,
+        body: { matched: ["task-1"], unmatched: [] },
+      });
+      expect(waited).toEqual(["thread-claudeBot", "thread-codexThread"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("McpToolExposure raises MAX_SESSIONS to 1024 and refreshes LRU recency on isListed", () =>
