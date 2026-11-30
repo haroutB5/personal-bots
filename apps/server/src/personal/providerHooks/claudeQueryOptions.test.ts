@@ -51,6 +51,40 @@ const input = (model: string) => ({
 });
 
 describe("personalClaudeQueryOptions", () => {
+  it("takes the session-only schedulers and app-only built-ins away from a bot, never from other threads (1.67.73)", () => {
+    const blocked = [
+      "CronCreate",
+      "CronList",
+      "CronDelete",
+      "ScheduleWakeup",
+      "RemoteTrigger",
+      "PushNotification",
+      "EnterWorktree",
+      "ExitWorktree",
+      "SendToProject",
+      "SendToProjectContext",
+      "DesignSync",
+    ];
+    const bot = withSwitches({}, () => personalClaudeQueryOptions(input("claude-sonnet-5-5")));
+    for (const name of blocked) expect(bot.disallowedTools).toContain(name);
+    // Plan mode can be set on a bot's thread, and ExitPlanMode is the only way out of it.
+    for (const name of [
+      "Monitor",
+      "TaskStop",
+      "SendMessage",
+      "ListAgents",
+      "EnterPlanMode",
+      "ExitPlanMode",
+    ]) {
+      expect(bot.disallowedTools).not.toContain(name);
+    }
+    // A thread that is not a personal bot's keeps every built-in.
+    const other = withSwitches({}, () =>
+      personalClaudeQueryOptions({ ...input("claude-sonnet-5-5"), personalBot: false }),
+    );
+    expect(other.disallowedTools).toBeUndefined();
+  });
+
   it("registers the Read guard by default and drops it with PERSONAL_READ_LARGE_GUARD=off", () => {
     const on = withSwitches({}, () => personalClaudeQueryOptions(input("claude-sonnet-5-5")));
     expect(on.hooks?.PreToolUse?.[0]?.matcher).toBe("Read");

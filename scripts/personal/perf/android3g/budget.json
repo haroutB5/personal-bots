@@ -1,5 +1,5 @@
 {
-  "about": "Ceilings on the medians of scripts/personal/perf/android3g/run.sh (phone-side slow 3G: 384 kbit/s each way, 400 ms round trip). Seeded from the 1.67.71 after runs (qa/hbots-16771/3g/after-phone/3g-20261129T095313Z) as p75 x (1 + headroom) + slack. Times: 20% + 0.1 s; bytes: 10% + 4 KB. Only --ratchet lowers them; raising one needs Harout's OK.",
+  "about": "Ceilings on the medians of scripts/personal/perf/android3g/run.sh (phone-side slow 3G: 384 kbit/s each way, 400 ms round trip). Seeded from the 1.67.71 after runs (qa/hbots-16771/3g/after-phone/3g-20261129T095313Z) as p75 x (1 + headroom) + slack. Times: 20% + 0.1 s; bytes: 10% + 4 KB. Only --ratchet lowers them; raising one needs Harout's OK. Since 1.67.73 (replies in one go) send.first_words_s is the bot's first line drawn under my message or as the chat's live line, not only a streamed bubble.",
   "headroom": 0.2,
   "budgets": {
     "cold.usable_s": {
@@ -63,6 +63,7 @@
       "slack": 0.1
     },
     "send.first_words_s": {
+      "means": "the bot's first words drawn in the chat: a streamed bubble, or (replies in one go, 1.67.73+) its live line",
       "max": 1.34,
       "headroom": 0.2,
       "slack": 0.1

@@ -3,6 +3,7 @@ import { pendingTidyChanges } from "@hbots/personal-client/memory/presentation";
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
 
+import { saveReplySetting, useRepliesStreamed } from "../chat/replySetting";
 import type { NativePersonal } from "../personal/nativePersonalClient";
 import { tokens } from "../shell/tokens";
 import { NameSheet } from "./NameSheet";
@@ -54,6 +55,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
   const [nameOpen, setNameOpen] = useState(false);
 
   const shared = sharedPreferencesOf(profile.data);
+  const repliesStreamed = useRepliesStreamed();
   const archiveOn = autoArchiveEnabled(profile.data);
   const archiveMinutes = autoArchiveMinutes(profile.data);
   const [archiveDraft, setArchiveDraft] = useState(autoArchiveFieldValue(archiveMinutes));
@@ -180,6 +182,18 @@ export function SettingsScreen(props: SettingsScreenProps) {
               void setProfile({ environmentId, input: { showToolSteps: next } }).then((result) =>
                 setProfileError(result._tag === "Success" ? null : "Couldn't save the setting."),
               );
+            }}
+          />
+        );
+      case "chat.repliesStreamed":
+        return (
+          <ToggleRow
+            key={id}
+            title="Show replies as they're written"
+            hint="Off: a bot's reply arrives in one go when it is done, and what it is doing shows in the status line. On: replies appear paragraph by paragraph."
+            value={repliesStreamed}
+            onValueChange={(next) => {
+              void saveReplySetting(next);
             }}
           />
         );

@@ -15,19 +15,376 @@ export const PERSONAL_PROGRESS_NOTE_MAX_CHARS = 120;
 
 const HIDDEN = "[hidden]";
 
-/** Runs that look like a credential. Blanked before the line is trimmed. */
-const SECRET_LIKE: ReadonlyArray<RegExp> = [
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi,
-  /\bPB_SECRET_[A-Z0-9_]+\s*[=:]\s*\S+/g,
-  /\b(?:password|passwd|pwd|secret|token|api[_-]?key|authorization)\b\s*[=:]\s*\S+/gi,
-  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/g,
-  /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{30,}/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g,
-  // A long unbroken run of key characters: a hash, a token, base64.
-  /[A-Za-z0-9+/_-]{40,}={0,2}/g,
+/**
+ * A value after `=` or `:`: a quoted string, or a run up to the next space, quote or
+ * separator. `[hidden]` itself is such a run, so masking twice changes nothing. A quoted
+ * string may span lines (KEY="line1⏎line2"); in double quotes and in a shell's ANSI-C quotes
+ * ($'s3cret pass') a backslash escapes the next character, so "ab\"cd efgh" is one value.
+ * Single quotes escape nothing, as in a shell. The alternatives never overlap, so a long or
+ * unclosed quote costs one pass.
+ */
+const VALUE = String.raw`(?:\$'(?:[^'\\]|\\[^])*'|\$?"(?:[^"\\]|\\[^])*"|'[^']*'|[^\s"',;&|]+)`;
+
+/** Words that name a credential, inside a longer name too (DB_PASSWORD, X-Api-Key). */
+const SECRET_WORD = String.raw`(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|credentials?|cookie|session[_-]?id)`;
+
+/**
+ * A short token still looks like one: a digit, `_`, `+`, `/` or `=` in it, or a capital
+ * after its first letter. "Bearer of bad news" and "Basic Authentication" read as words.
+ */
+const tokenish = (chars: string) => String.raw`(?=[${chars}]*?(?:[0-9_+/=]|(?<=[${chars}])[A-Z]))`;
+const BEARER_CHARS = String.raw`A-Za-z0-9._~+/\-`;
+const BASIC_CHARS = String.raw`A-Za-z0-9+/`;
+
+interface SecretPattern {
+  readonly pattern: RegExp;
+  /** Keep the named group `keep` in front of the marker ("--token [hidden]"). */
+  readonly keepPrefix?: true;
+  /** A match this says is ordinary text stays as it is. */
+  readonly unless?: (match: string) => boolean;
+  /** With `keepPrefix`: a quoted value keeps its quotes ("password": "[hidden]"), so JSON stays JSON. */
+  readonly keepQuotes?: true;
+  /** Rewrites the whole match itself (for a command whose password is a positional word). */
+  readonly rewrite?: (match: string) => string;
+}
+
+const isUpper = (code: number) => code >= 65 && code <= 90;
+const isLower = (code: number) => code >= 97 && code <= 122;
+const isDigit = (code: number) => code >= 48 && code <= 57;
+
+/** Digits, a short hex id (a commit, a release, a uuid's group), or a compact time (20261129T190814Z). */
+const ID_WORD = /^(?:[0-9]+|[0-9a-f]{1,12}|[0-9]{8}T[0-9]{4,6}Z?)$/;
+
+/**
+ * Whether `text[from, to)`, one word of a path part (between `-` and `_`), reads as a name:
+ * up to three characters (v8a, _wt), an id word, or letters with at most one digit run of up
+ * to four (t3code, S3Control, arm64) whose humps run three letters or so (hbots, Claude,
+ * personalProgressNote, XMLHttpRequest, README). A hump is what /[A-Z]+(?![a-z])|[A-Z]?[a-z]+/
+ * takes: personal, Progress, Note; XML, Http. Random base64 fails: digits all through it, and
+ * humps a letter or two apart. One pass, no allocation past the id test: the phone runs it on
+ * every path a work row or an approval card shows.
+ */
+function isNameWord(text: string, from: number, to: number): boolean {
+  if (to - from <= 3 || ID_WORD.test(text.slice(from, to))) return true;
+  let digitRuns = 0;
+  let letters = 0;
+  let humps = 0;
+  let at = from;
+  while (at < to) {
+    if (isDigit(text.charCodeAt(at))) {
+      const start = at;
+      while (at < to && isDigit(text.charCodeAt(at))) at += 1;
+      digitRuns += 1;
+      if (digitRuns > 1 || at - start > 4) return false;
+      continue;
+    }
+    const start = at;
+    let runHumps = 0;
+    while (at < to) {
+      const code = text.charCodeAt(at);
+      if (isLower(code)) {
+        runHumps += 1;
+        while (at < to && isLower(text.charCodeAt(at))) at += 1;
+      } else if (isUpper(code)) {
+        const capitals = at;
+        while (at < to && isUpper(text.charCodeAt(at))) at += 1;
+        // "XMLHttp": XML is a hump, H starts the next; "README" at the end is one hump.
+        if (at < to && isLower(text.charCodeAt(at))) {
+          runHumps += at - capitals >= 2 ? 2 : 1;
+          while (at < to && isLower(text.charCodeAt(at))) at += 1;
+        } else {
+          runHumps += 1;
+        }
+      } else {
+        break;
+      }
+    }
+    if (at === start) return false;
+    const length = at - start;
+    if (length >= 3 && runHumps > 1 && length / runHumps < 3) return false;
+    letters += length;
+    humps += runHumps;
+  }
+  return humps <= 1 || letters / humps >= 2.5;
+}
+
+/**
+ * A long run that is a path (cd /home/me/repo/apps/x, -- packages/a/src/file, a link's
+ * /api/v1/users/42/settings, routes/+page): two or more parts between `/`, each made of
+ * name words. `=` padding, a `+` inside a part, a part of 40 characters or more, or any
+ * part that does not read as names keeps the whole run hidden, so base64 with a `/` in it
+ * is still a token. Checked against this repo's 9,177 long paths (0.7% still hidden) and
+ * random base64 with a `/` and no `+` (5 shown in 100,000).
+ */
+function isPlainPath(run: string): boolean {
+  let parts = 0;
+  let at = 0;
+  while (at < run.length) {
+    const code = run.charCodeAt(at);
+    if (code === 61) return false; // `=`
+    if (code === 47) {
+      at += 1; // `/`
+      continue;
+    }
+    // One part. A `+` after a `/` is a route file's (SvelteKit's +page); one anywhere else,
+    // the run's first character too, is base64.
+    if (code === 43 && at === 0) return false;
+    const start = code === 43 ? at + 1 : at;
+    let end = start;
+    while (end < run.length && run.charCodeAt(end) !== 47) {
+      const inner = run.charCodeAt(end);
+      if (inner === 43 || inner === 61) return false;
+      end += 1;
+    }
+    if (end - start >= 40) return false;
+    parts += 1;
+    let word = start;
+    for (let index = start; index <= end; index += 1) {
+      const inner = index < end ? run.charCodeAt(index) : 45;
+      if (inner === 45 || inner === 95) {
+        if (!isNameWord(run, word, index)) return false;
+        word = index + 1;
+      }
+    }
+    at = end;
+  }
+  return parts >= 2;
+}
+
+/**
+ * `htpasswd` with its batch password hidden: with a `-b` flag the password is the third word
+ * after the flags (file, user, password), or the second with `-n` (no file). Without `-b`
+ * it prompts, and the line stays as it is.
+ */
+function hideHtpasswdPassword(command: string): string {
+  const words = command.split(/([ \t]+)/u);
+  let flags = "";
+  let positional = 0;
+  let batch: number | null = null;
+  for (let index = 2; index < words.length; index += 2) {
+    const word = words[index]!;
+    if (positional === 0 && word.startsWith("-") && word.length > 1) {
+      flags += word.slice(1);
+      continue;
+    }
+    if (batch === null) {
+      if (!flags.includes("b")) return command;
+      batch = flags.includes("n") ? 2 : 3;
+    }
+    positional += 1;
+    if (positional === batch) {
+      words[index] = HIDDEN;
+      return words.join("");
+    }
+  }
+  return command;
+}
+
+/**
+ * A header name that carries a credential, read whole: its last part (Session-Id and
+ * Signature-256 count as one) is a credential word. Authorization, Proxy-Authorization,
+ * Cookie, Set-Cookie, X-Api-Key, Api-Key, X-Auth-Token, X-Auth, X-Amz-Security-Token,
+ * X-Hub-Signature-256, X-Session-Id, Private-Token. X-Key-Id, X-Pass-Through and
+ * X-Forwarded-Pass end in other words, so they stay readable (review of 96f7c6884cd0).
+ */
+const HEADER_SECRET_NAME = String.raw`(?:[A-Za-z0-9]+-){0,8}(?:authorization|auth|authtoken|accesstoken|token|secret|password|passwd|passphrase|apikey|key|session(?:-?id)?|signature(?:-[0-9]+)?|credentials?|cookie)`;
+
+/** Where a header flag's value starts: -H "…", -H"…", --header "…", --header="…". */
+const HEADER_FLAG = String.raw`(?<![\w-])(?:-H|--header)\s*=?\s*`;
+
+/** Where a command's words run on: up to the next `;`, `&`, `|` or line, 200 at most. */
+const SAME_COMMAND = String.raw`[^\n;&|]{0,200}?`;
+
+/**
+ * Runs that look like a credential, blanked before a line is trimmed. Order matters: the
+ * forms that keep a readable prefix (a link's scheme, a flag, a query name) run before the
+ * broad `NAME=value` rule.
+ */
+const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
+  // A link's user and password: https://[hidden]@host. The scheme starts a run (and is
+  // short), so a long dotted run is read once, not again from each of its letters.
+  {
+    pattern: /(?<keep>(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/?#@'"`<>]+(?=@)/gi,
+    keepPrefix: true,
+  },
+  // A header given to curl or wget whose name is a credential's: the whole value up to the
+  // quote that closes the header, since one can hold spaces and the other quote
+  // (-H "Authorization: Bearer a'b c", -H 'Cookie: session="abc"'). Before the Authorization
+  // rule, which takes one word. In double quotes a backslash escapes the next character.
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>${HEADER_FLAG}"\s*${HEADER_SECRET_NAME}\s*:\s*)(?:[^"\\\n]|\\.)*(?=")`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>${HEADER_FLAG}'\s*${HEADER_SECRET_NAME}\s*:\s*)[^'\n]*(?=')`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
+  // An Authorization header with its scheme: "Authorization: Basic dXNlcjpwYXNz".
+  {
+    pattern: new RegExp(
+      String.raw`(?<![A-Za-z0-9])(?:proxy-)?authorization["']?\s*[=:]\s*(?:(?:basic|bearer|token|digest|negotiate|bot)\s+)?${VALUE}`,
+      "gi",
+    ),
+  },
+  // Case-sensitive on purpose: the capital test in `tokenish` must not match every letter.
+  {
+    pattern: new RegExp(
+      String.raw`\b(?:[Bb]earer|BEARER)\s+(?:[${BEARER_CHARS}]{12,}=*|${tokenish(BEARER_CHARS)}[${BEARER_CHARS}]{4,}=*)`,
+      "g",
+    ),
+  },
+  {
+    pattern: new RegExp(
+      String.raw`\b(?:[Bb]asic|BASIC)\s+${tokenish(BASIC_CHARS)}[${BASIC_CHARS}]{4,}={0,2}`,
+      "g",
+    ),
+  },
+  // openssl's pass phrase: -pass pass:x, -passin pass:x, -passout pass:x, and -k x.
+  {
+    pattern: new RegExp(String.raw`(?<keep>(?<![\w-])-pass(?:in|out)?\s+pass:)${VALUE}`, "g"),
+    keepPrefix: true,
+  },
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])openssl\b${SAME_COMMAND}\s-k\s+)(?!-)${VALUE}`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  // ssh-keygen's new (-N) and old (-P) passphrase, both on one line (the command is looked
+  // back for, so each flag matches); an empty one ('' or "") stays readable.
+  {
+    pattern: new RegExp(
+      String.raw`(?<=(?<![\w-])ssh-keygen\b${SAME_COMMAND})(?<keep>\s-[NP]\s*)(?!-|''|"")${VALUE}`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  // smbclient -U user%password, lftp -u user,password.
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])smbclient\b${SAME_COMMAND}\s(?:-U\s*|--user(?:=|\s+))["']?[^\s%'"]+%)[^\s'"]+`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])lftp\b${SAME_COMMAND}\s-u\s+["']?[^\s,'"]+,)[^\s'"]+`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  // htpasswd -b (batch): the password is a word after the file and user (after the user
+  // alone with -n). Read word by word, since nothing marks it.
+  {
+    pattern: /(?<![\w-])htpasswd(?:[ \t]+[^\s;&|]+){1,12}/g,
+    rewrite: hideHtpasswdPassword,
+  },
+  // npm's registry auth: npm config set //host/:_authToken x, and any _auth or _authToken
+  // assignment (//host/:_auth=x, npm_config__auth=x, npmrc._authToken = "x"). A property in
+  // code (config._auth = value) is hidden too: no form of it can be told apart from a
+  // settings object's real credential (review of 96f7c6884cd0).
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])(?:npm|pnpm|yarn)\s+config\s+set\s+[^\s=]{0,256}?(?<![A-Za-z0-9])_(?:authToken|auth|password)\s+)(?!-)${VALUE}`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![A-Za-z0-9])_(?:authToken|auth|password)\s*=\s*)${VALUE}`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
+  // A flag and its value, with a space or `=`: --token [hidden], --client-secret=[hidden].
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])--?(?:[A-Za-z0-9]+-)*(?:pass|${SECRET_WORD})(?:\s*=\s*|\s+))(?!-)${VALUE}`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
+  // Short password flags of tools that take one: mysql -phunter2 (glued; `-p db` prompts),
+  // sshpass -p x, redis-cli -a x, mongosh -p x, docker login -p x, az login -p x.
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])(?:mysql(?:dump|admin|import|check|show|sh|binlog)?|mariadb(?:-?(?:dump|admin|import|check))?)\b${SAME_COMMAND}\s-p)(?![\s-])${VALUE}`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])(?:sshpass\b${SAME_COMMAND}\s-p|redis-cli\b${SAME_COMMAND}\s-a|mongo(?:sh|dump|restore|export|import|stat|top|files)?\b${SAME_COMMAND}\s-p|(?:docker|podman|nerdctl|buildah|skopeo|helm\s+registry|az)\s+login\b${SAME_COMMAND}\s-p)\s*)(?![\s-])${VALUE}`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  // aws configure set aws_secret_access_key x (the value after a space, not `=`).
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>\baws\s+configure\s+set\s+[A-Za-z0-9_.-]{0,64}?(?:secret|token|password)[A-Za-z0-9_.-]{0,64}\s+)(?!-)${VALUE}`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
+  // curl -u user:password. The user part takes no `:`, so an unclosed quote full of `a:` is
+  // read once (review of 6b1e669dc286: 60 KB of `curl -u "a:a:…` took a second).
+  {
+    pattern:
+      /(?<keep>(?<![\w-])(?:-u|--user)\s+)(?:"[^"\n:]*:[^"\n]*"|'[^'\n:]*:[^'\n]*'|[^\s:'"]+:[^\s'"]+)/g,
+    keepPrefix: true,
+  },
+  // A query parameter that names a credential, in a link with or without a scheme.
+  {
+    pattern:
+      /(?<keep>[?&][A-Za-z0-9_.-]{0,64}?(?:key|token|secret|passw(?:or)?d|pwd|pass|sig|signature|auth|credential|code|session)[A-Za-z0-9_.-]{0,64}=)[^&\s#'"`<>]+/gi,
+    keepPrefix: true,
+  },
+  // A quoted name in JSON or a dict: "password": "x" reads "password": "[hidden]", still JSON.
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<q>["'])(?=(?<name>[A-Za-z0-9_.-]+))\k<name>(?<=(?<![A-Za-z0-9])${SECRET_WORD}(?:[_.-][A-Za-z0-9]+)*)\k<q>\s*:\s*)${VALUE}`,
+      "gi",
+    ),
+    keepPrefix: true,
+    keepQuotes: true,
+  },
+  // A name that holds a credential word: DB_PASSWORD=x, "password": "x", X-Api-Key: x.
+  // The name is taken whole (a lookahead and its backreference never backtrack), then must
+  // end in the word and its suffix parts, so a long a.b.c or token_token run costs one pass.
+  {
+    pattern: new RegExp(
+      String.raw`(?<![A-Za-z0-9_.-])(?=(?<name>[A-Za-z0-9_.-]+))\k<name>(?<=(?<![A-Za-z0-9])${SECRET_WORD}(?:[_.-][A-Za-z0-9]+)*)["']?\s*[=:]\s*(?!(?<done>["']?)\[hidden\]\k<done>)${VALUE}`,
+      "gi",
+    ),
+  },
+  // Any environment-style assignment: GH_TOKEN=..., MYAPP_X=..., db_url=...
+  {
+    pattern: new RegExp(
+      String.raw`(?<![\w$.\-/?&])(?:[A-Z][A-Z0-9_]+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)=${VALUE}`,
+      "g",
+    ),
+  },
+  { pattern: /\bPB_SECRET_[A-Z0-9_]+\s*[=:]\s*\S+/g },
+  { pattern: /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/g },
+  { pattern: /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}/g },
+  { pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
+  { pattern: /\bAKIA[0-9A-Z]{16}\b/g },
+  { pattern: /\bAIza[0-9A-Za-z_-]{30,}/g },
+  { pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g },
+  // A long unbroken run of key characters: a hash, a token, base64. Not a path made of
+  // names (1.67.73 review: an approval card showed `cd [hidden] && ls`).
+  { pattern: /[A-Za-z0-9+/_-]{40,}={0,2}/g, unless: isPlainPath },
 ];
 
 /** A summary block's title: bold, on a line of its own or right after the previous block. */
@@ -51,18 +408,273 @@ export function plainLine(line: string): string {
     .trim();
 }
 
+/** What one match of a pattern becomes. `args` are a replace callback's. */
+function replacementFor(secret: SecretPattern, args: ReadonlyArray<unknown>): string {
+  const match = args[0] as string;
+  if (secret.rewrite) return secret.rewrite(match);
+  if (secret.unless) return secret.unless(match) ? match : HIDDEN;
+  if (!secret.keepPrefix) return HIDDEN;
+  const groups = args.at(-1) as { readonly keep?: string } | string | undefined;
+  const keep = (typeof groups === "object" ? groups.keep : undefined) ?? "";
+  const quote = match.charAt(keep.length);
+  const quoted =
+    secret.keepQuotes === true &&
+    (quote === '"' || quote === "'") &&
+    match.length - keep.length >= 2 &&
+    match.endsWith(quote);
+  return quoted ? `${keep}${quote}${HIDDEN}${quote}` : `${keep}${HIDDEN}`;
+}
+
 function redact(line: string): string {
   let out = line;
-  for (const pattern of SECRET_LIKE) out = out.replace(pattern, HIDDEN);
+  for (const secret of SECRET_LIKE) {
+    out =
+      secret.unless || secret.keepPrefix || secret.rewrite
+        ? out.replace(secret.pattern, (...args) => replacementFor(secret, args))
+        : out.replace(secret.pattern, HIDDEN);
+  }
   return out;
+}
+
+/** A run of masked text, `[at, at + length)`, that stands for `rawLength` characters of the text. */
+interface MaskEdit {
+  readonly at: number;
+  readonly length: number;
+  readonly rawLength: number;
+}
+
+/**
+ * `redact(text)`'s runs, each with how long it was in `text`, so a place in the masked text
+ * maps back to one in the text (`rawLengthAt`). Each pass's matches and the runs of the
+ * passes before that they touch become one run. Only an approval card cut short needs this.
+ */
+function redactTracked(text: string): { readonly out: string; readonly edits: MaskEdit[] } {
+  let out = text;
+  let edits: MaskEdit[] = [];
+  for (const secret of SECRET_LIKE) {
+    const found: Array<{ readonly at: number; readonly length: number; readonly next: number }> =
+      [];
+    const replaced = out.replace(secret.pattern, (...args) => {
+      const match = args[0] as string;
+      const offset = args[typeof args.at(-1) === "string" ? args.length - 2 : args.length - 3];
+      const replacement = replacementFor(secret, args);
+      if (replacement !== match) {
+        found.push({ at: offset as number, length: match.length, next: replacement.length });
+      }
+      return replacement;
+    });
+    if (found.length === 0) continue;
+    // Runs and matches, in order, merged where they overlap; each merged run is measured in
+    // the text (a run counts as its raw length) and in the new masked text (a match as its
+    // replacement).
+    const merged: MaskEdit[] = [];
+    let shift = 0;
+    let edit = 0;
+    let match = 0;
+    while (edit < edits.length || match < found.length) {
+      const takeMatch =
+        edit >= edits.length || (match < found.length && found[match]!.at < edits[edit]!.at);
+      const start = takeMatch ? found[match]!.at : edits[edit]!.at;
+      let stop = start;
+      let raw = 0;
+      let next = 0;
+      for (;;) {
+        if (edit < edits.length && edits[edit]!.at < Math.max(stop, start + 1)) {
+          const run = edits[edit]!;
+          raw += run.rawLength - run.length;
+          stop = Math.max(stop, run.at + run.length);
+          edit += 1;
+        } else if (match < found.length && found[match]!.at < Math.max(stop, start + 1)) {
+          const run = found[match]!;
+          next += run.next - run.length;
+          stop = Math.max(stop, run.at + run.length);
+          match += 1;
+        } else {
+          break;
+        }
+      }
+      merged.push({
+        at: start + shift,
+        length: stop - start + next,
+        rawLength: stop - start + raw,
+      });
+      shift += next;
+    }
+    out = replaced;
+    edits = merged;
+  }
+  return { out, edits };
+}
+
+/** How many characters of the text the first `at` characters of its masked text stand for. */
+function rawLengthAt(tracked: { readonly edits: ReadonlyArray<MaskEdit> }, at: number): number {
+  let raw = at;
+  for (const edit of tracked.edits) {
+    if (edit.at >= at) break;
+    // A run the place falls inside counts whole: the shown part never ends inside one.
+    raw += edit.rawLength - edit.length;
+    if (edit.at + edit.length > at) raw += edit.at + edit.length - at;
+  }
+  return raw;
+}
+
+/** How much of one line a note or a live line reads: far more than either shows. */
+export const NOTE_LINE_READ_MAX_CHARS = 2_000;
+
+/**
+ * How much a mask reads. An object, not a number, so `list.map(maskCommandText)` cannot pass
+ * an index as the limit.
+ */
+export interface MaskOptions {
+  /** Characters shown; a longer text is cut (`maskWithin`). Default `MASK_INPUT_MAX_CHARS`. */
+  readonly max?: number | undefined;
+}
+
+/** The longest text one mask shows; a longer one is cut (see `maskWithin`). */
+export const MASK_INPUT_MAX_CHARS = 20_000;
+
+/** How far past a cut a mask reads, so a secret the cut lands in is seen whole. */
+export const MASK_CUT_MARGIN_CHARS = 512;
+
+/** Endings tried where reading stops: a quote still open there may hold a secret. */
+const OPEN_QUOTE_ENDINGS = ['"', "'"] as const;
+
+const isSpace = (code: number) => code === 32 || code === 10 || code === 9 || code === 13;
+
+/** Where `cutWithin` cut: `masked` is `mask` of what it read, shown up to `end`. */
+interface MaskCut {
+  readonly masked: string;
+  readonly end: number;
+  /** False when nothing of what `mask` gives was left off (a thought's first sentence). */
+  readonly cut: boolean;
+}
+
+/**
+ * `mask(text)`, cut to `max` characters, such that no cut can show a secret. The mask runs
+ * first, on the text up to a little past the cut (`MASK_CUT_MARGIN_CHARS`), so a secret the
+ * cut lands in is seen whole and hidden; then the masked text is cut. A quoted value longer
+ * than that margin is still open where reading stops (`PASSWORD="correct horse…`), and no
+ * pattern takes an open quote: so the cut keeps only what masks the same way however that
+ * quote would end, which cuts back to before a secret's quote. The word the cut lands in goes
+ * too, and the text ends in "…". Costs three masks of `max` plus the margin, and only for a
+ * text longer than `max`.
+ *
+ * Every cut of text that a mask then reads goes through here: a cut made before masking
+ * (review of 5d5189a49a8a) left `{"password": "correct horse…` with an open quote that no
+ * pattern matched, so it showed.
+ *
+ * Whether the last word is whole is read on the masked text, never on the raw text past
+ * reading (review of 96f7c6884cd0): a mask that keeps far less than it reads (a thought's
+ * first sentence, a work row's first 4,000 characters) gave "I will check the…". When the
+ * mask gives the same however reading ends, its text owes nothing to the cut, and it is
+ * shown as it is.
+ */
+function cutWithin(
+  text: string,
+  max: number,
+  mask: (window: string) => string,
+  fragment = false,
+): MaskCut {
+  const whole = text.length <= max;
+  if (whole && !fragment) {
+    const masked = mask(text);
+    return { masked, end: masked.length, cut: false };
+  }
+  const window = whole ? text : text.slice(0, max + MASK_CUT_MARGIN_CHARS);
+  const masked = mask(window);
+  const closings = OPEN_QUOTE_ENDINGS.map((ending) => mask(window + ending));
+  if (masked.length <= max && closings.every((closed) => closed === masked)) {
+    return { masked, end: masked.length, cut: false };
+  }
+  let same = whole ? masked.length : Math.min(Math.max(0, max - 1), masked.length);
+  for (const closed of closings) {
+    let at = 0;
+    while (at < same && masked.charCodeAt(at) === closed.charCodeAt(at)) at += 1;
+    same = at;
+  }
+  // A line that masks the same however a quote it leaves open would end is whole.
+  if (whole && same === masked.length) return { masked, end: masked.length, cut: false };
+  // The word the cut lands in goes; one that ends right at the cut stays. Inside the masked
+  // text that is its next character. At its end it is what a closing appended after it: its
+  // own quote means the masked text ran to where reading stopped, and the raw text's next
+  // character says whether that was inside a word.
+  let next = Number.NaN;
+  if (same < masked.length) {
+    next = masked.charCodeAt(same);
+  } else {
+    for (const [index, closed] of closings.entries()) {
+      const after = closed.charCodeAt(same);
+      if (Number.isNaN(after)) continue;
+      const own = after === OPEN_QUOTE_ENDINGS[index]!.charCodeAt(0);
+      next = own ? text.charCodeAt(window.length) : after;
+      break;
+    }
+  }
+  let end = same;
+  if (!Number.isNaN(next) && !isSpace(next)) {
+    while (end > 0 && !isSpace(masked.charCodeAt(end - 1))) end -= 1;
+  }
+  return { masked, end: masked.slice(0, end).trimEnd().length, cut: true };
+}
+
+/** `mask(text)`, cut to `max` characters such that no cut can show a secret (`cutWithin`). */
+export function maskWithin(text: string, max: number, mask: (window: string) => string): string {
+  const { masked, end, cut } = cutWithin(text, max, mask);
+  return cut ? `${masked.slice(0, end)}…` : masked;
+}
+
+/**
+ * `maskWithin` for one line of a longer text (a note's, a live line's): a quote the line
+ * leaves open may close on a later line (API_KEY="line1⏎line2"), and no pattern takes an open
+ * quote. So the line is read as if cut at its end, and keeps only what masks the same however
+ * that quote would end. A line with no open quote, or one that hides nothing, costs two more
+ * masks and is shown whole.
+ */
+export function maskLineWithin(
+  line: string,
+  max: number,
+  mask: (window: string) => string,
+): string {
+  const { masked, end, cut } = cutWithin(line, max, mask, true);
+  return cut ? `${masked.slice(0, end)}…` : masked;
 }
 
 /** The marker a hidden run is replaced with. */
 export const PROGRESS_NOTE_HIDDEN = HIDDEN;
 
 /** `text` with every credential-looking run replaced by "[hidden]". */
-export function hideSecretLikeRuns(text: string): string {
-  return redact(text);
+export function hideSecretLikeRuns(text: string, options: MaskOptions = {}): string {
+  return maskWithin(text, options.max ?? MASK_INPUT_MAX_CHARS, redact);
+}
+
+/**
+ * A command or tool input as the phone may show it (the chat's work row, a tool step, an
+ * approval card): word for word, except that every credential-looking run is "[hidden]".
+ * Paths and hosts stay, so the owner can still read what runs. Text past `options.max`
+ * characters is cut (`maskWithin`), so a huge input costs little more than that to mask.
+ */
+export function maskCommandText(text: string, options: MaskOptions = {}): string {
+  return maskWithin(text, options.max ?? MASK_INPUT_MAX_CHARS, redact);
+}
+
+/**
+ * `maskCommandText`, and how many characters of `text` it left off: everything past what it
+ * shows, counted in the text as given (a hidden run counts as long as it was), so an open
+ * quote the cut went back before counts too (review of 96f7c6884cd0: a 200,415-character
+ * command shown as `echo hi &&…` claimed 415). Costs one more mask, and only when cut.
+ */
+export function maskCommandTextCut(
+  text: string,
+  options: MaskOptions = {},
+): { readonly text: string; readonly cutChars: number } {
+  const max = options.max ?? MASK_INPUT_MAX_CHARS;
+  const { masked, end, cut } = cutWithin(text, max, redact);
+  if (text.length <= max) return { text: masked, cutChars: 0 };
+  const shownRaw = rawLengthAt(redactTracked(text.slice(0, max + MASK_CUT_MARGIN_CHARS)), end);
+  return {
+    text: cut ? `${masked.slice(0, end)}…` : masked,
+    cutChars: Math.max(0, text.length - shownRaw),
+  };
 }
 
 function clip(line: string, max: number): string {
@@ -73,8 +685,9 @@ function clip(line: string, max: number): string {
 /** One line as a note: plain, redacted, clipped; null when nothing readable is left. */
 function noteFromLine(raw: string, max: number): string | null {
   if (FENCE_OR_RULE.test(raw.trim())) return null;
-  const line = redact(plainLine(raw));
-  return line.length > 0 && line !== HIDDEN ? clip(line, max) : null;
+  // A note is one short line: a long line is masked, then cut, never cut and then masked.
+  const line = maskLineWithin(raw, NOTE_LINE_READ_MAX_CHARS, (part) => redact(plainLine(part)));
+  return line.length > 0 && line !== HIDDEN && line !== "…" ? clip(line, max) : null;
 }
 
 /**

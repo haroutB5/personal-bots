@@ -368,7 +368,7 @@ export const SaveMemoryResult = Schema.Struct({
 
 const CreateRoutineTool = Tool.make("create_routine", {
   description:
-    "Create a scheduled or webhook ('event') routine (default Europe/London; delivery='relay' posts directly with no LLM turn; event routines write hookEnvPath). Show the returned summary.",
+    "Create a reminder, a one-off or recurring job at a time, or a webhook ('event') routine (default Europe/London; a reminder is frequency='once'; delivery='relay' posts text with no LLM turn; event routines write hookEnvPath). Show the returned summary.",
   parameters: CreateRoutineInput,
   success: CreateRoutineResult,
   failure: PersonalToolFailure,

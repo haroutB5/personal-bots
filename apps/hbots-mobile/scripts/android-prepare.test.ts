@@ -106,6 +106,22 @@ describe("android-prepare.sh", () => {
     expect(NodeFS.existsSync(c.alt)).toBe(false);
   });
 
+  // 1.67.73: with android/ kept, a change only in packages/ left the bundle task UP-TO-DATE
+  // (its inputs stop at the app folder), and the APK shipped the previous build's JS.
+  it("makes Gradle rerun the JS bundle task on every build", () => {
+    const args = NodeChildProcess.execFileSync(
+      "bash",
+      ["-euo", "pipefail", "-c", `source '${script}'; printf '%s\\n' "\${hbots_gradle_args[@]}"`],
+      { encoding: "utf8" },
+    )
+      .trim()
+      .split("\n");
+    const task = args.indexOf(":app:createBundleReleaseJsAndAssets");
+    expect(task).toBeGreaterThan(-1);
+    // A Gradle task option binds to the task named just before it.
+    expect(args[task + 1]).toBe("--rerun");
+  });
+
   it("puts back a swap that was cut short", () => {
     const c = checkout();
     c.prepare("armA");

@@ -1,6 +1,10 @@
 import {
   LIVE_STATUS_STEP_TYPES,
   liveStatusLine,
+  liveStatusText,
+  MASK_INPUT_MAX_CHARS,
+  maskCommandText,
+  maskWithin,
   orchestrationV2RunWorkStartedAt,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -8,7 +12,10 @@ import {
   type RunId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
+import {
+  commandDisplayText,
+  withVisibleControlCharacters,
+} from "@t3tools/client-runtime/work-log/command-label";
 import {
   liveThoughtLine,
   summarizeToolGroup,
@@ -49,6 +56,13 @@ export type WorkStep =
       readonly id: TurnItemId;
       readonly label: string;
       readonly status: WorkStepStatus;
+    }
+  | {
+      /** A line the bot said between steps, kept out of the chat (replies in one go). */
+      readonly kind: "said";
+      readonly id: TurnItemId;
+      readonly line: string;
+      readonly status: WorkStepStatus;
     };
 
 export interface RunWorkSummary {
@@ -82,6 +96,8 @@ export type RunWork =
     };
 
 export const IDLE_RUN_WORK: RunWork = { phase: "idle" };
+
+const NO_SAID: ReadonlySet<string> = new Set();
 
 function isTerminalRun(status: OrchestrationV2Run["status"]): boolean {
   return (
@@ -130,10 +146,19 @@ function basename(path: string): string {
 
 /**
  * A bot usually starts commands with `cd <dir> &&`. The directory is not what
- * the reader wants, so the label begins at the command itself.
+ * the reader wants, so the label begins at the command itself. With
+ * `keepShellWrapper`, a `bash -lc '…'` stays as it is: a cut command's wrapper
+ * cannot be known to close, so it is kept however the cut ends.
  */
-export function commandStepLabel(input: string): string {
-  let label = commandDisplayText(input).trim();
+export function commandStepLabel(
+  input: string,
+  options: { readonly keepShellWrapper?: boolean } = {},
+): string {
+  let label = (
+    options.keepShellWrapper === true
+      ? withVisibleControlCharacters(input)
+      : commandDisplayText(input)
+  ).trim();
   if (isPlaceholderLine(label) || isEmptyToolCall(label)) return "";
   for (;;) {
     const match = /^cd\s+(?:"[^"]*"|'[^']*'|[^;&\n]+?)\s*(?:&&|;)\s*/u.exec(label);
@@ -200,16 +225,39 @@ function typeLabel(type: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** A work row is one line: more than this of a step's text is never shown or read. */
+export const WORK_ROW_MAX_CHARS = 4_000;
+
+/** A thought's row: its first sentence or title, masked, then cut. Only its start is read. */
+export function thoughtRowLine(text: string): string {
+  return maskWithin(text, MASK_INPUT_MAX_CHARS, (part) =>
+    maskCommandText(liveThoughtLine(part), { max: WORK_ROW_MAX_CHARS }),
+  );
+}
+
+/**
+ * A command's row, word for word but never a credential: `GH_TOKEN=[hidden] gh pr list`.
+ * Masked, then cut (`maskWithin`). A cut command keeps its shell wrapper (`bash -lc '…`):
+ * a closing quote `maskWithin` tries would take it off in one try only, leaving just "…".
+ */
+export function commandRowLabel(input: string): string {
+  const keepShellWrapper = input.length > MASK_INPUT_MAX_CHARS;
+  return maskWithin(input, MASK_INPUT_MAX_CHARS, (part) =>
+    maskCommandText(commandStepLabel(part, { keepShellWrapper }), { max: WORK_ROW_MAX_CHARS }),
+  );
+}
+
 function stepForItem(item: OrchestrationV2TurnItem): WorkStep | null {
   switch (item.type) {
     case "reasoning": {
-      const line = liveThoughtLine(item.text);
+      // A thought accumulates for the whole turn: only its start is read.
+      const line = thoughtRowLine(item.text);
       return isPlaceholderLine(line)
         ? null
         : { kind: "thinking", id: item.id, line, status: stepStatus(item.status) };
     }
     case "command_execution": {
-      const label = commandStepLabel(item.input);
+      const label = commandRowLabel(item.input);
       return isPlaceholderLine(label)
         ? null
         : { kind: "command", id: item.id, label, status: stepStatus(item.status) };
@@ -226,7 +274,7 @@ function stepForItem(item: OrchestrationV2TurnItem): WorkStep | null {
         : { kind: "file", id: item.id, label, status: stepStatus(item.status) };
     }
     case "subagent": {
-      const title = item.title?.trim() ?? "";
+      const title = maskCommandText(item.title?.trim() ?? "", { max: WORK_ROW_MAX_CHARS });
       return {
         kind: "tool",
         id: item.id,
@@ -257,7 +305,27 @@ function settleStep(step: WorkStep, runStatus: OrchestrationV2Run["status"]): Wo
 }
 
 export function workStepLabel(step: WorkStep): string {
-  return step.kind === "thinking" ? step.line : step.label;
+  return step.kind === "thinking" || step.kind === "said" ? step.line : step.label;
+}
+
+/** The most a said line keeps: the steps view shows it whole, up to this. */
+export const SAID_STEP_MAX_CHARS = 4_000;
+
+/** A said line as the steps view shows it: each line plain and redacted, links to hosts. */
+export function saidStepText(text: string): string {
+  const lines: string[] = [];
+  let used = 0;
+  for (const raw of text.split(/\r?\n/u)) {
+    const line = liveStatusText(raw, SAID_STEP_MAX_CHARS);
+    if (line === null) continue;
+    lines.push(line);
+    used += line.length + 1;
+    if (used >= SAID_STEP_MAX_CHARS) break;
+  }
+  const joined = lines.join("\n");
+  return joined.length <= SAID_STEP_MAX_CHARS
+    ? joined
+    : `${joined.slice(0, SAID_STEP_MAX_CHARS - 1).trimEnd()}…`;
 }
 
 function lifecycleStatus(status: WorkStepStatus): WorkLogToolLifecycleStatus {
@@ -303,16 +371,32 @@ interface RunSteps {
   readonly deferredCount: number;
 }
 
+function saidStep(
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>,
+  texts: ReadonlyMap<string, string>,
+): WorkStep | null {
+  const text = item.text.trim().length > 0 ? item.text : (texts.get(item.messageId) ?? "");
+  const line = saidStepText(text);
+  return line.length === 0
+    ? null
+    : { kind: "said", id: item.id, line, status: stepStatus(item.status) };
+}
+
 function runSteps(
   rows: ReadonlyArray<OrchestrationV2ThreadProjection["visibleTurnItems"][number]>,
   runStatus: OrchestrationV2Run["status"],
+  said: ReadonlySet<string>,
+  texts: ReadonlyMap<string, string>,
 ): RunSteps {
   const steps: WorkStep[] = [];
   const itemTypes: OrchestrationV2TurnItem["type"][] = [];
   let deferredCount = 0;
   for (const row of rows) {
     const item = row.item;
-    const step = stepForItem(item);
+    const step =
+      item.type === "assistant_message" && said.has(item.messageId)
+        ? saidStep(item, texts)
+        : stepForItem(item);
     // The wire count includes the anchor, so omitted rows number one fewer.
     // Subtract the empty reasoning the server reports; an older server
     // omits the field and every omitted row counts.
@@ -332,14 +416,27 @@ function runSteps(
  * does not replace the previous run's row until it begins. Reads turn items
  * directly so the v1 chat adapter and its tool-step setting stay untouched.
  */
-export function runWork(projection: OrchestrationV2ThreadProjection): RunWork {
+export function runWork(
+  projection: OrchestrationV2ThreadProjection,
+  options?: {
+    /** Assistant messages said between steps and kept out of the chat: shown as steps. */
+    readonly said?: ReadonlySet<string>;
+  },
+): RunWork {
   const run = projection.runs.findLast(runHasStarted);
   if (run === undefined) return IDLE_RUN_WORK;
 
   const rows = projection.visibleTurnItems
     .filter((row) => row.item.runId === run.id)
     .toSorted((left, right) => left.position - right.position);
-  const { steps, itemTypes, deferredCount } = runSteps(rows, run.status);
+  const said = options?.said ?? NO_SAID;
+  const texts = new Map<string, string>();
+  if (said.size > 0) {
+    for (const message of projection.messages) {
+      if (said.has(message.id)) texts.set(message.id, message.text);
+    }
+  }
+  const { steps, itemTypes, deferredCount } = runSteps(rows, run.status, said, texts);
 
   if (!isTerminalRun(run.status)) {
     const current = steps.findLast((step) => step.status === "running") ?? steps.at(-1) ?? null;
@@ -353,7 +450,10 @@ export function runWork(projection: OrchestrationV2ThreadProjection): RunWork {
     };
   }
 
-  const entries = steps.map((step, index) => summaryEntry(step, itemTypes[index]!));
+  // A said line is not work: it does not count as a step.
+  const entries = steps.flatMap((step, index) =>
+    step.kind === "said" ? [] : [summaryEntry(step, itemTypes[index]!)],
+  );
   const summary = summarizeToolGroup(entries);
   return {
     phase: "settled",
@@ -362,7 +462,7 @@ export function runWork(projection: OrchestrationV2ThreadProjection): RunWork {
     steps,
     deferredCount,
     summary: {
-      count: steps.length + deferredCount,
+      count: entries.length + deferredCount,
       kind: toolGroupSummaryKind(entries),
       hasFailure: summary.hasFailure || run.status === "failed",
     },
@@ -405,8 +505,13 @@ export function runLiveStatus(projection: OrchestrationV2ThreadProjection): stri
 export function groupRunWork(input: {
   readonly roundLive: boolean;
   readonly memberProjection: OrchestrationV2ThreadProjection | null;
+  /** The member's in-between lines (replies in one go), shown as its live steps. */
+  readonly said?: ReadonlySet<string>;
 }): RunWork {
   if (!input.roundLive || input.memberProjection === null) return IDLE_RUN_WORK;
-  const work = runWork(input.memberProjection);
+  const work = runWork(
+    input.memberProjection,
+    input.said === undefined ? undefined : { said: input.said },
+  );
   return work.phase === "working" ? work : IDLE_RUN_WORK;
 }

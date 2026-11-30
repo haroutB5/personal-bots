@@ -1000,6 +1000,101 @@ describe("PersonalEngineV2 reads", () => {
     );
   });
 
+  it.effect(
+    "liveReplyTexts reads each live run's newest finished text and whether a tool ended after it",
+    () => {
+      const shells = new Map<string, OrchestrationV2ThreadShell>();
+      return withEngine(shells, (engine) =>
+        Effect.gen(function* () {
+          for (const threadId of ["thread-1", "thread-2", "thread-3", "thread-4"]) {
+            yield* insertThread({ threadId });
+          }
+          const live = (threadId: string, runId: string, status = "running") =>
+            insertRun({
+              threadId,
+              runId,
+              ordinal: 1,
+              status,
+              requestedAt: "2026-11-06T09:00:00.000Z",
+            });
+          const said = (
+            threadId: string,
+            runId: string,
+            id: string,
+            ordinal: number,
+            text: string,
+            status = "completed",
+          ) =>
+            insertItem({
+              id,
+              threadId,
+              runId,
+              ordinal,
+              type: "assistant_message",
+              status,
+              at: "2026-11-06T10:00:00.000Z",
+              payload: { messageId: `${id}-message`, text, streaming: status !== "completed" },
+            });
+          const tool = (
+            threadId: string,
+            runId: string,
+            id: string,
+            ordinal: number,
+            status: string,
+          ) =>
+            insertItem({
+              id,
+              threadId,
+              runId,
+              ordinal,
+              type: "command_execution",
+              status,
+              at: "2026-11-06T10:00:00.000Z",
+              payload: { input: "ls", description: "List" },
+            });
+          // thread-1: an older line, a finished tool, the newest line, its tool still running,
+          // and the answer still streaming (not finished, so not read).
+          yield* live("thread-1", "run-1");
+          yield* said("thread-1", "run-1", "t1-a", 1, "First I look around.");
+          yield* tool("thread-1", "run-1", "t1-ls", 2, "completed");
+          yield* said("thread-1", "run-1", "t1-b", 3, "Let me check the logs.");
+          yield* tool("thread-1", "run-1", "t1-log", 4, "running");
+          yield* said("thread-1", "run-1", "t1-c", 5, "The answer so", "running");
+          // thread-2: said something, then a tool after it finished.
+          yield* live("thread-2", "run-2", "starting");
+          // Its item's text was left out; the message holds it.
+          yield* said("thread-2", "run-2", "t2-a", 1, "");
+          yield* insertMessage({
+            messageId: "t2-a-message",
+            threadId: "thread-2",
+            runId: "run-2",
+            role: "assistant",
+            text: "Checking.",
+            at: "2026-11-06T10:00:00.000Z",
+          });
+          yield* tool("thread-2", "run-2", "t2-ls", 2, "completed");
+          // thread-3: live, nothing said yet.
+          yield* live("thread-3", "run-3");
+          // thread-4: not live.
+          yield* live("thread-4", "run-4", "completed");
+          yield* said("thread-4", "run-4", "t4-a", 1, "Done.");
+
+          const rows = yield* engine.liveReplyTexts(
+            ["thread-1", "thread-2", "thread-3", "thread-4", "thread-9"].map((id) =>
+              ThreadId.make(id),
+            ),
+          );
+          expect(rows.toSorted((a, b) => a.threadId.localeCompare(b.threadId))).toEqual([
+            { threadId: "thread-1", text: "Let me check the logs.", toolSettledAfterText: false },
+            { threadId: "thread-2", text: "Checking.", toolSettledAfterText: true },
+            { threadId: "thread-3", text: null, toolSettledAfterText: false },
+          ]);
+          expect(yield* engine.liveReplyTexts([])).toEqual([]);
+        }),
+      );
+    },
+  );
+
   it.effect("workingSnapshot picks the waiting question over the tool that asked it", () => {
     const shells = new Map<string, OrchestrationV2ThreadShell>();
     return withEngine(shells, (engine) =>

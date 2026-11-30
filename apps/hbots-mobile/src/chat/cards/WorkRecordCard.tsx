@@ -1,10 +1,10 @@
 import type { PersonalTaskWorkRecord } from "@t3tools/contracts";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { tokens } from "../../shell/tokens";
 import { cardStyles } from "./cardStyles";
-import { workRecordIsEmpty } from "./workRecordModel";
+import { cardWorkRecord, workRecordIsEmpty } from "./workRecordModel";
 
 function Section({
   label,
@@ -38,13 +38,14 @@ function List({ items }: { readonly items: ReadonlyArray<string> }) {
  * folded away until the owner opens it.
  */
 export function WorkRecordCard({
-  record,
+  record: raw,
   defaultOpen = false,
 }: {
   readonly record: PersonalTaskWorkRecord;
   readonly defaultOpen?: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const record = useMemo(() => cardWorkRecord(raw), [raw]);
   if (workRecordIsEmpty(record)) return null;
   return (
     <View style={{ marginTop: 10 }}>

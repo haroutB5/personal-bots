@@ -18,6 +18,7 @@ export * as EnvironmentRegistry from "./registry.ts";
 export { EnvironmentNotRegisteredError, PlatformEnvironmentRemovalError } from "./registry.ts";
 export * as EnvironmentSupervisor from "./supervisor.ts";
 export * as Wakeups from "./wakeups.ts";
+export * as ReplyDelivery from "./replyDelivery.ts";
 
 export {
   appendOrchestrationProtocol,

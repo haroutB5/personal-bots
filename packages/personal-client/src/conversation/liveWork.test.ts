@@ -20,6 +20,10 @@ import {
   workStepLabel,
 } from "./liveWork.ts";
 
+// Fake credentials are built at run time, so no scanner mistakes this file for a leak.
+const fakeKey = (...parts: ReadonlyArray<string>) => parts.join("");
+const GH_KEY = fakeKey("gh", "p_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+
 const threadId = ThreadId.make("thread-1");
 const instanceId = ProviderInstanceId.make("codex");
 const at = (iso: string) => DateTime.makeUnsafe(iso);
@@ -348,6 +352,39 @@ describe("runWork", () => {
     expect(work.steps.map((step) => workStepLabel(step))).toEqual([
       "pnpm test",
       "git status --short",
+    ]);
+  });
+
+  it("masks credentials in the work row, running and settled (1.67.73)", () => {
+    const items = [
+      command("cmd-1", `cd /repo && GH_TOKEN=${GH_KEY} gh pr list`, "completed"),
+      command("cmd-2", "mysql --password hunter3 -e 'select 1'", "running"),
+      reasoning("think-1", "Trying DB_PASSWORD=hunter2 next", "completed"),
+    ];
+    const work = runWork(projection([run("running")], items));
+    expect(work.phase).toBe("working");
+    if (work.phase !== "working") return;
+    const labels = work.steps.map((step) => workStepLabel(step));
+    expect(labels).toContain("[hidden] gh pr list");
+    expect(labels).toContain("mysql --password [hidden] -e 'select 1'");
+    expect(work.current).toMatchObject({ label: "mysql --password [hidden] -e 'select 1'" });
+    const settled = runWork(projection([run("completed")], items));
+    expect(settled.phase).toBe("settled");
+    const all = JSON.stringify([work, settled]);
+    for (const secret of [GH_KEY, "hunter3", "hunter2"]) expect(all).not.toContain(secret);
+  });
+
+  it("shows long paths in the work row word for word (1.67.73 review)", () => {
+    const items = [
+      command("cmd-1", "ls /home/harout/Claude/AI/_wt/hbots-slot-1/apps/hbots-mobile", "completed"),
+      command("cmd-2", "git diff -- packages/contracts/src/personalProgressNote.ts", "running"),
+    ];
+    const work = runWork(projection([run("running")], items));
+    expect(work.phase).toBe("working");
+    if (work.phase !== "working") return;
+    expect(work.steps.map((step) => workStepLabel(step))).toEqual([
+      "ls /home/harout/Claude/AI/_wt/hbots-slot-1/apps/hbots-mobile",
+      "git diff -- packages/contracts/src/personalProgressNote.ts",
     ]);
   });
 
@@ -738,5 +775,80 @@ describe("runLiveStatus", () => {
       ),
     );
     expect(line).toBe("Running: Read id_ed25519");
+  });
+});
+
+// Review of 5d5189a49a8a (item 1): a work row was cut before it was masked, so a cut inside a
+// quoted secret showed its first words. The row's 4,000-character cut, landing on each
+// character of the value in turn.
+describe("a work row never shows a secret its cut lands in", () => {
+  const value = "zebrafjord quillmoss tarnwhistle";
+  const pieces = ["zeb", "qui", "tar"];
+  const rowCut = 4_000;
+  const label = (input: string, kind: "command" | "thinking") => {
+    const step =
+      kind === "command" ? command("c", input, "running") : reasoning("t", input, "running");
+    const work = runWork(projection([run("running")], [step]));
+    if (work.phase !== "working" || work.current === null) return "";
+    return "label" in work.current ? work.current.label : work.current.line;
+  };
+  it.each([
+    ['NAME="value"', 'PASSWORD="'],
+    ["JSON password", '{"password": "'],
+    ["curl -u", 'curl -u "admin:'],
+  ] as const)("%s, as a command and as a thought", (_name, before) => {
+    for (const kind of ["command", "thinking"] as const) {
+      for (let offset = 0; offset <= value.length; offset += 1) {
+        const pad = rowCut - 1 - before.length - offset;
+        const filler = `${"word ".repeat(Math.ceil(pad / 5)).slice(0, pad - 1)} `;
+        const shown = label(`${filler}${before}${value}" ok${" tail".repeat(5_000)}`, kind);
+        expect(shown.length, `${kind} ${String(offset)}`).toBeGreaterThan(rowCut - 200);
+        expect(
+          pieces.filter((piece) => shown.includes(piece)),
+          `${kind} ${String(offset)}`,
+        ).toEqual([]);
+      }
+    }
+  });
+});
+
+// Review of 96f7c6884cd0 (P1): the cut read the raw text past where reading stopped, and a
+// closing quote took a shell wrapper off in one try only, so rows over 20,000 lost real text.
+describe("a work row over 20,000 characters keeps its text", () => {
+  const label = (input: string, kind: "command" | "thinking") => {
+    const step =
+      kind === "command" ? command("c", input, "running") : reasoning("t", input, "running");
+    const work = runWork(projection([run("running")], [step]));
+    if (work.phase !== "working" || work.current === null) return "";
+    return "label" in work.current ? work.current.label : work.current.line;
+  };
+  const rest = "More thinking about the problem here. ".repeat(700);
+
+  it("a thought keeps its last word", () => {
+    expect(rest.length).toBeGreaterThan(20_000);
+    expect(label(`I will check the logs. ${rest}`, "thinking")).toBe("I will check the logs.");
+    expect(label(`**Checking the logs**\n${rest}`, "thinking")).toBe("Checking the logs");
+    expect(label(`I will check the logs. ${rest.slice(0, 1_000)}`, "thinking")).toBe(
+      "I will check the logs.",
+    );
+  });
+
+  it("a command in a shell wrapper shows the command, as before masking came first", () => {
+    const body = 'print("hello world")\n'.repeat(1_500);
+    for (const wrapped of [
+      `/bin/bash -lc 'python - <<EOF\n${body}EOF'`,
+      `bash -lc "python - <<EOF\n${body}EOF"`,
+    ]) {
+      expect(wrapped.length).toBeGreaterThan(20_000);
+      const shown = label(wrapped, "command");
+      expect(shown.startsWith(wrapped.slice(0, 40)), shown.slice(0, 60)).toBe(true);
+      expect(shown.length).toBeGreaterThan(3_900);
+      expect(shown.endsWith("…")).toBe(true);
+      expect(shown.endsWith("……")).toBe(false);
+    }
+    // Short enough to read whole, the wrapper still comes off.
+    expect(label(`bash -lc 'python - <<EOF\n${body.slice(0, 3_000)}EOF'`, "command")).toBe(
+      `python - <<EOF\n${body.slice(0, 3_000)}EOF`,
+    );
   });
 });

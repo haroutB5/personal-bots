@@ -6,6 +6,8 @@ import {
 import { omitLocalVisibleTurnItems } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -473,6 +475,77 @@ describe("loadThreadSnapshot", () => {
 
       expect(request.result()).toEqual({ _tag: "unavailable" });
       expect(xhr.aborted).toBe(true);
+    });
+
+    it("leaving the chat aborts the request at once and leaves no timers (1.67.73)", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("XMLHttpRequest", SlowXhr);
+      // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- @effect/vitest is not a dependency of this package, and load is the Effect the thread state runs and interrupts.
+      const fiber = Effect.runFork(threadSnapshotLoader(STORED).load({} as never, THREAD_ID));
+      await vi.advanceTimersByTimeAsync(0);
+      const xhr = FetchBackedXhr.made[0] as SlowXhr;
+      xhr.headersIn();
+      xhr.bytesIn();
+      expect(xhr.aborted).toBe(false);
+
+      // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- @effect/vitest is not a dependency of this package, and load is the Effect the thread state runs and interrupts.
+      await Effect.runPromise(Fiber.interrupt(fiber));
+
+      expect(xhr.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(FetchBackedXhr.made).toHaveLength(1);
+    });
+
+    it("leaving the chat aborts the press's request the open took (1.67.73)", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("XMLHttpRequest", SlowXhr);
+      const loader = threadSnapshotLoader(STORED);
+      prefetchThreadSnapshot(THREAD_ID);
+      // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- @effect/vitest is not a dependency of this package, and load is the Effect the thread state runs and interrupts.
+      const fiber = Effect.runFork(loader.load({} as never, THREAD_ID));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(FetchBackedXhr.made).toHaveLength(1);
+      const xhr = FetchBackedXhr.made[0] as SlowXhr;
+      xhr.headersIn();
+
+      // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- @effect/vitest is not a dependency of this package, and load is the Effect the thread state runs and interrupts.
+      await Effect.runPromise(Fiber.interrupt(fiber));
+
+      expect(xhr.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(FetchBackedXhr.made).toHaveLength(1);
+    });
+
+    it("an open already left sends no request", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("XMLHttpRequest", SlowXhr);
+      const left = new AbortController();
+      left.abort();
+      expect(await loadThreadSnapshot(STORED, THREAD_ID, left.signal)).toEqual({
+        _tag: "unavailable",
+      });
+      expect(FetchBackedXhr.made).toHaveLength(0);
+    });
+
+    it("logs how many progress events the body fired, counts and times only", async () => {
+      vi.useFakeTimers();
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
+      const request = slowRequest();
+      const xhr = await request.xhr();
+      xhr.headersIn();
+      xhr.bytesIn();
+      xhr.bytesIn();
+      xhr.bytesIn();
+      xhr.bodyIn(serverBody);
+
+      expect((await request.pending)._tag).toBe("present");
+      const lines = info.mock.calls.map((call) => String(call[0]));
+      expect(
+        lines.some((line) =>
+          /^\[perf\] snapshot-http status 200 ms \d+ progress-events 3$/.test(line),
+        ),
+      ).toBe(true);
+      info.mockRestore();
     });
 
     it("reports a request that fails before any answer as unavailable, at once", async () => {

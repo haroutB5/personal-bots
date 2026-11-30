@@ -4045,6 +4045,12 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   /** The client restores `*Omitted` bodies from records it already holds. */
   acceptDedupedBodies: Schema.optionalKey(Schema.Boolean),
   acceptCompactIds: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The client shows a reply once it is written, so the server leaves out the assistant text
+   * updates sent while a message streams; the finished message still arrives. Sent only by
+   * a phone whose "Show replies as they're written" setting is off.
+   */
+  settledTextOnly: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 

@@ -128,6 +128,17 @@ export interface PersonalLiveToolStep {
 }
 
 /**
+ * What a running chat's live run has said so far, for the reply line of a task whose replies
+ * arrive in one go: its newest finished assistant text (first 2,000 characters) and whether
+ * a tool step finished after it. One row per chat whose latest run is live.
+ */
+export interface PersonalLiveReplyText {
+  readonly threadId: ThreadId;
+  readonly text: string | null;
+  readonly toolSettledAfterText: boolean;
+}
+
+/**
  * What the stuck check reads for a running chat: when it last showed output,
  * and whether it is quiet for a reason that is not being stuck.
  */
@@ -465,6 +476,10 @@ export interface PersonalEngineShape {
   readonly liveToolSteps: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<ReadonlyArray<PersonalLiveToolStep>, PersonalEngineError>;
+  /** What each named chat's live run has said so far; chats not running are left out. */
+  readonly liveReplyTexts: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyArray<PersonalLiveReplyText>, PersonalEngineError>;
   /** The newest reasoning and tool step of each chat whose bot is running. */
   readonly workingSnapshot: (
     threadIds: ReadonlyArray<ThreadId>,

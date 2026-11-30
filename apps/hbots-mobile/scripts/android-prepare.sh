@@ -18,6 +18,11 @@
 #   counts as busy for the release idle gate (measured: the warm build meets the 2 min
 #   target without it; qa/faster-releases/TIMINGS.md). Heap -Xmx2g and 2 workers (guard 4).
 #   GRADLE_USER_HOME is the default ~/.gradle, which every checkout shares already.
+#   The JS bundle task always runs (`--rerun`). React Native's task watches only files under
+#   apps/hbots-mobile (and not node_modules), so a kept android/ saw a change in
+#   packages/contracts or packages/personal-client alone as UP-TO-DATE and packed the last
+#   build's JS into the new APK (1.67.73: the arm64 APK came out byte-identical to the one
+#   before the commit). Metro's own cache keeps the rerun short.
 
 # The parked android/ of the other flavour, or nothing when parking is off or would copy.
 hbots_android_alt() {
@@ -80,4 +85,6 @@ hbots_gradle_args=(
   --console=plain
   --max-workers=2
   "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m"
+  :app:createBundleReleaseJsAndAssets
+  --rerun
 )

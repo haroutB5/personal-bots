@@ -396,8 +396,20 @@ function resolveT3McpToolName(value: string): string | null {
   return name;
 }
 
+const isT3McpTool = (name: string): boolean => Object.hasOwn(T3_MCP_TOOLS, name);
+
 // ACP tool prefixes vary; match loosely but require a known display-name entry.
 function parseT3McpToolName(value: string): string | null {
+  return parseT3McpServerToolName(value, isT3McpTool);
+}
+
+/**
+ * The bare tool name when `value` names a tool of our own server, in any provider's spelling:
+ * Claude's `mcp__t3-code__x`, Codex's `t3-code.x`, ACP's `t3-code · x`, OpenCode's `t3-code_x`
+ * and OpenCode 2's `t3-code-<thread>_x`. A spelling that cannot say where the server's name
+ * ends (OpenCode's, a bare name) only counts when `known` knows the tool.
+ */
+function parseT3McpServerToolName(value: string, known: (name: string) => boolean): string | null {
   const label = normalizeT3McpToolLabel(value);
   const mcpMatch = /^mcp__(?<server>.+?)__(?<tool>.+)$/i.exec(label);
   if (mcpMatch?.groups) {
@@ -419,14 +431,33 @@ function parseT3McpToolName(value: string): string | null {
 
   const prefixed = /^(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])(?<tool>.+)$/i.exec(label);
   const candidate = prefixed?.groups?.tool ?? label;
-  if (Object.hasOwn(T3_MCP_TOOLS, candidate)) return candidate;
+  if (known(candidate)) return candidate;
   // OpenCode 2 thread prefixes can contain underscores; choose the longest known tool-name suffix.
   if (!/^t3-code-/i.test(label)) return null;
   let longest: string | null = null;
-  for (const tool of Object.keys(T3_MCP_TOOLS)) {
-    if (label.endsWith(`_${tool}`) && tool.length > (longest?.length ?? 0)) longest = tool;
+  for (let at = label.indexOf("_"); at >= 0; at = label.indexOf("_", at + 1)) {
+    const tool = label.slice(at + 1);
+    if (known(tool)) {
+      longest = tool;
+      break;
+    }
   }
   return longest;
+}
+
+/**
+ * `toolName`'s bare name when it is one of our own server's tools and `known` has it, in any
+ * provider's spelling (see `parseT3McpServerToolName`); null for another server's tool of the
+ * same name (`mcp__linear__update_project`) or a name `known` lacks. For toolkits outside
+ * `T3_MCP_TOOLS`, such as the personal bots' (update_work_record, save_memory).
+ */
+export function resolveT3McpServerToolName(
+  toolName: string | null | undefined,
+  known: ReadonlySet<string>,
+): string | null {
+  if (typeof toolName !== "string") return null;
+  const name = parseT3McpServerToolName(toolName, (tool) => known.has(tool));
+  return name !== null && known.has(name) ? name : null;
 }
 
 export function resolveT3McpToolId(toolName: string | null | undefined): string | null {

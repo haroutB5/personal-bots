@@ -39,6 +39,7 @@ import {
   type SupervisorConnectionState,
 } from "../connection/model.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
+import * as ReplyDelivery from "../connection/replyDelivery.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
 import {
@@ -127,6 +128,11 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   readonly saveThread?: Persistence.EnvironmentCacheStore["Service"]["saveThread"];
   readonly historyPaging?: "enabled" | "no-http" | "no-controller";
   readonly socketSnapshots?: true;
+  /** The phone's reply setting: true shows replies once written. Absent: a web client. */
+  readonly settledTextOnly?: {
+    readonly value: Ref.Ref<boolean>;
+    readonly changes: Queue.Queue<boolean>;
+  };
   readonly initialConfig?: Effect.Effect<object>;
   readonly historyHttpClient?: HttpClient.HttpClient;
   readonly getTurnItem?: (input: {
@@ -143,6 +149,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const lastRequestCompletionMarker = yield* Ref.make(false);
   const lastAcceptBoundedSnapshot = yield* Ref.make<true | undefined>(undefined);
   const lastAcceptCompactTurnItems = yield* Ref.make<true | undefined>(undefined);
+  const lastSettledTextOnly = yield* Ref.make<true | undefined>(undefined);
   const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
   const savedThreads = yield* Ref.make<ReadonlyArray<OrchestrationV2ThreadDetailSnapshot>>([]);
   const removedThreads = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
@@ -165,6 +172,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
       readonly requestCompletionMarker?: true;
       readonly acceptBoundedSnapshot?: true;
       readonly acceptCompactTurnItems?: true;
+      readonly settledTextOnly?: true;
     }) =>
       Stream.unwrap(
         Ref.set(lastSubscribeAfterSequence, input.afterSequence).pipe(
@@ -173,6 +181,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
           ),
           Effect.andThen(Ref.set(lastAcceptBoundedSnapshot, input.acceptBoundedSnapshot)),
           Effect.andThen(Ref.set(lastAcceptCompactTurnItems, input.acceptCompactTurnItems)),
+          Effect.andThen(Ref.set(lastSettledTextOnly, input.settledTextOnly)),
           Effect.andThen(SubscriptionRef.update(subscriptionCount, (count) => count + 1)),
           Effect.as(
             options?.completionMarker === true
@@ -261,6 +270,18 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
       ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.fromQueue(wakeups) }),
     ),
   );
+  const settled = options?.settledTextOnly;
+  if (settled !== undefined) {
+    makeThreadState = makeThreadState.pipe(
+      Effect.provideService(
+        ReplyDelivery.ReplyDelivery,
+        ReplyDelivery.ReplyDelivery.of({
+          settledTextOnly: Ref.get(settled.value),
+          changes: Stream.fromQueue(settled.changes),
+        }),
+      ),
+    );
+  }
   if (options?.historyPaging !== "no-http") {
     makeThreadState = makeThreadState.pipe(
       Effect.provideService(
@@ -303,6 +324,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     lastRequestCompletionMarker,
     lastAcceptBoundedSnapshot,
     lastAcceptCompactTurnItems,
+    lastSettledTextOnly,
     supervisorState,
     supervisorSession,
     savedThreads,
@@ -2585,6 +2607,45 @@ describe("EnvironmentThreads", () => {
       );
       expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
       expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE + 4);
+    }),
+  );
+  it.effect(
+    "a phone showing replies once written subscribes for settled text, and resubscribes when the setting changes (1.67.73)",
+    () =>
+      Effect.gen(function* () {
+        const setting = {
+          value: yield* Ref.make(true),
+          changes: yield* Queue.unbounded<boolean>(),
+        };
+        const harness = yield* makeHarness({
+          httpSnapshot: { _tag: "unavailable" },
+          settledTextOnly: setting,
+        });
+        yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
+          Stream.filter((count) => count >= 1),
+          Stream.runHead,
+        );
+        expect(yield* Ref.get(harness.lastSettledTextOnly)).toBe(true);
+
+        // "Show replies as they're written" turned on: the open chat streams again at once.
+        yield* Ref.set(setting.value, false);
+        yield* Queue.offer(setting.changes, false);
+        yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
+          Stream.filter((count) => count >= 2),
+          Stream.runHead,
+        );
+        expect(yield* Ref.get(harness.lastSettledTextOnly)).toBeUndefined();
+      }),
+  );
+
+  it.effect("a client without the reply setting (the web) never asks for settled text", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ httpSnapshot: { _tag: "unavailable" } });
+      yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
+        Stream.filter((count) => count >= 1),
+        Stream.runHead,
+      );
+      expect(yield* Ref.get(harness.lastSettledTextOnly)).toBeUndefined();
     }),
   );
 });

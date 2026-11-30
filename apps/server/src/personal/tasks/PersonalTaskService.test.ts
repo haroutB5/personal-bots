@@ -60,6 +60,7 @@ import {
 } from "../browser/sensitiveExposureStore.ts";
 import { withSchedulersEnv } from "../schedulersSwitch.testFixtures.ts";
 import * as PersonalTaskService from "./PersonalTaskService.ts";
+import { LIVE_STATUS_KEPT_THROUGH_FAILED_READS } from "./taskLiveStatus.ts";
 import { taskChatAutoArchiveCandidatesSql } from "../taskChatAutoArchivePolicy.ts";
 import { QUEUED_HELP_NOTE } from "../browser/browserShared.ts";
 
@@ -167,8 +168,12 @@ interface Harness {
   readonly contextTokens: Map<string, number>;
   /** The step each chat's live run is in, as PersonalEngine.liveToolSteps reports it. */
   readonly liveSteps: Map<string, Omit<PersonalEngine.PersonalLiveToolStep, "threadId">>;
+  /** What each chat's live run has said, as PersonalEngine.liveReplyTexts reports it. */
+  readonly liveReplies: Map<string, Omit<PersonalEngine.PersonalLiveReplyText, "threadId">>;
   /** How often liveToolSteps was read. */
   liveStepReads: number;
+  /** liveToolSteps fails while this is set (an unreadable engine). */
+  liveStepsFail: boolean;
   /**
    * Sends the orchestrator queued as separate runs, which start once the active
    * run ends: a start or queue send to a busy chat, and a steer when
@@ -197,7 +202,9 @@ const makeHarness = (): Harness => ({
   activity: new Map(),
   contextTokens: new Map(),
   liveSteps: new Map(),
+  liveReplies: new Map(),
   liveStepReads: 0,
+  liveStepsFail: false,
   queued: [],
   steered: [],
   steerQueues: false,
@@ -530,14 +537,27 @@ const makeEngine = (harness: Harness) =>
       toolStepsSince: () => Effect.succeed([]),
       activitiesByIds: () => Effect.succeed([]),
       workingSnapshot: () => Effect.succeed([]),
+      liveReplyTexts: (threadIds) =>
+        Effect.sync(() =>
+          threadIds.flatMap((threadId) => {
+            const said = harness.liveReplies.get(threadId);
+            return said === undefined ? [] : [{ threadId, ...said }];
+          }),
+        ),
       liveToolSteps: (threadIds) =>
-        Effect.sync(() => {
-          harness.liveStepReads += 1;
-          return threadIds.flatMap((threadId) => {
-            const step = harness.liveSteps.get(threadId);
-            return step === undefined ? [] : [{ threadId, ...step }];
-          });
-        }),
+        Effect.suspend(() =>
+          harness.liveStepsFail ? Effect.die(new Error("engine read failed")) : Effect.void,
+        ).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              harness.liveStepReads += 1;
+              return threadIds.flatMap((threadId) => {
+                const step = harness.liveSteps.get(threadId);
+                return step === undefined ? [] : [{ threadId, ...step }];
+              });
+            }),
+          ),
+        ),
       liveTaskIds: (threadId) => Effect.sync(() => [...(harness.background.get(threadId) ?? [])]),
       activitySignals: (threadIds) =>
         Effect.sync(() =>
@@ -2178,6 +2198,140 @@ it.effect(
       yield* liveStatusPass;
       expect(upserts).toHaveLength(sent);
       expect((yield* reload(task.taskId)).liveStatus).toBeUndefined();
+    }).pipe(Effect.provide(makeLayer(harness)));
+  },
+);
+
+it.effect(
+  "a running task's reply line: in-between text until a tool after it finishes, then its step, else Writing reply (1.67.73)",
+  () => {
+    const harness = makeHarness();
+    const fake = (...parts: ReadonlyArray<string>) => parts.join("");
+    const token = fake("gh", "p_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+    return Effect.gen(function* () {
+      yield* seedBots;
+      const task = yield* createRoot("reply-line");
+      const threadId = threadOf(task);
+      yield* beginTurn(harness, threadId);
+      const upserts = yield* collectUpserts(task.taskId);
+      const replayed = upserts.length;
+
+      // Live, nothing said yet: "Writing reply…", and the old field stays absent for old phones.
+      harness.liveReplies.set(threadId, { text: null, toolSettledAfterText: false });
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(replayed + 1);
+      expect(upserts.at(-1)!.replyStatus).toEqual({ text: "Writing reply…" });
+      expect(upserts.at(-1)!.liveStatus).toBeUndefined();
+
+      // An in-between line, redacted and clipped, wins over the step it introduces.
+      harness.liveReplies.set(threadId, {
+        text: `Let me check the logs with ${token} first.\n\nThen I will fix it.`,
+        toolSettledAfterText: false,
+      });
+      harness.liveSteps.set(threadId, {
+        type: "command_execution",
+        title: null,
+        description: "read the log",
+        toolName: null,
+      });
+      yield* liveStatusPass;
+      expect(upserts.at(-1)!.replyStatus).toEqual({
+        text: "Let me check the logs with [hidden] first.",
+      });
+      expect(upserts.at(-1)!.liveStatus).toEqual({ text: "Running: read the log" });
+      expect(JSON.stringify(upserts)).not.toContain(token);
+
+      // A tool after it finished: the line moves to the step being run.
+      harness.liveReplies.set(threadId, {
+        text: "Let me check the logs first.",
+        toolSettledAfterText: true,
+      });
+      harness.liveSteps.set(threadId, {
+        type: "command_execution",
+        title: null,
+        description: "build APK",
+        toolName: null,
+      });
+      yield* liveStatusPass;
+      expect(upserts.at(-1)!.replyStatus).toEqual({ text: "Running: build APK" });
+
+      // A question it waits on comes first, whatever it said.
+      harness.liveReplies.set(threadId, {
+        text: "One question first.",
+        toolSettledAfterText: false,
+      });
+      harness.liveSteps.set(threadId, {
+        type: "user_input_request",
+        title: null,
+        description: null,
+        toolName: null,
+      });
+      yield* liveStatusPass;
+      expect(upserts.at(-1)!.replyStatus).toEqual({ text: "Waiting for your answer" });
+
+      // Unchanged passes send nothing; the end of the turn takes both lines away.
+      const sent = upserts.length;
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(sent);
+      const turnId = harness.sessions.get(threadId)!.activeTurnId!;
+      yield* endTurn(harness, threadId, turnId, "Done.");
+      expect(upserts.at(-1)!.replyStatus).toBeUndefined();
+      expect(upserts.at(-1)!.liveStatus).toBeUndefined();
+    }).pipe(Effect.provide(makeLayer(harness)));
+  },
+);
+
+it.effect(
+  "a live line survives one or two failed engine reads, then clears, and comes back when the engine does (1.67.73)",
+  () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      yield* seedBots;
+      const task = yield* createRoot("live-status-engine-down");
+      const threadId = threadOf(task);
+      yield* beginTurn(harness, threadId);
+      const upserts = yield* collectUpserts(task.taskId);
+      harness.liveSteps.set(threadId, {
+        type: "command_execution",
+        title: null,
+        description: "build APK",
+        toolName: null,
+      });
+      yield* liveStatusPass;
+      expect(upserts.at(-1)!.liveStatus).toEqual({ text: "Running: build APK" });
+      const sent = upserts.length;
+
+      // The step ends while the engine cannot be read.
+      harness.liveSteps.delete(threadId);
+      harness.liveStepsFail = true;
+      for (let pass = 0; pass < LIVE_STATUS_KEPT_THROUGH_FAILED_READS; pass += 1) {
+        yield* liveStatusPass;
+        expect(upserts).toHaveLength(sent);
+        expect((yield* reload(task.taskId)).liveStatus).toEqual({ text: "Running: build APK" });
+      }
+      // The next failed read clears it, once.
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(sent + 1);
+      expect(upserts.at(-1)!.liveStatus).toBeUndefined();
+      expect((yield* reload(task.taskId)).liveStatus).toBeUndefined();
+      yield* liveStatusPass;
+      expect(upserts).toHaveLength(sent + 1);
+
+      // The engine is back with a new step: the line returns.
+      harness.liveStepsFail = false;
+      harness.liveSteps.set(threadId, {
+        type: "command_execution",
+        title: null,
+        description: "run tests",
+        toolName: null,
+      });
+      yield* liveStatusPass;
+      expect(upserts.at(-1)!.liveStatus).toEqual({ text: "Running: run tests" });
+
+      // A single failed read after a good one keeps the line again (the count restarted).
+      harness.liveStepsFail = true;
+      yield* liveStatusPass;
+      expect((yield* reload(task.taskId)).liveStatus).toEqual({ text: "Running: run tests" });
     }).pipe(Effect.provide(makeLayer(harness)));
   },
 );

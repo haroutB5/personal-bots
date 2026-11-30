@@ -117,3 +117,37 @@ describe("buildChatFeed", () => {
     expect(second[3]).not.toBe(first[3]);
   });
 });
+
+describe("work rows mask credentials (1.67.73)", () => {
+  it("shows a step's command with its credentials hidden", () => {
+    const key = ["gh", "p_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].join("");
+    const entries = workEntriesFromActivities([
+      {
+        id: "a1",
+        tone: "tool",
+        kind: "tool.completed",
+        summary: `GH_TOKEN=${key} git push`,
+        payload: {},
+        turnId: TurnId.make("turn-1"),
+        createdAt: "2026-11-04T09:00:00.000Z",
+      },
+    ] as never);
+    expect(entries.map((entry) => entry.label)).toEqual(["[hidden] git push"]);
+  });
+
+  it("shows a step's paths word for word (1.67.73 review)", () => {
+    const summary = "git diff -- packages/contracts/src/personalProgressNote.ts";
+    const entries = workEntriesFromActivities([
+      {
+        id: "a1",
+        tone: "tool",
+        kind: "tool.completed",
+        summary,
+        payload: {},
+        turnId: TurnId.make("turn-1"),
+        createdAt: "2026-11-04T09:00:00.000Z",
+      },
+    ] as never);
+    expect(entries.map((entry) => entry.label)).toEqual([summary]);
+  });
+});

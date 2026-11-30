@@ -13,6 +13,7 @@ import {
   EnvironmentRegistry,
   EnvironmentSupervisor,
   PrimaryConnectionTarget,
+  ReplyDelivery,
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
 import { KnownSessionGrants } from "@t3tools/client-runtime/state/runtime";
@@ -70,6 +71,7 @@ import {
 } from "../settings/restartLaptopModel";
 import { authorizationHeaders, authorizedFetch, bearerTokenFetch } from "../authorizedRequest";
 import { wipeOutgoingThread } from "../chat/composerSendModel";
+import { loadReplySetting, replyDeliveryService } from "../chat/replySetting";
 import { liveViewURLs, type LiveViewURLs } from "../computer/liveViewAccess";
 import { PERFORMANCE_STREAM_REQUEST } from "../computer/performanceFeed";
 import type { OpenPerformanceStream } from "../computer/usePerformanceFeed";
@@ -79,7 +81,7 @@ import { createNativePorts, type NativeBlob } from "../platform/nativePorts";
 import { createNativeEnvironmentCache } from "./nativeCache";
 import { subscribeConnectedPhase } from "./connectionSubscription";
 import { connectWithDeadline } from "./connectDeadline";
-import { watchSocket } from "./socketWatchdog";
+import { untilSocketEnds, watchSocket } from "./socketWatchdog";
 import { threadSnapshotLoader } from "./threadSnapshotLoader";
 import { phoneHasInternet, resetNetworkClient } from "./networkReset";
 import { shouldResetNetworkClient } from "./reconnectPolicy";
@@ -303,6 +305,9 @@ export function createNativePersonal(
   });
   const loader = threadSnapshotLoader(stored);
 
+  // A chat opened before this read finishes subscribes with the default and follows the
+  // saved choice once it is read.
+  void loadReplySetting();
   const runtime = Atom.runtime(
     Layer.mergeAll(
       Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry),
@@ -311,6 +316,7 @@ export function createNativePersonal(
         load: () => Effect.succeed(Option.none()),
       }),
       Layer.succeed(ThreadSnapshotLoader, loader),
+      ReplyDelivery.layer(replyDeliveryService),
       Layer.succeed(KnownSessionGrants, {
         authenticated: true,
         scopes: grantedScopes(stored.scope),
@@ -510,18 +516,19 @@ export function createNativePersonal(
         // A probe answer that queues behind a big download on 3G is waited for while frames
         // keep arriving (socketWatchdog.ts).
         const watchdog = watchSocket(() => Effect.runPromise(next.session.probe), next.frames);
-        await Promise.race([
-          Effect.runPromise(next.closed),
-          disposedPromise,
-          retrySignal.promise,
-          watchdog.dead,
-        ]);
-        socketAlive = false;
-        if (restartStatusTimer !== null) {
-          clearTimeout(restartStatusTimer);
-          restartStatusTimer = null;
+        try {
+          await untilSocketEnds(watchdog, [
+            Effect.runPromise(next.closed),
+            disposedPromise,
+            retrySignal.promise,
+          ]);
+        } finally {
+          socketAlive = false;
+          if (restartStatusTimer !== null) {
+            clearTimeout(restartStatusTimer);
+            restartStatusTimer = null;
+          }
         }
-        watchdog.stop();
         // A session that drops within ten seconds is part of the same outage.
         if (Date.now() - connectedAt >= 10_000) {
           unstable = 0;

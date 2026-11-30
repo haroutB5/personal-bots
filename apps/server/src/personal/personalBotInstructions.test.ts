@@ -83,6 +83,16 @@ describe("personalBotSystemInstructions", () => {
     assert.include(text, "continueChatId");
   });
 
+  // 1.67.73: a reminder set with a session-only scheduler (CronCreate) never fired.
+  it("sends reminders and schedules to create_routine, never a session-only scheduler", () => {
+    const text = personalBotSystemInstructions(persona(""));
+
+    assert.include(text, "Reminders and one-off or repeating schedules use create_routine");
+    assert.include(text, 'frequency "once" with a date and time');
+    assert.include(text, 'delivery "relay" for plain text');
+    assert.include(text, "Never use a session-only scheduler");
+  });
+
   it("still gives a bot with blank instructions and title its name and the app rules", () => {
     const text = personalBotSystemInstructions(persona("   ", " "));
 

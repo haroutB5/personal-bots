@@ -1,9 +1,9 @@
 // The live status line of each running task: what its bot is doing now, sent to the phone.
-import { liveStatusLine } from "@t3tools/contracts";
+import { liveReplyLine, liveStatusLine } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import type { PersonalLiveToolStep } from "../engine/PersonalEngine.ts";
+import type { PersonalLiveReplyText, PersonalLiveToolStep } from "../engine/PersonalEngine.ts";
 import type { TaskCore } from "./taskCore.ts";
 import type { Changed } from "./taskShared.ts";
 
@@ -13,12 +13,36 @@ import type { Changed } from "./taskShared.ts";
  */
 export const LIVE_STATUS_INTERVAL = "5 seconds";
 
+/**
+ * Failed engine reads in a row that keep the lines as they were: a blip of up to ~10 s. On the
+ * next failed read the lines clear, so a step that ended while the engine could not be read
+ * does not stay "Running" on the phone.
+ */
+export const LIVE_STATUS_KEPT_THROUGH_FAILED_READS = 2;
+
 /** The line for a chat's current step: the shared, redacting builder; never the command. */
 export const liveStatusForStep = (step: PersonalLiveToolStep | undefined): string | null =>
   step === undefined ? null : liveStatusLine(step);
 
+/**
+ * The reply line (`liveReplyLine`) of a live chat: its in-between text until a tool after it
+ * finishes, else its step, else "Writing reply…". Null when the chat's run is not live.
+ */
+export const replyLineFor = (
+  said: PersonalLiveReplyText | undefined,
+  step: PersonalLiveToolStep | undefined,
+): string | null =>
+  said === undefined
+    ? null
+    : liveReplyLine({
+        text: said.text,
+        toolSettledAfterText: said.toolSettledAfterText,
+        step: step ?? null,
+      });
+
 export const makeTaskLiveStatus = (core: TaskCore) => {
-  const { engine, liveByTask, publish, repository } = core;
+  const { engine, liveByTask, publish, replyByTask, repository } = core;
+  let failedReads = 0;
 
   /**
    * One pass, under the service lock so a task read here is never older than one another
@@ -28,40 +52,62 @@ export const makeTaskLiveStatus = (core: TaskCore) => {
    */
   const checkLiveStatus = Effect.fn("PersonalTaskService.checkLiveStatus")(function* () {
     const attempts = yield* repository.listActiveAttempts();
-    if (attempts.length === 0 && liveByTask.size === 0) return;
-    const steps =
-      attempts.length === 0
+    if (attempts.length === 0 && liveByTask.size === 0 && replyByTask.size === 0) return;
+    const threadIds = attempts.map((attempt) => attempt.providerThreadId);
+    const readOrNull = <A>(read: Effect.Effect<ReadonlyArray<A>, unknown>) =>
+      read.pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.as(
+                Effect.logWarning("personal tasks could not read the live steps", {
+                  cause: Cause.pretty(cause).slice(0, 1_000),
+                }),
+                null,
+              ),
+        ),
+      );
+    const steps = attempts.length === 0 ? [] : yield* readOrNull(engine.liveToolSteps(threadIds));
+    const said =
+      attempts.length === 0 || steps === null
         ? []
-        : yield* engine.liveToolSteps(attempts.map((attempt) => attempt.providerThreadId)).pipe(
-            Effect.catchCause((cause) =>
-              Cause.hasInterruptsOnly(cause)
-                ? Effect.failCause(cause)
-                : Effect.as(
-                    Effect.logWarning("personal tasks could not read the live steps", {
-                      cause: Cause.pretty(cause).slice(0, 1_000),
-                    }),
-                    null,
-                  ),
-            ),
-          );
-    // An unreadable engine says nothing new: every line stays as it is until the next pass.
-    if (steps === null) return;
-    const stepByThread = new Map(steps.map((step) => [step.threadId as string, step]));
+        : yield* readOrNull(engine.liveReplyTexts(threadIds));
+    // An unreadable engine says nothing new for a pass or two; after that a line it cannot
+    // confirm is cleared, as if the step had ended.
+    if (steps === null || said === null) {
+      failedReads += 1;
+      if (failedReads <= LIVE_STATUS_KEPT_THROUGH_FAILED_READS) return;
+    } else {
+      failedReads = 0;
+    }
+    const stepByThread = new Map((steps ?? []).map((step) => [step.threadId as string, step]));
+    const saidByThread = new Map((said ?? []).map((row) => [row.threadId as string, row]));
     const next = new Map<string, string>();
+    const nextReply = new Map<string, string>();
     for (const attempt of attempts) {
-      const line = liveStatusForStep(stepByThread.get(attempt.providerThreadId));
+      const step = stepByThread.get(attempt.providerThreadId);
+      const line = liveStatusForStep(step);
       if (line !== null) next.set(attempt.taskId, line);
+      const reply = replyLineFor(saidByThread.get(attempt.providerThreadId), step);
+      if (reply !== null) nextReply.set(attempt.taskId, reply);
     }
-    const changedIds: Array<string> = [];
-    for (const [taskId, line] of next) {
-      if (liveByTask.get(taskId) !== line) changedIds.push(taskId);
+    const changedIds = new Set<string>();
+    for (const [lines, previous] of [
+      [next, liveByTask],
+      [nextReply, replyByTask],
+    ] as const) {
+      for (const [taskId, line] of lines) {
+        if (previous.get(taskId) !== line) changedIds.add(taskId);
+      }
+      for (const taskId of previous.keys()) {
+        if (!lines.has(taskId)) changedIds.add(taskId);
+      }
     }
-    for (const taskId of liveByTask.keys()) {
-      if (!next.has(taskId)) changedIds.push(taskId);
-    }
-    if (changedIds.length === 0) return;
+    if (changedIds.size === 0) return;
     liveByTask.clear();
     for (const [taskId, line] of next) liveByTask.set(taskId, line);
+    replyByTask.clear();
+    for (const [taskId, line] of nextReply) replyByTask.set(taskId, line);
     // A task that stopped running already went out without a line (forClient drops it), so
     // only running tasks need the upsert: no extra frame when a task ends.
     const changed: Changed = [];

@@ -1,4 +1,5 @@
 import {
+  maskCommandText,
   PERSONAL_TASK_RETRYABLE_STATUSES,
   PERSONAL_TASK_TERMINAL_STATUSES,
   type PersonalRoutine,
@@ -91,10 +92,12 @@ export interface PlainError {
  * any other error is shown as it is.
  */
 export function plainError(errorMessage: string): PlainError {
-  const system = explainSystemFailure(errorMessage);
+  // A failed step's error often quotes its command: credentials in it read [hidden].
+  const masked = maskCommandText(errorMessage);
+  const system = explainSystemFailure(masked);
   return system === null
-    ? { message: errorMessage, detail: null }
-    : { message: system.message, detail: errorMessage };
+    ? { message: masked, detail: null }
+    : { message: system.message, detail: masked };
 }
 
 /** {@link plainError}'s message, passing null through. */
@@ -246,6 +249,29 @@ export function mergeTaskLists(
     }
   }
   return merged;
+}
+
+/**
+ * A work record as Task detail shows it. Bots write commands into their proof and next
+ * steps, so every field is masked like a command line.
+ */
+export function maskedWorkRecord(record: PersonalTaskWorkRecord): PersonalTaskWorkRecord {
+  return {
+    ...record,
+    objective: maskCommandText(record.objective),
+    decisions: record.decisions.map((decision) => maskCommandText(decision)),
+    evidence: record.evidence.map((item) => ({
+      label: maskCommandText(item.label),
+      ref: maskCommandText(item.ref),
+    })),
+    outstanding: record.outstanding.map((item) => maskCommandText(item)),
+    nextStep: maskCommandText(record.nextStep),
+    lastResult: maskCommandText(record.lastResult),
+    updates: record.updates.map((update) => ({
+      at: update.at,
+      text: maskCommandText(update.text),
+    })),
+  };
 }
 
 /** Whether the record holds anything the bot or the server added beyond the objective. */

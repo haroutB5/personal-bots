@@ -111,6 +111,12 @@ export const PersonalTask = Schema.Struct({
    * whenever the task is not in a tool step.
    */
   liveStatus: Schema.optional(PersonalTaskLiveStatus),
+  /**
+   * Set while a task runs: its line for a phone that shows replies once written. The bot's
+   * in-between line ("Let me check the logs…"), else the step it is in, else "Writing reply…"
+   * (`liveReplyLine`). Absent from servers before 1.67.73; an older phone ignores it.
+   */
+  replyStatus: Schema.optional(PersonalTaskLiveStatus),
 });
 export type PersonalTask = typeof PersonalTask.Type;
 

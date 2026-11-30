@@ -1,4 +1,10 @@
-import { PROGRESS_NOTE_HIDDEN, hideSecretLikeRuns, plainLine } from "./personalProgressNote.ts";
+import {
+  NOTE_LINE_READ_MAX_CHARS,
+  PROGRESS_NOTE_HIDDEN,
+  hideSecretLikeRuns,
+  maskLineWithin,
+  plainLine,
+} from "./personalProgressNote.ts";
 
 /**
  * The live status line of a working bot: what it is doing right now, as one short line
@@ -30,10 +36,15 @@ export const LIVE_STATUS_STEP_TYPES: ReadonlyArray<string> = [
   "user_input_request",
 ];
 
-const LINK = /\b[a-z][a-z0-9+.-]*:\/\/([^\s/?#'"`<>]+)[^\s'"`<>]*/gi;
-const EMAIL = /\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g;
+// None of these reads a long run again from each of its characters: a 2,600-character line of
+// dotted or comma-joined words took 12 to 30 ms (found making the review's sweep of
+// 96f7c6884cd0 small). A scheme is 32 characters at most; an address starts where its run's
+// first word does (what `\b` found first), and a path where its run starts. Checked against
+// the old patterns on 300,000 random lines: the same output.
+const LINK = /\b[a-z][a-z0-9+.-]{0,31}:\/\/([^\s/?#'"`<>]+)[^\s'"`<>]*/gi;
+const EMAIL = /\b(?<=(?:^|[^\w.+-])[.+-]*)[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g;
 /** A run without spaces or quotes that holds a slash or backslash. */
-const PATH_LIKE = /[^\s'"`<>]*[\\/][^\s'"`<>]*/g;
+const PATH_LIKE = /(?<![^\s'"`<>])[^\s'"`<>]*[\\/][^\s'"`<>]*/g;
 
 /** A link reads as its host, without any user or password in front of it. */
 function linkHost(_link: string, authority: string): string {
@@ -68,13 +79,18 @@ export function liveStatusText(
 ): string | null {
   if (typeof raw !== "string") return null;
   for (const candidate of raw.split(/\r?\n/)) {
-    const reduced = hideSecretLikeRuns(
-      plainLine(candidate)
-        .replace(LINK, linkHost)
-        .replace(EMAIL, PROGRESS_NOTE_HIDDEN)
-        .replace(PATH_LIKE, pathTail),
+    // A long line is masked, then cut, and a quote the line leaves open is read as if it
+    // closed on a later line (`maskLineWithin`): a cut made first can leave a secret's quote
+    // open, and no pattern takes an open quote.
+    const reduced = maskLineWithin(candidate, NOTE_LINE_READ_MAX_CHARS, (part) =>
+      hideSecretLikeRuns(
+        plainLine(part)
+          .replace(LINK, linkHost)
+          .replace(EMAIL, PROGRESS_NOTE_HIDDEN)
+          .replace(PATH_LIKE, pathTail),
+      ),
     ).trim();
-    if (reduced.length === 0 || reduced === PROGRESS_NOTE_HIDDEN) continue;
+    if (reduced.length === 0 || reduced === PROGRESS_NOTE_HIDDEN || reduced === "…") continue;
     return clip(reduced, max);
   }
   return null;
@@ -119,4 +135,58 @@ export function liveStatusLine(
     default:
       return null;
   }
+}
+
+/**
+ * The live line before a reply has any text: the bot is working on its answer and has said
+ * nothing yet (or is past its last in-between line).
+ */
+export const WRITING_REPLY_LINE = "Writing reply…";
+
+/** Turn items that are a tool step: a reply's final answer is the text after the last one. */
+export const REPLY_TOOL_STEP_TYPES: ReadonlyArray<string> = [
+  "command_execution",
+  "dynamic_tool",
+  "file_change",
+  "file_search",
+  "web_search",
+  "subagent",
+];
+
+/** Turn items that wait on the owner: the text before one shows with its card. */
+export const REPLY_OWNER_WAIT_TYPES: ReadonlyArray<string> = [
+  "approval_request",
+  "user_input_request",
+  "secret_request",
+  "link_request",
+];
+
+/** What the reply line reads, gathered from the live run (the server's query or the phone's projection). */
+export interface LiveReplyState {
+  /** The newest finished assistant text of the run, if any. */
+  readonly text: string | null;
+  /** A tool step after that text has finished, so the text no longer says what the bot is doing. */
+  readonly toolSettledAfterText: boolean;
+  /** The run's newest unfinished step, as for `liveStatusLine`. */
+  readonly step: LiveStatusStep | null;
+}
+
+/**
+ * The live line while replies arrive in one go ("Show replies as they're written" off): the
+ * bot's in-between line ("Let me check the logs…") takes the place of the bubble it would have
+ * been. A question or approval it waits on comes first; an in-between line holds until a tool
+ * after it finishes; then the step being run ("Running: build APK"); else "Writing reply…".
+ * Redacted and clipped like every live line.
+ */
+export function liveReplyLine(
+  state: LiveReplyState,
+  max: number = PERSONAL_LIVE_STATUS_MAX_CHARS,
+): string {
+  const step = state.step === null ? null : liveStatusLine(state.step, max);
+  if (step !== null && REPLY_OWNER_WAIT_TYPES.includes(state.step?.type ?? "")) return step;
+  if (!state.toolSettledAfterText) {
+    const said = liveStatusText(state.text, max);
+    if (said !== null) return said;
+  }
+  return step ?? WRITING_REPLY_LINE;
 }

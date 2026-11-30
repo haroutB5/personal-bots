@@ -64,6 +64,7 @@ import { useGoalOwnerAction } from "./useGoalOwnerAction";
 import { QuestionCard, type QuestionPhase } from "./QuestionCard";
 import { ensureSeenAtLoaded, saveSeenAt, useSeenAt, useSeenAtLoaded } from "./seenAt";
 import { SinceLooked } from "./SinceLooked";
+import { useRepliesStreamed } from "../chat/replySetting";
 
 /** Share of the track where the now line sits; queued work is drawn after it. */
 const NOW_AT = 0.88;
@@ -485,6 +486,7 @@ export function WorkScreen({
       }),
     [projects, tasks, now, botMap],
   );
+  const repliesStreamed = useRepliesStreamed();
   const running = useMemo(
     () =>
       buildRunningView({
@@ -495,8 +497,9 @@ export function WorkScreen({
         chatTitles,
         botName: (botId) => botMap.get(botId)?.name ?? "Removed bot",
         nowMs: now,
+        batched: !repliesStreamed,
       }),
-    [view, tasks, projectSummary, working.notes, chatTitles, botMap, now],
+    [view, tasks, projectSummary, working.notes, chatTitles, botMap, now, repliesStreamed],
   );
   const stuckLabelOf = (bar: WorkBar) =>
     bar.taskId === null ? null : taskStuckLabel(tasks?.get(bar.taskId), timeline.nowMs);
@@ -508,7 +511,7 @@ export function WorkScreen({
       task.taskId,
       (botId) => botMap.get(botId)?.name ?? "Removed bot",
     );
-    return taskLiveLine({ task, helpers, nowMs: timeline.nowMs });
+    return taskLiveLine({ task, helpers, nowMs: timeline.nowMs, batched: !repliesStreamed });
   };
   // With goals on screen, an empty "Not in a goal" group says nothing.
   const looseHidden = projectSummary.cards.length > 0 && running.loose.length === 0;

@@ -399,3 +399,22 @@ NodeTest.test(
     NodeAssert.ok(!JSON.stringify(report).includes("aGVsbG8="));
   },
 );
+
+NodeTest.test("LONGPLAIN and LONGREPLY stream one long answer over the seconds asked", async () => {
+  const startedAt = Date.now();
+  const plain = await prompt("LONGPLAIN1");
+  NodeAssert.ok(Date.now() - startedAt >= 900, "paced, not all at once");
+  NodeAssert.match(plain, /^Paragraph 1 of the long reply\./);
+  NodeAssert.match(plain, /End of the long reply\.$/);
+  NodeAssert.ok(plain.length > 5000);
+
+  const withTool = await prompt("LONGREPLY1");
+  // The in-between line, the Bash step (no text), then the answer.
+  NodeAssert.match(withTool, /^Checking the build first\.\n\nParagraph 1/);
+  NodeAssert.match(withTool, /End of the long reply\.$/);
+
+  // A tag tells one answer from another.
+  const tagged = await prompt("LONGPLAIN1 t2");
+  NodeAssert.match(tagged, /^Paragraph 1 of the long reply\. \[t2\] /);
+  NodeAssert.match(tagged, /End of the long reply\. \[t2\]$/);
+});

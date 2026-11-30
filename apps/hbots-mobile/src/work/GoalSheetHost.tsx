@@ -14,6 +14,7 @@ import { useBotShells } from "../personal/useBotShells";
 import { useWorkingThreads } from "../working/useWorkingThreads";
 import { ProjectSheet } from "./ProjectSheet";
 import { useGoalOwnerAction } from "./useGoalOwnerAction";
+import { useRepliesStreamed } from "../chat/replySetting";
 
 const NO_TASKS: ReadonlyMap<string, PersonalTask> = new Map();
 const NO_ROWS: ReadonlyArray<GoalNowRow> = [];
@@ -78,6 +79,7 @@ export function GoalSheetHost({
       }),
     [projects, tasks, now, botMap],
   );
+  const repliesStreamed = useRepliesStreamed();
   const rows = useMemo<ReadonlyArray<GoalNowRow>>(() => {
     const botIdByThread = new Map<string, string>(
       (links ?? []).map((link) => [link.threadId, link.botId]),
@@ -99,9 +101,22 @@ export function GoalSheetHost({
         chatTitles,
         botName: (botId) => botMap.get(botId)?.name ?? "Removed bot",
         nowMs: now,
+        batched: !repliesStreamed,
       }).rowsByProject.get(projectId) ?? NO_ROWS
     );
-  }, [projectId, links, bots, shells, tasks, chatTitles, summary, working.notes, now, botMap]);
+  }, [
+    projectId,
+    links,
+    bots,
+    shells,
+    tasks,
+    chatTitles,
+    summary,
+    working.notes,
+    now,
+    botMap,
+    repliesStreamed,
+  ]);
 
   const card = [...summary.cards, ...summary.more, ...summary.quiet].find(
     (entry) => entry.projectId === projectId,
