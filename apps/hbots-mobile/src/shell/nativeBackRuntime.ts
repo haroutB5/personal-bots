@@ -37,13 +37,10 @@ export function followNativeBackSwitch(): void {
   module?.addListener?.("onNativeBack", () => {
     nativeBackGate.settle();
   });
-  // A second Back during the slide can reach JS before that event: settle first, so React
-  // Navigation's Back handler acts on the screen beneath. Added after the navigator's own
-  // listener (the container is mounted before any chat), so it runs before it.
-  BackHandler.addEventListener("hardwareBackPress", () => {
-    nativeBackGate.settle();
-    return false;
-  });
+  // A second Back during the slide can reach JS before that event. Added after the navigator's
+  // listener, so it runs first. A Back that settled the leaving chat is handled: falling through
+  // put the app in the background from the Tasks tab (1.67.75 P2).
+  BackHandler.addEventListener("hardwareBackPress", () => nativeBackGate.settle());
 }
 
 /** While `active`, Back goes to JS (a screen over the chat that handles Back itself). */

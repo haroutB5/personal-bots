@@ -104,9 +104,12 @@ function world(nativeModule: "current" | "06184f2feaf9") {
         dispatch({ ...routers.StackActions.pop(1), source: route.key, target: state.key });
       }
     },
-    /** A second Back reaching JS: our listener, then React Navigation's own (goBack if it can). */
+    /**
+     * A second Back reaching JS: our listener (handled when it settles a native pop), then React
+     * Navigation's own (goBack if it can).
+     */
     jsBack(): boolean {
-      settleNativeBack();
+      if (settleNativeBack()) return true;
       if (state.index === 0) return false;
       dispatch(routers.CommonActions.goBack());
       return true;
@@ -168,15 +171,17 @@ describe("native Back keeps React Navigation's stack in step", () => {
     expect(app.state.routes[1]!.key).not.toBe(a.key);
   });
 
-  it("acts on the screen beneath for a second Back during the slide, and pops only once", () => {
+  it("takes a second Back during the slide, pops only once and keeps the app open", () => {
     const app = world("current");
     app.openChat("A");
     const a = app.focusChat();
     app.nativeBack(a);
-    // The navigator cannot go back from Tabs: Back falls through (Tabs' own handler, then Android).
-    expect(app.jsBack()).toBe(false);
+    // Settling the leaving chat handles it: it never falls through to Android's default.
+    expect(app.jsBack()).toBe(true);
     app.dismissed(a);
     expect(app.shown()).toEqual(["Tabs:"]);
+    // Once the slide is over, Back from Tabs falls through as before (Tabs' own handler).
+    expect(app.jsBack()).toBe(false);
   });
 
   it("keeps a chat pushed above the leaving one when onDismissed comes late", () => {
