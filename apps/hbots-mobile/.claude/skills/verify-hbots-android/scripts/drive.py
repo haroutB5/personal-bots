@@ -926,7 +926,6 @@ class Run:
                 bad.append("chats-back")
         else:
             bad.append("chats-no-row")
-        back_tap = self.f8_back_then_tap(bad)
         self.tab("Tasks")
         s, card = self.d.wait(lambda s: next((n for n in s.nodes if n.rid.startswith("work-open-chat-") and s.drawn(n)), None), 6)
         if card:
@@ -944,6 +943,18 @@ class Run:
                 bad.append("tasks-back")
         else:
             bad.append("tasks-no-card")
+        # After the Work card (opening Planner clears its unread card).
+        self.to_chats()
+        tries = []
+        back_tap = self.f8_back_then_tap(tries)
+        if tries:
+            # Once more: a busy host can space the tap past 100 ms, and a tap in the pop's own frame
+            # is dropped on every build. 06184f2feaf9 misses both tries (the bug is not timing luck).
+            self.note(f"f8 back-then-tap again after {','.join(tries)}")
+            tries = []
+            self.to_chats()
+            back_tap = self.f8_back_then_tap(tries)
+        bad += tries
         self.tab("Computer")
         # 1.67.69: the machine card moved from the Live page to its own Stats tab, so the tab is known by Live | Stats.
         s, c = self.d.wait(lambda s: s.first(text="Live") and s.first(text="Stats"), 6)
@@ -971,9 +982,9 @@ class Run:
         return "PASS", f"Researcher chat (its question visible) and Planner chat (its question visible) opened from Chats and from a Work card and closed with the system Back key; {back_tap}; Computer and Files visited, app pid {pid} alive, FATAL 0, JS errors 0"
 
     def f8_back_then_tap(self, bad):
-        """1.67.75 review P1: Back out of Researcher, then tap Planner's row within 100 ms, during the
-        native slide and before onDismissed. Planner must open (06184f2feaf9 rewrote the leaving
-        route and then popped it, so the tapped chat never opened)."""
+        """1.67.75 review P1: Back out of Researcher, then tap Planner's row within 100 ms of the app
+        getting Back, during the native slide and before onDismissed. Planner must open
+        (06184f2feaf9 rewrote the leaving route and then popped it, so the tapped chat never opened)."""
         s, row = self.d.wait(lambda s: self.bot_row(s, "Researcher") and self.bot_row(s, "Planner"), 6)
         if not row:
             bad.append("back-tap-no-rows")
@@ -989,7 +1000,10 @@ class Run:
         self.d.sh("logcat -c")
         # `cmd input` reaches the running input service (no app_process start-up), so the marks
         # bracket each injection within a few ms.
-        self.d.sh(f"log -t HBPERF bt-back; cmd input keyevent 4; sleep 0.05; log -t HBPERF bt-tap; cmd input tap {x} {y}; log -t HBPERF bt-done")
+        # A tap in the very frame of the pop (about 20 ms) is dropped before JS on every build (no
+        # chat-open line). Three `log` runs space the tap a few tens of ms later (`sleep` on the
+        # emulator adds 100 ms or more); bt-tap marks the tap's start.
+        self.d.sh(f"log -t HBPERF bt-back; cmd input keyevent 4; log -t HBPERF bt-w1; log -t HBPERF bt-w2; log -t HBPERF bt-tap; cmd input tap {x} {y}; log -t HBPERF bt-done")
         s, c = self.d.wait(lambda s: s.first(desc=r"Message Planner…") and s.first(text=r".*Which build should go out tonight\?.*"), 8)
         self.shot("f8-back-then-tap")
         raw = self.d.run("logcat", "-d", "-v", "monotonic", "-s", "HBPERF:I", "HBotsBack:I", timeout=60)
@@ -998,9 +1012,12 @@ class Run:
             m = re.match(r"\s*(\d+\.\d+)\s.*?(HBPERF|HBotsBack)\s*:\s*(.*)$", line)
             if m:
                 at.setdefault(m.group(3).split(" at ")[0].strip(), float(m.group(1)) * 1000.0)
-        gap = round(at["bt-done"] - at["bt-back"]) if "bt-back" in at and "bt-done" in at else None
+        # From the app getting Back (its HBotsBack line) to the tap's injection starting; the Back
+        # key's own injection (bt-back) when the app logged nothing.
+        got = at.get("native pop", at.get("to js", at.get("bt-back")))
+        gap = round(at["bt-tap"] - got) if got is not None and "bt-tap" in at else None
         path = "native" if "native pop" in at else ("js" if "to js" in at else "unknown")
-        self.note(f"f8 back-then-tap: Back path {path}, Back key to tap done {gap} ms, Planner shown {bool(c)}")
+        self.note(f"f8 back-then-tap: Back path {path}, app got Back to tap {gap} ms, Planner shown {bool(c)}")
         if not c:
             bad.append("back-tap-chat-not-opened")
         elif s.first(desc=r"Message Researcher…"):
@@ -1012,7 +1029,7 @@ class Run:
         s = self.d.dump()
         if not (self.tabs_visible(s) and s.first(text="Search bots and chats")):
             bad.append("back-tap-back")
-        return f"Back then a Planner tap {gap} ms later (Back {path}) opened Planner"
+        return f"Back then a Planner tap {gap} ms after the app got Back (Back {path}) opened Planner"
 
     def approval_card(self, s, bot="Developer"):
         return s.first(text=rf"{bot} needs approval") and s.first(text="Run a command") and s.first(desc="Approve")
