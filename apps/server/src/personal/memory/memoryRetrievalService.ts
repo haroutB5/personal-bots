@@ -1018,7 +1018,7 @@ export const makeMemoryRetrieval = (
         readonly botId: PersonalBotId;
         readonly name: string;
         readonly team: string | null;
-      }>`SELECT bot_id AS "botId", name, team FROM personal_bots`;
+      }>`SELECT bot_id AS "botId", name, team FROM personal_bots WHERE deleted_at IS NULL`;
       const prefs = yield* sql`
         SELECT ${sql.literal(MEMORY_COLUMNS)} FROM personal_memory m
         WHERE m.deleted_at IS NULL AND m.superseded_at IS NULL AND m.kind = 'preference'

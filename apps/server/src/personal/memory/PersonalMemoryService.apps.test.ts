@@ -492,6 +492,43 @@ describe("rules cap warning", () => {
     }).pipe(Effect.provide(TestLayer)),
   );
 
+  it.effect("leaves out deleted bots: a team of only deleted bots has no row and no warning", () =>
+    Effect.gen(function* () {
+      yield* linkThread("Chat");
+      yield* saveRule("Short rule.");
+      const sql = yield* SqlClient.SqlClient;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      for (let index = 0; index < 3; index++) {
+        yield* sql`
+          INSERT INTO personal_bots (
+            bot_id, name, description, instructions, avatar_shape, avatar_color,
+            model_selection_json, enabled, sort_order, created_at, updated_at, team, deleted_at
+          )
+          VALUES (
+            ${`bot-gone-${index}`}, ${`Gone ${index}`}, '', '', 'blob', '#1A73E8', '{}', 1,
+            ${index + 1}, ${now}, ${now}, 'dev', ${now}
+          )
+        `;
+      }
+      // 55 of 60 rules for the deleted team: alone it would warn.
+      for (let index = 0; index < 55; index++) {
+        yield* sql`
+          INSERT INTO personal_memory (
+            memory_id, scope, scope_id, kind, content, source, sensitivity,
+            created_at, updated_at, deleted_at, version
+          ) VALUES (
+            ${`team-rule-${index}`}, 'team', 'dev', 'preference', ${`Dev rule ${index}.`},
+            'user', 'normal', ${now}, ${now}, NULL, 1
+          )
+        `;
+      }
+      const memory = yield* PersonalMemoryService;
+      const usage = yield* memory.rulesUsage();
+      expect(usage.level).toBe("ok");
+      expect(usage.rows.map((row) => row.botName)).toEqual(["Dev Bot"]);
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
   it.effect("reports exactly which app rules would not fit once the caps are passed", () =>
     Effect.gen(function* () {
       yield* linkThread("Chat");
