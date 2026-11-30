@@ -27,6 +27,9 @@ BOT = os.environ.get("VERIFY_PERF_BOT", "Developer")
 SEED = int(os.environ.get("VERIFY_PERF_SEED", "24"))
 CYCLES = int(os.environ.get("VERIFY_PERF_CYCLES", "5"))
 LIVE_SECONDS = int(os.environ.get("VERIFY_PERF_LIVE", "150"))
+# VERIFY_PERF_TRACE=1: an atrace (gfx view input, app sections) around each scroll, saved as
+# scroll-<n>.trace in the evidence folder. It costs frames itself, so its numbers are not budgets.
+TRACE = os.environ.get("VERIFY_PERF_TRACE") == "1"
 LOGLINE = re.compile(r"^\s*(\d+\.\d+)\s+\d+\s+\d+\s+\w\s+(\S+)\s*:\s?(.*)$")
 
 
@@ -53,19 +56,24 @@ def parse_framestats(text):
             flags = int(row["Flags"])
             queued = int(row.get("SyncQueued") or 0)
             swap = int(row.get("SwapBuffers") or 0)
+            handle = int(row.get("HandleInputStart") or 0)
+            draw = int(row.get("DrawStart") or 0)
         except (KeyError, ValueError):
             continue
         if iv <= 0 or done <= 0:
             continue
         # ui: the main thread's part (late start + input, animation, layout, draw; Fabric mounts run
         # here). gpu: SwapBuffers to FrameCompleted, which on the emulator's software GPU
-        # (swiftshader) is most of the frame and says nothing about the phone.
+        # (swiftshader) is most of the frame and says nothing about the phone. app: input,
+        # animation (Fabric mounts) and measure/layout, without the late start or the draw, where
+        # the main thread waits on a RenderThread stuck in the emulator's eglSwapBuffers.
         frames.append({
             "startMs": iv / 1e6,
             "doneMs": done / 1e6,
             "ms": (done - iv) / 1e6,
             "uiMs": (queued - iv) / 1e6 if queued > iv else None,
             "gpuMs": (done - swap) / 1e6 if swap > 0 and done >= swap else None,
+            "appMs": (draw - handle) / 1e6 if handle > 0 and draw >= handle else None,
             "flags": flags,
         })
     frames.sort(key=lambda f: f["startMs"])
@@ -96,6 +104,15 @@ def frame_stats(frames, budget_ms):
         "jankyPct": round(100 * sum(1 for v in ms if v > budget_ms) / len(ms), 1),
         "over2x": sum(1 for v in ms if v > 2 * budget_ms),
     }
+    app = [f["appMs"] for f in good if f.get("appMs") is not None]
+    if app:
+        out.update({
+            "appP50": pct(app, 50),
+            "appP90": pct(app, 90),
+            "appP99": pct(app, 99),
+            "appMax": round(max(app), 1),
+            "appOver2x": sum(1 for v in app if v > 2 * budget_ms),
+        })
     if ui:
         out.update({
             "uiP50": pct(ui, 50),
@@ -228,7 +245,7 @@ class ChatPerf:
                 extra += f" {k} {x[k]}"
         return (f"p50 {s.get('p50')} p90 {s.get('p90')} max {s.get('max')} janky {s.get('jankyPct')}% | "
                 f"ui p50 {s.get('uiP50')} p90 {s.get('uiP90')} p99 {s.get('uiP99')} max {s.get('uiMax')} "
-                f"janky {s.get('uiJankyPct')}% n {s.get('frames')}{extra}")
+                f"janky {s.get('uiJankyPct')}% | app p99 {s.get('appP99')} max {s.get('appMax')} n {s.get('frames')}{extra}")
 
     def chats_row(self):
         self.r.to_chats()
@@ -261,7 +278,7 @@ class ChatPerf:
             res["openLine"] = msg[-160:]
             if m0 is not None:
                 res["tapToContentMs"] = round(t - m0, 1)
-        res["frames"] = [[round(f["ms"], 1), None if f["uiMs"] is None else round(f["uiMs"], 1)] for f in frames]
+        res["frames"] = [[round(f["ms"], 1), None if f["uiMs"] is None else round(f["uiMs"], 1), None if f.get("appMs") is None else round(f["appMs"], 1)] for f in frames]
         return res
 
     def scroll(self):
@@ -269,6 +286,9 @@ class ChatPerf:
         x = w // 2
         top, bottom = int(h * 0.35), int(h * 0.72)
         all_frames = []
+        if TRACE:
+            self.trace_n = getattr(self, "trace_n", 0) + 1
+            self.d.sh(f"atrace --async_start -c -b 32768 -a {PKG} gfx view input sched freq")
         for _ in range(2):
             self.reset_frames()
             self.d.sh(f"cmd input swipe {x} {top} {x} {bottom} 180")  # older (list is inverted)
@@ -276,8 +296,12 @@ class ChatPerf:
             self.d.sh(f"cmd input swipe {x} {bottom} {x} {top} 180")
             time.sleep(0.9)
             all_frames += self.frames()
+        if TRACE:
+            remote = f"/data/local/tmp/scroll-{self.trace_n}.trace"
+            self.d.sh(f"atrace --async_stop > {remote} 2>/dev/null; true", timeout=60)
+            self.d.run("pull", remote, f"{self.r.ev}/scroll-{self.trace_n}.trace")
         return {"stats": frame_stats(all_frames, self.vsync),
-                "frames": [[round(f["ms"], 1), None if f["uiMs"] is None else round(f["uiMs"], 1)] for f in all_frames]}
+                "frames": [[round(f["ms"], 1), None if f["uiMs"] is None else round(f["uiMs"], 1), None if f.get("appMs") is None else round(f["appMs"], 1)] for f in all_frames]}
 
     def back(self):
         time.sleep(0.5)
@@ -292,7 +316,7 @@ class ChatPerf:
         if m0 is not None and m1 is not None:
             res.update(self.transition(lines, frames, m0, m1))
             res["longestGapMs"] = gaps(frames, m0, m0 + 1000)
-        res["frames"] = [[round(f["ms"], 1), None if f["uiMs"] is None else round(f["uiMs"], 1)] for f in frames]
+        res["frames"] = [[round(f["ms"], 1), None if f["uiMs"] is None else round(f["uiMs"], 1), None if f.get("appMs") is None else round(f["appMs"], 1)] for f in frames]
         return res
 
     # ---- layout: nothing but the header or the work row changed, so nothing may move ----
@@ -337,7 +361,7 @@ class ChatPerf:
     def summary(self):
         out = {}
         for kind in ("open", "scroll", "back"):
-            frames = [{"ms": v[0], "uiMs": v[1], "flags": 0} for run in self.out["runs"] for v in run[kind]["frames"]]
+            frames = [{"ms": v[0], "uiMs": v[1], "appMs": v[2] if len(v) > 2 else None, "flags": 0} for run in self.out["runs"] for v in run[kind]["frames"]]
             st = frame_stats(frames, self.vsync)
             for key in ("toNativeMs", "toFirstFrameMs", "deliveredMs", "longestGapMs", "tapToContentMs", "fromTapMs", "markSpreadMs"):
                 vals = [run[kind][key] for run in self.out["runs"] if run[kind].get(key) is not None]
