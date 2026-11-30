@@ -72,7 +72,7 @@ export const openProjectsContext = (
   const shown = projects.slice(0, OPEN_PROJECTS_CONTEXT_MAX);
   const more = projects.length - shown.length;
   return [
-    "Open projects (yours, kept with update_project):",
+    "Open projects in this chat (yours, kept with update_project):",
     ...shown.map((project) => `- ${projectLine(project, nowMs)}`),
     ...(more > 0 ? [`- and ${more} more`] : []),
   ].join("\n");

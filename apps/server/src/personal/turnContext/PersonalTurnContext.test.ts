@@ -1,5 +1,6 @@
 import {
   MessageId,
+  PersonalBotId,
   ThreadId,
   personalReplyContext,
   makePersonalReplyQuote,
@@ -7,9 +8,12 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import type * as PersonalBotRepository from "../PersonalBotRepository.ts";
+import * as PersonalProjectRepository from "../projects/PersonalProjectRepository.ts";
 import type * as PersonalExternalMcpService from "../externalMcp/PersonalExternalMcpService.ts";
 import type * as PersonalMemoryService from "../memory/PersonalMemoryService.ts";
 import type * as PersonalVoiceCallRepository from "../voiceCalls/PersonalVoiceCallRepository.ts";
@@ -170,6 +174,60 @@ describe("PersonalTurnContext", () => {
       expect(marks.delivered).toEqual(["call-1"]);
       expect(marks.confirmed).toBe(1);
     }),
+  );
+
+  it.effect("a lead's turn lists only the open goals of the chat it is in (1.67.77)", () =>
+    Effect.gen(function* () {
+      const LEAD = PersonalBotId.make("bot-lead");
+      const CHAT_A = ThreadId.make("chat-a");
+      const CHAT_B = ThreadId.make("chat-b");
+      const CHAT_C = ThreadId.make("chat-c");
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      const steps = [{ label: "Build", state: "doing" as const }];
+      yield* projects.update({ leadBotId: LEAD, threadId: CHAT_A, name: "hbots release", steps });
+      yield* projects.update({ leadBotId: LEAD, threadId: CHAT_B, name: "Garmin face", steps });
+      yield* projects.update({ leadBotId: LEAD, threadId: CHAT_B, name: "Matchday", steps });
+      yield* projects.update({ leadBotId: LEAD, threadId: null, name: "Tennis poll", steps });
+      const context = makePersonalTurnContext({
+        personalBots: {
+          getChatFacts: () => Effect.succeed(Option.some({ botId: LEAD })),
+          getBotById: () => Effect.succeed(Option.some({ botId: LEAD, lead: true })),
+        } as unknown as PersonalBotRepository.PersonalBotRepository["Service"],
+        personalSessions: Option.none(),
+        personalMemory: Option.none(),
+        voiceCalls: {
+          summariesForTurn: () => Effect.succeed([]),
+        } as unknown as PersonalVoiceCallRepository.PersonalVoiceCallRepository["Service"],
+        projectionStore: { getThreadShell: () => Effect.succeed(null) },
+        projects,
+      });
+      const contextIn = (threadId: ThreadId) =>
+        context
+          .prepareTurn({
+            threadId,
+            messageId: undefined,
+            text: "status?",
+            context: undefined,
+            freshSession: false,
+            activeSession: undefined,
+          })
+          .pipe(Effect.map((prepared) => prepared.extraContext ?? ""));
+      const inA = yield* contextIn(CHAT_A);
+      expect(inA).toContain("Open projects in this chat (yours, kept with update_project):");
+      expect(inA).toContain("- hbots release:");
+      expect(inA).not.toContain("Garmin");
+      expect(inA).not.toContain("Matchday");
+      expect(inA).not.toContain("Tennis");
+      const inB = yield* contextIn(CHAT_B);
+      expect(inB).toContain("Garmin face");
+      expect(inB).toContain("Matchday");
+      expect(inB).not.toContain("hbots release");
+      expect(yield* contextIn(CHAT_C)).not.toContain("Open projects");
+    }).pipe(
+      Effect.provide(
+        PersonalProjectRepository.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+      ),
+    ),
   );
 
   it.effect("uniqueTitle numbers a title another open chat of the bot already has", () =>

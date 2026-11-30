@@ -385,9 +385,12 @@ const make = Effect.gen(function* () {
     return { ...caller, turnId, task };
   });
 
-  /** The caller's open project by name; a non-lead or an unknown name is a tool error. */
+  /**
+   * The caller's open project by name; a non-lead or an unknown name is a tool
+   * error that names only this chat's open goals.
+   */
   const callerProject = Effect.fn("BotsToolkit.callerProject")(function* (
-    caller: { readonly botId: PersonalBotId; readonly lead: boolean },
+    caller: { readonly botId: PersonalBotId; readonly threadId: ThreadId; readonly lead: boolean },
     name: string,
   ) {
     if (!caller.lead) return yield* toolError(PROJECTS_LEAD_ONLY);
@@ -395,11 +398,13 @@ const make = Effect.gen(function* () {
       .findOpen({ leadBotId: caller.botId, name })
       .pipe(Effect.mapError(readable));
     if (project !== null) return project;
-    const open = yield* projects.listOpenForLead(caller.botId).pipe(Effect.mapError(readable));
+    const open = yield* projects
+      .listOpenForChat({ leadBotId: caller.botId, threadId: caller.threadId })
+      .pipe(Effect.mapError(readable));
     return yield* toolError(
       open.length === 0
-        ? `No open project is named "${name}", and you have none open. Create it with update_project first.`
-        : `No open project is named "${name}". Open projects: ${open.map((project) => project.name).join(", ")}.`,
+        ? `No open project is named "${name}", and this chat has none open. Create it with update_project first.`
+        : `No open project is named "${name}". Open projects in this chat: ${open.map((project) => project.name).join(", ")}.`,
     );
   });
 
@@ -877,7 +882,10 @@ const make = Effect.gen(function* () {
               .pipe(Effect.mapError(readable));
           }
         }
-        const open = yield* projects.listOpenForLead(caller.botId).pipe(Effect.mapError(readable));
+        // This chat's open goals only; goals kept in the lead's other chats are not listed.
+        const open = yield* projects
+          .listOpenForChat({ leadBotId: caller.botId, threadId: caller.threadId })
+          .pipe(Effect.mapError(readable));
         return {
           project: projectLine(project, DateTime.toEpochMillis(yield* DateTime.now)),
           openProjects: open.map((entry) => entry.name),

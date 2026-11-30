@@ -228,6 +228,53 @@ describe("update_project", () => {
   });
 });
 
+describe("update_project and delegate_task name only this chat's goals (1.67.77)", () => {
+  it.effect("openProjects and an unknown name's error leave out goals of other chats", () => {
+    const { run, call } = harness({ lead: true });
+    return run(
+      Effect.gen(function* () {
+        const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+        yield* projects.update({
+          leadBotId: LEAD,
+          threadId: ThreadId.make("thread-garmin"),
+          name: "Garmin watch face",
+          steps: STEPS,
+        });
+        yield* projects.update({ leadBotId: LEAD, threadId: null, name: "Tennis", steps: STEPS });
+        yield* call("update_project", { name: "hbots release", steps: STEPS });
+        const result = yield* call("update_project", { name: "hbots docs", steps: STEPS });
+        const listed = /"openProjects":(\[[^\]]*\])/.exec(result)?.[1];
+        expect((JSON.parse(listed ?? "null") as Array<string>).toSorted()).toEqual([
+          "hbots docs",
+          "hbots release",
+        ]);
+        expect(result).not.toContain("Garmin");
+        expect(result).not.toContain("Tennis");
+        const refusal = yield* Effect.flip(
+          call("delegate_task", {
+            targetBot: "Builder",
+            objective: "Port the settings screen.",
+            project: "Kino",
+          }),
+        );
+        const reason = (refusal as { readonly reason: string }).reason;
+        expect(reason).toContain("Open projects in this chat: ");
+        expect(reason).toContain("hbots docs");
+        expect(reason).toContain("hbots release");
+        expect(reason).not.toContain("Garmin");
+        expect(reason).not.toContain("Tennis");
+        // A goal of another chat is still reachable by its name.
+        const joined = yield* call("delegate_task", {
+          targetBot: "Builder",
+          objective: "Ship the face.",
+          project: "Garmin watch face",
+        });
+        expect(joined).toContain("task-child");
+      }),
+    );
+  });
+});
+
 describe("update_project close done (1.67.76)", () => {
   it.effect("the lead's own running task does not hold back done; another task does", () => {
     const { run, call } = harness({ lead: true, leadTask: "task-lead-chat" });

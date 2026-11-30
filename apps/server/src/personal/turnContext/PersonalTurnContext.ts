@@ -110,7 +110,7 @@ export const makePersonalTurnContext = (deps: {
   readonly projectionStore: Pick<ProjectionStoreV2Shape, "getThreadShell">;
   readonly projects?: Pick<
     PersonalProjectRepository.PersonalProjectRepository["Service"],
-    "listOpenForLead"
+    "listOpenForChat"
   >;
 }): PersonalTurnContextShape => {
   const sessionInstructions = (threadId: ThreadId) =>
@@ -256,7 +256,8 @@ export const makePersonalTurnContext = (deps: {
       if (Option.isNone(facts)) return undefined;
       const bot = yield* deps.personalBots.getBotById({ botId: facts.value.botId });
       if (Option.isNone(bot) || bot.value.lead !== true) return undefined;
-      const open = yield* projects.listOpenForLead(facts.value.botId);
+      // Only this chat's goals: a lead never hears about goals kept in its other chats.
+      const open = yield* projects.listOpenForChat({ leadBotId: facts.value.botId, threadId });
       return openProjectsContext(open, DateTime.toEpochMillis(yield* DateTime.now)) ?? undefined;
     }).pipe(
       Effect.catchCause((cause) =>

@@ -279,6 +279,15 @@ export class PersonalProjectRepository extends Context.Service<
     readonly listOpenForLead: (
       leadBotId: PersonalBotId,
     ) => Effect.Effect<ReadonlyArray<PersonalProject>, PersonalTasksError>;
+    /**
+     * The lead's open projects that belong to one chat (their thread_id),
+     * most recent activity first. What a lead is told in that chat: each chat
+     * sees only its own goals (Harout, 30 Nov 2026).
+     */
+    readonly listOpenForChat: (input: {
+      readonly leadBotId: PersonalBotId;
+      readonly threadId: ThreadId;
+    }) => Effect.Effect<ReadonlyArray<PersonalProject>, PersonalTasksError>;
     /** Every open project, plus those closed in the last 30 days. */
     readonly list: () => Effect.Effect<ReadonlyArray<PersonalProject>, PersonalTasksError>;
     /**
@@ -363,6 +372,14 @@ const make = Effect.gen(function* () {
       ORDER BY "lastActivityAt" DESC, p.created_at DESC
     `.pipe(Effect.mapError(sqlFailure("read")), Effect.flatMap(decodeAll), Effect.map(projectsOf));
 
+  const listOpenForChat: PersonalProjectRepository["Service"]["listOpenForChat"] = (input) =>
+    sql`
+      SELECT ${sql.literal(PROJECT_COLUMNS)} FROM personal_projects p
+      WHERE p.lead_bot_id = ${input.leadBotId} AND p.state = 'open'
+        AND p.thread_id = ${input.threadId}
+      ORDER BY "lastActivityAt" DESC, p.created_at DESC
+    `.pipe(Effect.mapError(sqlFailure("read")), Effect.flatMap(decodeAll), Effect.map(projectsOf));
+
   const get: PersonalProjectRepository["Service"]["get"] = (projectId) =>
     selectById(projectId).pipe(Effect.map((rows) => rows[0]?.project ?? null));
 
@@ -383,12 +400,13 @@ const make = Effect.gen(function* () {
       ORDER BY created_at, task_id
     `.pipe(Effect.mapError(sqlFailure("read")));
 
-  const openNames = (leadBotId: PersonalBotId) =>
-    listOpenForLead(leadBotId).pipe(
+  /** The open goal names of the chat the call came from; other chats' goals are not named. */
+  const openNames = (leadBotId: PersonalBotId, threadId: ThreadId | null) =>
+    (threadId === null ? Effect.succeed([]) : listOpenForChat({ leadBotId, threadId })).pipe(
       Effect.map((projects) =>
         projects.length === 0
-          ? "You have no open projects."
-          : `Open projects: ${projects.map((project) => project.name).join(", ")}.`,
+          ? "This chat has no open projects."
+          : `Open projects in this chat: ${projects.map((project) => project.name).join(", ")}.`,
       ),
     );
 
@@ -427,7 +445,7 @@ const make = Effect.gen(function* () {
             if (existing === undefined) {
               if (input.close !== undefined) {
                 return yield* fail(
-                  `No open project is named "${name}". ${yield* openNames(input.leadBotId)}`,
+                  `No open project is named "${name}". ${yield* openNames(input.leadBotId, input.threadId)}`,
                 );
               }
               if (steps === undefined) {
@@ -719,6 +737,7 @@ const make = Effect.gen(function* () {
     get,
     findOpen,
     listOpenForLead,
+    listOpenForChat,
     list,
     history,
     closeForArchivedChats,

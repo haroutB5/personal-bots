@@ -93,7 +93,7 @@ describe("PersonalProjectRepository.update", () => {
       expect(tooMany.message).toBe("Give 1 to 8 steps.");
       expect(noSteps.message).toBe('Give steps to create the project "Bare".');
       expect(closeNothing.message).toBe(
-        'No open project is named "Ghost". You have no open projects.',
+        'No open project is named "Ghost". This chat has no open projects.',
       );
       expect(yield* projectRows).toEqual([]);
     }).pipe(Effect.provide(layer)),
@@ -186,6 +186,45 @@ describe("PersonalProjectRepository.update", () => {
       });
       yield* projects.removeForLead(LEAD);
       expect(yield* projectRows).toEqual([{ name: "Theirs", state: "open" }]);
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
+describe("PersonalProjectRepository.listOpenForChat (1.67.77)", () => {
+  it.effect("lists only the open goals of that chat; other chats and no-chat goals stay out", () =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      const save = (name: string, threadId: ThreadId | null, leadBotId = LEAD) =>
+        projects.update({ leadBotId, threadId, name, steps: STEPS });
+      yield* save("hbots release", thread("chat-a"));
+      yield* save("hbots docs", thread("chat-a"));
+      yield* save("Garmin watch face", thread("chat-b"));
+      yield* save("Tennis poll", null);
+      yield* save("Their goal", thread("chat-a"), OTHER_LEAD);
+      yield* projects.update({
+        leadBotId: LEAD,
+        threadId: thread("chat-a"),
+        name: "hbots docs",
+        close: "dropped",
+      });
+      const names = (threadId: string) =>
+        projects
+          .listOpenForChat({ leadBotId: LEAD, threadId: thread(threadId) })
+          .pipe(Effect.map((open) => open.map((project) => project.name)));
+      expect(yield* names("chat-a")).toEqual(["hbots release"]);
+      expect(yield* names("chat-b")).toEqual(["Garmin watch face"]);
+      expect(yield* names("chat-c")).toEqual([]);
+      const closeOther = yield* Effect.flip(
+        projects.update({
+          leadBotId: LEAD,
+          threadId: thread("chat-b"),
+          name: "Ghost",
+          close: "done",
+        }),
+      );
+      expect(closeOther.message).toBe(
+        'No open project is named "Ghost". Open projects in this chat: Garmin watch face.',
+      );
     }).pipe(Effect.provide(layer)),
   );
 });
