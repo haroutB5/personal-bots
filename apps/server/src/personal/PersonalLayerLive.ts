@@ -49,6 +49,7 @@ import * as PersonalSecretService from "./secrets/PersonalSecretService.ts";
 import * as PersonalTaskChatArchive from "./PersonalTaskChatArchiveService.ts";
 import * as PersonalTaskTitleBackfill from "./taskTitleBackfill.ts";
 import * as PersonalThreadLinkRepair from "./personalThreadLinkRepair.ts";
+import * as PersonalRulesCleanup16776 from "./memory/rulesCleanup16776.ts";
 import * as PersonalTurnDecisions from "./turnContext/PersonalTurnDecisions.ts";
 import * as PersonalTurnRetry from "./PersonalTurnRetryService.ts";
 import * as PersonalTaskService from "./tasks/PersonalTaskService.ts";
@@ -143,6 +144,9 @@ const PersonalReactorsLive = Layer.effectDiscard(
     // statement is an interruption point) leaves an intent row behind; link it
     // now instead of leaving a chat no bot lists (QA 1.66.70).
     yield* forkParked(PersonalThreadLinkRepair.repairPersonalThreadLinksSafely);
+    // One-off rules cleanup the owner approved for 1.67.76: 9 rules archived, 6 Matchday rules
+    // moved from the dev team to shared. Marker in personal_meta; never blocks start.
+    yield* forkParked(PersonalRulesCleanup16776.runRulesCleanup16776Safely);
   }),
 );
 
