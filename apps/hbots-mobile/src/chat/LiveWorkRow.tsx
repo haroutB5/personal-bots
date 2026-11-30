@@ -28,6 +28,12 @@ function statusColor(status: WorkStepStatus): string {
 
 const MAX_STEP_TEXT_CHARS = 500;
 
+/**
+ * The work row is the same height working and settled: it is the newest row of an inverted
+ * list, so a row that grew 2 dp when the turn ended moved the whole chat up (1.67.75).
+ */
+export const WORK_ROW_MIN_HEIGHT = 24;
+
 function cappedStepText(step: WorkStep): string {
   const label = workStepLabel(step);
   // A said line arrives capped (SAID_STEP_MAX_CHARS) and shows whole.
@@ -142,7 +148,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    minHeight: 20,
+    minHeight: WORK_ROW_MIN_HEIGHT,
     paddingVertical: 2,
   },
   pulseDot: {
@@ -165,7 +171,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
     width: "100%",
-    minHeight: 24,
+    minHeight: WORK_ROW_MIN_HEIGHT,
     paddingVertical: 2,
   },
   summaryText: {
