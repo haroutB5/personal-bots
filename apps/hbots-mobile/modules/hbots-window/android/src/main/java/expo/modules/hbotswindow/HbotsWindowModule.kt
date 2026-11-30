@@ -15,6 +15,7 @@ import com.swmansion.rnscreens.ScreenStack
 import com.swmansion.rnscreens.ScreenStackFragmentWrapper
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * A Modal is its own window, and its host view still covers the screen while a sheet plays its
@@ -26,6 +27,11 @@ class HbotsWindowModule : Module() {
   /** A view inside the focused chat's screen; Back pops that screen natively. Main thread only. */
   private var backViewTag: Int? = null
   private var backCallback: OnBackPressedCallback? = null
+  /**
+   * The view tag of the chat this module popped and JS has not yet taken off its own stack
+   * (takeNativePop). Written on the main thread, taken on the JS thread.
+   */
+  private val pendingPop = AtomicReference<Int?>(null)
 
   override fun definition() = ModuleDefinition {
     Name("HbotsWindow")
@@ -34,7 +40,28 @@ class HbotsWindowModule : Module() {
      * Native-first Back (1.67.75): while JS names a focused chat (a view tag inside its screen),
      * Back pops that screen here at once, with the screen's own slide, instead of waiting for
      * JS to handle Back and commit the pop. null hands Back to JS again.
+     *
+     * The pop also tells JS at once (onNativeBack, and takeNativePop for a navigation that runs
+     * first), so React Navigation drops the chat when the slide starts instead of after the
+     * fragment is destroyed: a chat tapped during the slide must not land on the leaving route.
      */
+    Events(NATIVE_BACK_EVENT)
+
+    Function("takeNativePop") { pendingPop.getAndSet(null) }
+
+    // A recreated activity (font scale, locale) has its own dispatcher: the callback registered
+    // on the old one died with it, so register it again on whichever activity comes forward.
+    // Re-adding also keeps it ahead of callbacks added while the app was in the background.
+    OnActivityEntersForeground {
+      val activity = appContext.currentActivity as? ComponentActivity
+      val callback = backCallback
+      if (activity != null && callback != null && backViewTag != null) {
+        callback.remove()
+        activity.onBackPressedDispatcher.addCallback(activity, callback)
+        callback.isEnabled = true
+      }
+    }
+
     // A JS reload builds a new module: the old one's callback must not stay ahead of RN's.
     OnDestroy {
       val callback = backCallback
@@ -84,8 +111,6 @@ class HbotsWindowModule : Module() {
     val callback =
       existing
         ?: object : OnBackPressedCallback(false) {
-          // The activity of the moment, never the one this was made for: a recreated activity
-          // (font scale, locale) gets the same callback, and a dead one's dispatcher runs nothing.
           override fun handleOnBackPressed() = onBack(this)
         }.also { backCallback = it }
     // The dispatcher runs the newest enabled callback first: add it again so it stays ahead of
@@ -97,19 +122,26 @@ class HbotsWindowModule : Module() {
 
   private fun onBack(callback: OnBackPressedCallback) {
     val at = SystemClock.uptimeMillis()
-    val screen = backViewTag?.let { appContext.findView<View>(it) }?.let(::screenOf)
+    val tag = backViewTag
+    val screen = tag?.let { appContext.findView<View>(it) }?.let(::screenOf)
     val stack = screen?.container as? ScreenStack
     val wrapper = screen?.fragmentWrapper as? ScreenStackFragmentWrapper
-    // Until JS names a chat again, Back goes to JS: a second Back during the slide included.
-    backViewTag = null
-    callback.isEnabled = false
-    if (screen != null && stack != null && wrapper != null && stack.topScreen === screen && wrapper.canNavigateBack()) {
+    if (tag != null && screen != null && stack != null && wrapper != null && stack.topScreen === screen && wrapper.canNavigateBack()) {
+      // Until JS names a chat again, Back goes to JS: a second Back during the slide included.
+      backViewTag = null
+      callback.isEnabled = false
       Log.i(BACK_TAG, "native pop at $at")
       wrapper.dismissFromContainer()
+      pendingPop.set(tag)
+      sendEvent(NATIVE_BACK_EVENT, mapOf("viewTag" to tag))
       return
     }
     Log.i(BACK_TAG, "to js at $at")
+    // Hand this one Back to JS (React Native's callback is next once ours is off), then stay
+    // armed: the chat is still the one JS named, so the next Back may pop natively again.
+    callback.isEnabled = false
     (appContext.currentActivity as? ComponentActivity)?.onBackPressedDispatcher?.onBackPressed()
+    callback.isEnabled = backViewTag != null
   }
 
   private fun screenOf(view: View): Screen? {
@@ -137,5 +169,6 @@ class HbotsWindowModule : Module() {
 
   private companion object {
     const val BACK_TAG = "HBotsBack"
+    const val NATIVE_BACK_EVENT = "onNativeBack"
   }
 }

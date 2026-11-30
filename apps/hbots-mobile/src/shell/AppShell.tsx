@@ -24,6 +24,7 @@ import { nativeNotify } from "../notifications/nativeNotify";
 import { back, parseDeepLink, type NavState, type Route, type TabName } from "../nav/routes";
 import { chatStackAnimation, type ChatEntry } from "../nav/chatEntry";
 import { openChat, replaceWithChat, warmLinkedChat, type ChatTarget } from "./openChat";
+import { settleNativeBack } from "./nativeBack";
 import type { SecureScreen } from "../chat/secretGuard";
 import { BotFormScreen } from "../bots/BotFormScreen";
 import { BotThreadsScreen } from "../bots/BotThreadsScreen";
@@ -297,6 +298,8 @@ function Shell({ props }: { readonly props: AppShellProps }) {
 
   const openRecoveredChat = useCallback((botId: string, threadId: string): boolean => {
     if (!navigationRef.isReady()) return false;
+    // A chat whose native Back slide is running is not the current chat any more.
+    settleNativeBack();
     const current = navigationRef.getCurrentRoute();
     if (current?.name === "Chat") {
       const params = current.params as { readonly threadId?: string } | undefined;
@@ -325,6 +328,7 @@ function Shell({ props }: { readonly props: AppShellProps }) {
         }
       }
       const routes = state.stack.map(toNavigationRoute);
+      settleNativeBack();
       navigationRef.reset({ index: routes.length - 1, routes });
     },
     [props.native],

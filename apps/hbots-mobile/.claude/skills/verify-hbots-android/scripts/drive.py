@@ -926,6 +926,7 @@ class Run:
                 bad.append("chats-back")
         else:
             bad.append("chats-no-row")
+        back_tap = self.f8_back_then_tap(bad)
         self.tab("Tasks")
         s, card = self.d.wait(lambda s: next((n for n in s.nodes if n.rid.startswith("work-open-chat-") and s.drawn(n)), None), 6)
         if card:
@@ -967,7 +968,51 @@ class Run:
         self.shot("f8-end")
         if bad or not pid or fatal or js:
             return "FAIL", f"steps failed: {','.join(bad) or 'none'}; pid={pid or 'none'} FATAL={fatal} JS-errors={js}"
-        return "PASS", f"Researcher chat (its question visible) and Planner chat (its question visible) opened from Chats and from a Work card and closed with the system Back key, Computer and Files visited, app pid {pid} alive, FATAL 0, JS errors 0"
+        return "PASS", f"Researcher chat (its question visible) and Planner chat (its question visible) opened from Chats and from a Work card and closed with the system Back key; {back_tap}; Computer and Files visited, app pid {pid} alive, FATAL 0, JS errors 0"
+
+    def f8_back_then_tap(self, bad):
+        """1.67.75 review P1: Back out of Researcher, then tap Planner's row within 100 ms, during the
+        native slide and before onDismissed. Planner must open (06184f2feaf9 rewrote the leaving
+        route and then popped it, so the tapped chat never opened)."""
+        s, row = self.d.wait(lambda s: self.bot_row(s, "Researcher") and self.bot_row(s, "Planner"), 6)
+        if not row:
+            bad.append("back-tap-no-rows")
+            return "back-then-tap not run"
+        researcher, planner = self.bot_row(s, "Researcher"), self.bot_row(s, "Planner")
+        self.d.tap(researcher)
+        s, c = self.d.wait(lambda s: s.first(desc=r"Message Researcher…") and s.first(text=r"Idle .*"), 8)
+        if not c:
+            bad.append("back-tap-open")
+            return "back-then-tap: Researcher did not open"
+        time.sleep(0.6)
+        x, y = planner.center
+        self.d.sh("logcat -c")
+        # `cmd input` reaches the running input service (no app_process start-up), so the marks
+        # bracket each injection within a few ms.
+        self.d.sh(f"log -t HBPERF bt-back; cmd input keyevent 4; sleep 0.05; log -t HBPERF bt-tap; cmd input tap {x} {y}; log -t HBPERF bt-done")
+        s, c = self.d.wait(lambda s: s.first(desc=r"Message Planner…") and s.first(text=r".*Which build should go out tonight\?.*"), 8)
+        self.shot("f8-back-then-tap")
+        raw = self.d.run("logcat", "-d", "-v", "monotonic", "-s", "HBPERF:I", "HBotsBack:I", timeout=60)
+        at = {}
+        for line in raw.splitlines():
+            m = re.match(r"\s*(\d+\.\d+)\s.*?(HBPERF|HBotsBack)\s*:\s*(.*)$", line)
+            if m:
+                at.setdefault(m.group(3).split(" at ")[0].strip(), float(m.group(1)) * 1000.0)
+        gap = round(at["bt-done"] - at["bt-back"]) if "bt-back" in at and "bt-done" in at else None
+        path = "native" if "native pop" in at else ("js" if "to js" in at else "unknown")
+        self.note(f"f8 back-then-tap: Back path {path}, Back key to tap done {gap} ms, Planner shown {bool(c)}")
+        if not c:
+            bad.append("back-tap-chat-not-opened")
+        elif s.first(desc=r"Message Researcher…"):
+            bad.append("back-tap-researcher-still-shown")
+        if gap is None or gap > 100:
+            bad.append(f"back-tap-gap-{gap}")
+        self.d.key(4)
+        time.sleep(1.0)
+        s = self.d.dump()
+        if not (self.tabs_visible(s) and s.first(text="Search bots and chats")):
+            bad.append("back-tap-back")
+        return f"Back then a Planner tap {gap} ms later (Back {path}) opened Planner"
 
     def approval_card(self, s, bot="Developer"):
         return s.first(text=rf"{bot} needs approval") and s.first(text="Run a command") and s.first(desc="Approve")

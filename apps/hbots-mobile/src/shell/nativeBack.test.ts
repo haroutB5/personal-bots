@@ -59,4 +59,38 @@ describe("native-first Back gate", () => {
     const none = createNativeBackGate(null);
     expect(() => none.setTarget(Symbol("chat"), 41)).not.toThrow();
   });
+
+  it("settles a native pop once: the popped chat leaves, a stale pop leaves nothing", () => {
+    const { calls, native } = recorder();
+    let pending: number | null = null;
+    const gate = createNativeBackGate({
+      ...native,
+      takeNativePop: () => {
+        const tag = pending;
+        pending = null;
+        return tag;
+      },
+    });
+    const left: string[] = [];
+    gate.setTarget(Symbol("a"), 41, () => left.push("a"));
+    pending = 41;
+    expect(gate.settle()).toBe(true);
+    expect(gate.settle()).toBe(false);
+    expect(left).toEqual(["a"]);
+    // The native side forgot 41 itself: nothing to send, and the next chat is sent again.
+    gate.setTarget(Symbol("b"), 52, () => left.push("b"));
+    pending = 41;
+    expect(gate.settle()).toBe(false);
+    expect(left).toEqual(["a"]);
+    expect(calls).toEqual([41, 52, 52]);
+  });
+
+  it("settles nothing on a native module without takeNativePop (an older APK)", () => {
+    const { native } = recorder();
+    const gate = createNativeBackGate(native);
+    gate.setTarget(Symbol("a"), 41, () => {
+      throw new Error("must not leave");
+    });
+    expect(gate.settle()).toBe(false);
+  });
 });
