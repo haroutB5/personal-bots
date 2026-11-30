@@ -811,3 +811,44 @@ describe("a work row never shows a secret its cut lands in", () => {
     }
   });
 });
+
+// Review of 96f7c6884cd0 (P1): the cut read the raw text past where reading stopped, and a
+// closing quote took a shell wrapper off in one try only, so rows over 20,000 lost real text.
+describe("a work row over 20,000 characters keeps its text", () => {
+  const label = (input: string, kind: "command" | "thinking") => {
+    const step =
+      kind === "command" ? command("c", input, "running") : reasoning("t", input, "running");
+    const work = runWork(projection([run("running")], [step]));
+    if (work.phase !== "working" || work.current === null) return "";
+    return "label" in work.current ? work.current.label : work.current.line;
+  };
+  const rest = "More thinking about the problem here. ".repeat(700);
+
+  it("a thought keeps its last word", () => {
+    expect(rest.length).toBeGreaterThan(20_000);
+    expect(label(`I will check the logs. ${rest}`, "thinking")).toBe("I will check the logs.");
+    expect(label(`**Checking the logs**\n${rest}`, "thinking")).toBe("Checking the logs");
+    expect(label(`I will check the logs. ${rest.slice(0, 1_000)}`, "thinking")).toBe(
+      "I will check the logs.",
+    );
+  });
+
+  it("a command in a shell wrapper shows the command, as before masking came first", () => {
+    const body = 'print("hello world")\n'.repeat(1_500);
+    for (const wrapped of [
+      `/bin/bash -lc 'python - <<EOF\n${body}EOF'`,
+      `bash -lc "python - <<EOF\n${body}EOF"`,
+    ]) {
+      expect(wrapped.length).toBeGreaterThan(20_000);
+      const shown = label(wrapped, "command");
+      expect(shown.startsWith(wrapped.slice(0, 40)), shown.slice(0, 60)).toBe(true);
+      expect(shown.length).toBeGreaterThan(3_900);
+      expect(shown.endsWith("…")).toBe(true);
+      expect(shown.endsWith("……")).toBe(false);
+    }
+    // Short enough to read whole, the wrapper still comes off.
+    expect(label(`bash -lc 'python - <<EOF\n${body.slice(0, 3_000)}EOF'`, "command")).toBe(
+      `python - <<EOF\n${body.slice(0, 3_000)}EOF`,
+    );
+  });
+});

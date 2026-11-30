@@ -138,6 +138,22 @@ const LEAKS: ReadonlyArray<readonly [name: string, text: string, secret: string]
   ["openssl -pass pass:", "openssl enc -d -aes-256-cbc -pass pass:oslpw5 -in b", "oslpw5"],
   ["openssl -passin pass:", "openssl pkcs12 -in c.p12 -passin pass:oslpw6 -nodes", "oslpw6"],
   ["openssl -passout pass:", "openssl pkcs12 -export -passout pass:oslpw7 -out c.p12", "oslpw7"],
+  // Review of 96f7c6884cd0 (item 4): every header flag form, either quote inside the other.
+  ["--header= with spaces", 'curl --header="Authorization: Bearer hdra1 hdrb2" x', "hdrb2"],
+  ["-H glued", 'curl -H"Authorization: Bearer hdrc3 hdrd4" x', "hdrd4"],
+  ["-H, an apostrophe inside", `curl -H "Authorization: Bearer hd'e5 hdrf6 g" x`, "hdrf6"],
+  ["-H, double quotes inside", `curl -H 'Cookie: session="ckq57"' x`, "ckq57"],
+  ["--header, a quote inside", `curl --header 'X-Api-Key: a"b ckey68' x`, "ckey68"],
+  ["--header=, single quotes", "curl --header='Proxy-Authorization: Basic pxa79 b' x", "pxa79"],
+  ["-H, an escaped quote inside", 'curl -H "Authorization: Bearer a\\"b hesc8" x', "hesc8"],
+  // Review of 96f7c6884cd0 (item 5): any _auth or _authToken assignment.
+  ["a property _authToken", 'npmrc._authToken = "abc123XYZsecret"', "abc123XYZsecret"],
+  ["a property _auth, quoted", 'settings._auth="dXNlcjpwYXNz"', "dXNlcjpwYXNz"],
+  ["a property _auth in code", "config._auth = cfgau17", "cfgau17"],
+  // Review of 96f7c6884cd0 (item 7): an escaped quote and a shell's ANSI-C quotes.
+  ["an escaped quote in a value", 'PASSWORD="ab\\"cd efgh"', "cd efgh"],
+  ["ANSI-C quotes", "PASSWORD=$'s3cret pass'", "s3cret pass"],
+  ["ANSI-C quotes with an escaped quote", "export API_TOKEN=$'ab\\'c ansi9'", "ansi9"],
 ];
 
 /**
@@ -184,8 +200,10 @@ const READABLE: ReadonlyArray<readonly [name: string, text: string]> = [
   ["a keyboard header", 'curl -H "x-keyboard-layout: us" https://api.example'],
   ["a request id header", "curl -H 'X-Request-Id: 42' -H 'Accept: application/json' x"],
   ["a cache key header with key inside a word", 'curl -H "X-Monkey-Business: yes" x'],
-  ["a property named _auth in code", "config._auth = value"],
-  ["a private _auth field", "this._auth = makeAuth(options)"],
+  // Review of 96f7c6884cd0 (item 4): a credential word that is not the name's last part.
+  ["a pass-through header", 'curl -H "X-Pass-Through: yes" x'],
+  ["a key id header", "curl --header='X-Key-Id: 42' x"],
+  ["a forwarded-pass header", "curl -H 'X-Forwarded-Pass: 1' x"],
 ];
 
 /** Ordinary words that must read the same after masking. */
@@ -344,6 +362,19 @@ describe("secret redaction table (1.67.73)", () => {
       "[hidden] run",
       "ls",
     ]);
+  });
+
+  // Review of 96f7c6884cd0 (item 7): a quoted value may span lines. A command (the work row,
+  // an approval card, task detail) hides all of it; a note or a live line, which reads one
+  // line, hides from the line whose quote stays open (see Known for the lines after it).
+  it("hides a quoted value that spans lines", () => {
+    const text = 'export API_KEY="mlfirst1\nmlsecond2" && deploy';
+    expect(maskCommandText(text)).toBe("export [hidden] && deploy");
+    expect(hideSecretLikeRuns(text)).toBe("export [hidden] && deploy");
+    expect(maskCommandText("PASSWORD='mla\nmlb3'")).toBe("[hidden]");
+    expect(progressNoteFromToolTitle(text) ?? "").not.toContain("mlfirst1");
+    expect(liveStatusText(text) ?? "").not.toContain("mlfirst1");
+    expect(progressNoteFromToolTitle("echo \"it's one line") ?? "").toBe("echo \"it's one line");
   });
 
   it("is idempotent", () => {

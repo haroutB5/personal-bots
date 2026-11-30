@@ -17,9 +17,13 @@ const HIDDEN = "[hidden]";
 
 /**
  * A value after `=` or `:`: a quoted string, or a run up to the next space, quote or
- * separator. `[hidden]` itself is such a run, so masking twice changes nothing.
+ * separator. `[hidden]` itself is such a run, so masking twice changes nothing. A quoted
+ * string may span lines (KEY="line1⏎line2"); in double quotes and in a shell's ANSI-C quotes
+ * ($'s3cret pass') a backslash escapes the next character, so "ab\"cd efgh" is one value.
+ * Single quotes escape nothing, as in a shell. The alternatives never overlap, so a long or
+ * unclosed quote costs one pass.
  */
-const VALUE = String.raw`(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;&|]+)`;
+const VALUE = String.raw`(?:\$'(?:[^'\\]|\\[^])*'|\$?"(?:[^"\\]|\\[^])*"|'[^']*'|[^\s"',;&|]+)`;
 
 /** Words that name a credential, inside a longer name too (DB_PASSWORD, X-Api-Key). */
 const SECRET_WORD = String.raw`(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|credentials?|cookie|session[_-]?id)`;
@@ -177,11 +181,16 @@ function hideHtpasswdPassword(command: string): string {
 }
 
 /**
- * One part of a header name (between `-`) that says the header carries a credential:
- * Authorization, Proxy-Authorization, Cookie, X-Api-Key, Api-Key, X-Auth-Token, X-Auth,
- * X-Amz-Security-Token, X-Hub-Signature-256, X-Session-Id. A whole part, never a piece of one.
+ * A header name that carries a credential, read whole: its last part (Session-Id and
+ * Signature-256 count as one) is a credential word. Authorization, Proxy-Authorization,
+ * Cookie, Set-Cookie, X-Api-Key, Api-Key, X-Auth-Token, X-Auth, X-Amz-Security-Token,
+ * X-Hub-Signature-256, X-Session-Id, Private-Token. X-Key-Id, X-Pass-Through and
+ * X-Forwarded-Pass end in other words, so they stay readable (review of 96f7c6884cd0).
  */
-const HEADER_SECRET_PART = String.raw`(?:authorization|auth|authtoken|token|secret|password|passwd|pass|apikey|key|session|sessionid|signature|credentials?|cookie)`;
+const HEADER_SECRET_NAME = String.raw`(?:[A-Za-z0-9]+-){0,8}(?:authorization|auth|authtoken|accesstoken|token|secret|password|passwd|passphrase|apikey|key|session(?:-?id)?|signature(?:-[0-9]+)?|credentials?|cookie)`;
+
+/** Where a header flag's value starts: -H "…", -H"…", --header "…", --header="…". */
+const HEADER_FLAG = String.raw`(?<![\w-])(?:-H|--header)\s*=?\s*`;
 
 /** Where a command's words run on: up to the next `;`, `&`, `|` or line, 200 at most. */
 const SAME_COMMAND = String.raw`[^\n;&|]{0,200}?`;
@@ -199,12 +208,19 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
     keepPrefix: true,
   },
   // A header given to curl or wget whose name is a credential's: the whole value up to the
-  // closing quote, since one can hold spaces (-H "Authorization: Bearer x"). Before the
-  // Authorization rule, which takes one word. The name is read part by part (between `-`),
-  // and one part must be a credential word, so -H "x-keyboard-layout: us" stays readable.
+  // quote that closes the header, since one can hold spaces and the other quote
+  // (-H "Authorization: Bearer a'b c", -H 'Cookie: session="abc"'). Before the Authorization
+  // rule, which takes one word. In double quotes a backslash escapes the next character.
   {
     pattern: new RegExp(
-      String.raw`(?<keep>(?<![\w-])(?:-H|--header)\s*(?<q>["'])\s*(?:[A-Za-z0-9]+-){0,8}?${HEADER_SECRET_PART}(?:-[A-Za-z0-9]+){0,8}\s*:\s*)[^"'\n]*(?=\k<q>)`,
+      String.raw`(?<keep>${HEADER_FLAG}"\s*${HEADER_SECRET_NAME}\s*:\s*)(?:[^"\\\n]|\\.)*(?=")`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>${HEADER_FLAG}'\s*${HEADER_SECRET_NAME}\s*:\s*)[^'\n]*(?=')`,
       "gi",
     ),
     keepPrefix: true,
@@ -271,8 +287,10 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
     pattern: /(?<![\w-])htpasswd(?:[ \t]+[^\s;&|]+){1,12}/g,
     rewrite: hideHtpasswdPassword,
   },
-  // npm's registry auth: npm config set //host/:_authToken x, and _authToken=x in an .npmrc
-  // (//host/:_auth=x, npm_config__auth=x). Not a property in code: config._auth = value.
+  // npm's registry auth: npm config set //host/:_authToken x, and any _auth or _authToken
+  // assignment (//host/:_auth=x, npm_config__auth=x, npmrc._authToken = "x"). A property in
+  // code (config._auth = value) is hidden too: no form of it can be told apart from a
+  // settings object's real credential (review of 96f7c6884cd0).
   {
     pattern: new RegExp(
       String.raw`(?<keep>(?<![\w-])(?:npm|pnpm|yarn)\s+config\s+set\s+[^\s=]{0,256}?(?<![A-Za-z0-9])_(?:authToken|auth|password)\s+)(?!-)${VALUE}`,
@@ -282,7 +300,7 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
   },
   {
     pattern: new RegExp(
-      String.raw`(?<keep>(?<![A-Za-z0-9.])_(?:authToken|auth|password)\s*=\s*)${VALUE}`,
+      String.raw`(?<keep>(?<![A-Za-z0-9])_(?:authToken|auth|password)\s*=\s*)${VALUE}`,
       "gi",
     ),
     keepPrefix: true,
@@ -390,29 +408,114 @@ export function plainLine(line: string): string {
     .trim();
 }
 
+/** What one match of a pattern becomes. `args` are a replace callback's. */
+function replacementFor(secret: SecretPattern, args: ReadonlyArray<unknown>): string {
+  const match = args[0] as string;
+  if (secret.rewrite) return secret.rewrite(match);
+  if (secret.unless) return secret.unless(match) ? match : HIDDEN;
+  if (!secret.keepPrefix) return HIDDEN;
+  const groups = args.at(-1) as { readonly keep?: string } | string | undefined;
+  const keep = (typeof groups === "object" ? groups.keep : undefined) ?? "";
+  const quote = match.charAt(keep.length);
+  const quoted =
+    secret.keepQuotes === true &&
+    (quote === '"' || quote === "'") &&
+    match.length - keep.length >= 2 &&
+    match.endsWith(quote);
+  return quoted ? `${keep}${quote}${HIDDEN}${quote}` : `${keep}${HIDDEN}`;
+}
+
 function redact(line: string): string {
   let out = line;
-  for (const { pattern, keepPrefix, keepQuotes, unless, rewrite } of SECRET_LIKE) {
-    out = rewrite
-      ? out.replace(pattern, rewrite)
-      : unless
-        ? out.replace(pattern, (match: string) => (unless(match) ? match : HIDDEN))
-        : keepPrefix
-          ? out.replace(pattern, (...args) => {
-              const match = args[0] as string;
-              const groups = args.at(-1) as { readonly keep?: string } | undefined;
-              const keep = groups?.keep ?? "";
-              const quote = match.charAt(keep.length);
-              const quoted =
-                keepQuotes === true &&
-                (quote === '"' || quote === "'") &&
-                match.length - keep.length >= 2 &&
-                match.endsWith(quote);
-              return quoted ? `${keep}${quote}${HIDDEN}${quote}` : `${keep}${HIDDEN}`;
-            })
-          : out.replace(pattern, HIDDEN);
+  for (const secret of SECRET_LIKE) {
+    out =
+      secret.unless || secret.keepPrefix || secret.rewrite
+        ? out.replace(secret.pattern, (...args) => replacementFor(secret, args))
+        : out.replace(secret.pattern, HIDDEN);
   }
   return out;
+}
+
+/** A run of masked text, `[at, at + length)`, that stands for `rawLength` characters of the text. */
+interface MaskEdit {
+  readonly at: number;
+  readonly length: number;
+  readonly rawLength: number;
+}
+
+/**
+ * `redact(text)`'s runs, each with how long it was in `text`, so a place in the masked text
+ * maps back to one in the text (`rawLengthAt`). Each pass's matches and the runs of the
+ * passes before that they touch become one run. Only an approval card cut short needs this.
+ */
+function redactTracked(text: string): { readonly out: string; readonly edits: MaskEdit[] } {
+  let out = text;
+  let edits: MaskEdit[] = [];
+  for (const secret of SECRET_LIKE) {
+    const found: Array<{ readonly at: number; readonly length: number; readonly next: number }> =
+      [];
+    const replaced = out.replace(secret.pattern, (...args) => {
+      const match = args[0] as string;
+      const offset = args[typeof args.at(-1) === "string" ? args.length - 2 : args.length - 3];
+      const replacement = replacementFor(secret, args);
+      if (replacement !== match) {
+        found.push({ at: offset as number, length: match.length, next: replacement.length });
+      }
+      return replacement;
+    });
+    if (found.length === 0) continue;
+    // Runs and matches, in order, merged where they overlap; each merged run is measured in
+    // the text (a run counts as its raw length) and in the new masked text (a match as its
+    // replacement).
+    const merged: MaskEdit[] = [];
+    let shift = 0;
+    let edit = 0;
+    let match = 0;
+    while (edit < edits.length || match < found.length) {
+      const takeMatch =
+        edit >= edits.length || (match < found.length && found[match]!.at < edits[edit]!.at);
+      const start = takeMatch ? found[match]!.at : edits[edit]!.at;
+      let stop = start;
+      let raw = 0;
+      let next = 0;
+      for (;;) {
+        if (edit < edits.length && edits[edit]!.at < Math.max(stop, start + 1)) {
+          const run = edits[edit]!;
+          raw += run.rawLength - run.length;
+          stop = Math.max(stop, run.at + run.length);
+          edit += 1;
+        } else if (match < found.length && found[match]!.at < Math.max(stop, start + 1)) {
+          const run = found[match]!;
+          next += run.next - run.length;
+          stop = Math.max(stop, run.at + run.length);
+          match += 1;
+        } else {
+          break;
+        }
+      }
+      merged.push({
+        at: start + shift,
+        length: stop - start + next,
+        rawLength: stop - start + raw,
+      });
+      shift += next;
+    }
+    out = replaced;
+    edits = merged;
+  }
+  return { out, edits };
+}
+
+/** How many characters of the text the first `at` characters of its masked text stand for. */
+function rawLengthAt(tracked: { readonly edits: ReadonlyArray<MaskEdit> }, at: number): number {
+  let raw = at;
+  for (const edit of tracked.edits) {
+    if (edit.at >= at) break;
+    // A run the place falls inside counts whole: the shown part never ends inside one.
+    raw += edit.rawLength - edit.length;
+    if (edit.at + edit.length > at) raw += edit.at + edit.length - at;
+  }
+  return raw;
 }
 
 /** How much of one line a note or a live line reads: far more than either shows. */
@@ -438,6 +541,14 @@ const OPEN_QUOTE_ENDINGS = ['"', "'"] as const;
 
 const isSpace = (code: number) => code === 32 || code === 10 || code === 9 || code === 13;
 
+/** Where `cutWithin` cut: `masked` is `mask` of what it read, shown up to `end`. */
+interface MaskCut {
+  readonly masked: string;
+  readonly end: number;
+  /** False when nothing of what `mask` gives was left off (a thought's first sentence). */
+  readonly cut: boolean;
+}
+
 /**
  * `mask(text)`, cut to `max` characters, such that no cut can show a secret. The mask runs
  * first, on the text up to a little past the cut (`MASK_CUT_MARGIN_CHARS`), so a secret the
@@ -451,26 +562,81 @@ const isSpace = (code: number) => code === 32 || code === 10 || code === 9 || co
  * Every cut of text that a mask then reads goes through here: a cut made before masking
  * (review of 5d5189a49a8a) left `{"password": "correct horse…` with an open quote that no
  * pattern matched, so it showed.
+ *
+ * Whether the last word is whole is read on the masked text, never on the raw text past
+ * reading (review of 96f7c6884cd0): a mask that keeps far less than it reads (a thought's
+ * first sentence, a work row's first 4,000 characters) gave "I will check the…". When the
+ * mask gives the same however reading ends, its text owes nothing to the cut, and it is
+ * shown as it is.
  */
-export function maskWithin(text: string, max: number, mask: (window: string) => string): string {
-  if (text.length <= max) return mask(text);
-  const window = text.slice(0, max + MASK_CUT_MARGIN_CHARS);
+function cutWithin(
+  text: string,
+  max: number,
+  mask: (window: string) => string,
+  fragment = false,
+): MaskCut {
+  const whole = text.length <= max;
+  if (whole && !fragment) {
+    const masked = mask(text);
+    return { masked, end: masked.length, cut: false };
+  }
+  const window = whole ? text : text.slice(0, max + MASK_CUT_MARGIN_CHARS);
   const masked = mask(window);
-  let same = Math.min(Math.max(0, max - 1), masked.length);
-  for (const ending of OPEN_QUOTE_ENDINGS) {
-    const closed = mask(window + ending);
+  const closings = OPEN_QUOTE_ENDINGS.map((ending) => mask(window + ending));
+  if (masked.length <= max && closings.every((closed) => closed === masked)) {
+    return { masked, end: masked.length, cut: false };
+  }
+  let same = whole ? masked.length : Math.min(Math.max(0, max - 1), masked.length);
+  for (const closed of closings) {
     let at = 0;
     while (at < same && masked.charCodeAt(at) === closed.charCodeAt(at)) at += 1;
     same = at;
   }
-  // The word the cut lands in goes; one that ends right at the cut stays. At the end of the
-  // masked text the cut is where reading stopped, inside the text's next word or not.
-  const next = same < masked.length ? masked.charCodeAt(same) : text.charCodeAt(window.length);
+  // A line that masks the same however a quote it leaves open would end is whole.
+  if (whole && same === masked.length) return { masked, end: masked.length, cut: false };
+  // The word the cut lands in goes; one that ends right at the cut stays. Inside the masked
+  // text that is its next character. At its end it is what a closing appended after it: its
+  // own quote means the masked text ran to where reading stopped, and the raw text's next
+  // character says whether that was inside a word.
+  let next = Number.NaN;
+  if (same < masked.length) {
+    next = masked.charCodeAt(same);
+  } else {
+    for (const [index, closed] of closings.entries()) {
+      const after = closed.charCodeAt(same);
+      if (Number.isNaN(after)) continue;
+      const own = after === OPEN_QUOTE_ENDINGS[index]!.charCodeAt(0);
+      next = own ? text.charCodeAt(window.length) : after;
+      break;
+    }
+  }
   let end = same;
   if (!Number.isNaN(next) && !isSpace(next)) {
     while (end > 0 && !isSpace(masked.charCodeAt(end - 1))) end -= 1;
   }
-  return `${masked.slice(0, end).trimEnd()}…`;
+  return { masked, end: masked.slice(0, end).trimEnd().length, cut: true };
+}
+
+/** `mask(text)`, cut to `max` characters such that no cut can show a secret (`cutWithin`). */
+export function maskWithin(text: string, max: number, mask: (window: string) => string): string {
+  const { masked, end, cut } = cutWithin(text, max, mask);
+  return cut ? `${masked.slice(0, end)}…` : masked;
+}
+
+/**
+ * `maskWithin` for one line of a longer text (a note's, a live line's): a quote the line
+ * leaves open may close on a later line (API_KEY="line1⏎line2"), and no pattern takes an open
+ * quote. So the line is read as if cut at its end, and keeps only what masks the same however
+ * that quote would end. A line with no open quote, or one that hides nothing, costs two more
+ * masks and is shown whole.
+ */
+export function maskLineWithin(
+  line: string,
+  max: number,
+  mask: (window: string) => string,
+): string {
+  const { masked, end, cut } = cutWithin(line, max, mask, true);
+  return cut ? `${masked.slice(0, end)}…` : masked;
 }
 
 /** The marker a hidden run is replaced with. */
@@ -491,6 +657,26 @@ export function maskCommandText(text: string, options: MaskOptions = {}): string
   return maskWithin(text, options.max ?? MASK_INPUT_MAX_CHARS, redact);
 }
 
+/**
+ * `maskCommandText`, and how many characters of `text` it left off: everything past what it
+ * shows, counted in the text as given (a hidden run counts as long as it was), so an open
+ * quote the cut went back before counts too (review of 96f7c6884cd0: a 200,415-character
+ * command shown as `echo hi &&…` claimed 415). Costs one more mask, and only when cut.
+ */
+export function maskCommandTextCut(
+  text: string,
+  options: MaskOptions = {},
+): { readonly text: string; readonly cutChars: number } {
+  const max = options.max ?? MASK_INPUT_MAX_CHARS;
+  const { masked, end, cut } = cutWithin(text, max, redact);
+  if (text.length <= max) return { text: masked, cutChars: 0 };
+  const shownRaw = rawLengthAt(redactTracked(text.slice(0, max + MASK_CUT_MARGIN_CHARS)), end);
+  return {
+    text: cut ? `${masked.slice(0, end)}…` : masked,
+    cutChars: Math.max(0, text.length - shownRaw),
+  };
+}
+
 function clip(line: string, max: number): string {
   if (line.length <= max) return line;
   return `${line.slice(0, max - 1).trimEnd()}…`;
@@ -500,7 +686,7 @@ function clip(line: string, max: number): string {
 function noteFromLine(raw: string, max: number): string | null {
   if (FENCE_OR_RULE.test(raw.trim())) return null;
   // A note is one short line: a long line is masked, then cut, never cut and then masked.
-  const line = maskWithin(raw, NOTE_LINE_READ_MAX_CHARS, (part) => redact(plainLine(part)));
+  const line = maskLineWithin(raw, NOTE_LINE_READ_MAX_CHARS, (part) => redact(plainLine(part)));
   return line.length > 0 && line !== HIDDEN && line !== "…" ? clip(line, max) : null;
 }
 

@@ -12,7 +12,10 @@ import {
   type RunId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
+import {
+  commandDisplayText,
+  withVisibleControlCharacters,
+} from "@t3tools/client-runtime/work-log/command-label";
 import {
   liveThoughtLine,
   summarizeToolGroup,
@@ -143,10 +146,19 @@ function basename(path: string): string {
 
 /**
  * A bot usually starts commands with `cd <dir> &&`. The directory is not what
- * the reader wants, so the label begins at the command itself.
+ * the reader wants, so the label begins at the command itself. With
+ * `keepShellWrapper`, a `bash -lc '…'` stays as it is: a cut command's wrapper
+ * cannot be known to close, so it is kept however the cut ends.
  */
-export function commandStepLabel(input: string): string {
-  let label = commandDisplayText(input).trim();
+export function commandStepLabel(
+  input: string,
+  options: { readonly keepShellWrapper?: boolean } = {},
+): string {
+  let label = (
+    options.keepShellWrapper === true
+      ? withVisibleControlCharacters(input)
+      : commandDisplayText(input)
+  ).trim();
   if (isPlaceholderLine(label) || isEmptyToolCall(label)) return "";
   for (;;) {
     const match = /^cd\s+(?:"[^"]*"|'[^']*'|[^;&\n]+?)\s*(?:&&|;)\s*/u.exec(label);
@@ -214,26 +226,38 @@ function typeLabel(type: string): string {
 }
 
 /** A work row is one line: more than this of a step's text is never shown or read. */
-const WORK_ROW_MAX_CHARS = 4_000;
+export const WORK_ROW_MAX_CHARS = 4_000;
+
+/** A thought's row: its first sentence or title, masked, then cut. Only its start is read. */
+export function thoughtRowLine(text: string): string {
+  return maskWithin(text, MASK_INPUT_MAX_CHARS, (part) =>
+    maskCommandText(liveThoughtLine(part), { max: WORK_ROW_MAX_CHARS }),
+  );
+}
+
+/**
+ * A command's row, word for word but never a credential: `GH_TOKEN=[hidden] gh pr list`.
+ * Masked, then cut (`maskWithin`). A cut command keeps its shell wrapper (`bash -lc '…`):
+ * a closing quote `maskWithin` tries would take it off in one try only, leaving just "…".
+ */
+export function commandRowLabel(input: string): string {
+  const keepShellWrapper = input.length > MASK_INPUT_MAX_CHARS;
+  return maskWithin(input, MASK_INPUT_MAX_CHARS, (part) =>
+    maskCommandText(commandStepLabel(part, { keepShellWrapper }), { max: WORK_ROW_MAX_CHARS }),
+  );
+}
 
 function stepForItem(item: OrchestrationV2TurnItem): WorkStep | null {
   switch (item.type) {
     case "reasoning": {
       // A thought accumulates for the whole turn: only its start is read.
-      const line = maskWithin(item.text, MASK_INPUT_MAX_CHARS, (part) =>
-        maskCommandText(liveThoughtLine(part), { max: WORK_ROW_MAX_CHARS }),
-      );
+      const line = thoughtRowLine(item.text);
       return isPlaceholderLine(line)
         ? null
         : { kind: "thinking", id: item.id, line, status: stepStatus(item.status) };
     }
     case "command_execution": {
-      // Word for word, but never a credential: the row shows `GH_TOKEN=[hidden] gh pr list`.
-      // Masked, then cut (`maskWithin`): a 60 KB heredoc costs little more than 20 KB of text,
-      // and the cut never leaves a secret's quote open.
-      const label = maskWithin(item.input, MASK_INPUT_MAX_CHARS, (part) =>
-        maskCommandText(commandStepLabel(part), { max: WORK_ROW_MAX_CHARS }),
-      );
+      const label = commandRowLabel(item.input);
       return isPlaceholderLine(label)
         ? null
         : { kind: "command", id: item.id, label, status: stepStatus(item.status) };

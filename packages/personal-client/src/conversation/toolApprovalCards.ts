@@ -1,4 +1,4 @@
-import { maskCommandText, type ProviderRequestKind } from "@t3tools/contracts";
+import { maskCommandText, maskCommandTextCut, type ProviderRequestKind } from "@t3tools/contracts";
 import {
   derivePendingThreadRequests,
   type ThreadPendingApproval,
@@ -72,13 +72,17 @@ export function toolApprovalCutLine(card: Pick<ToolApprovalCardItem, "detailCutC
 }
 
 // The cards are derived again on each event while an approval waits: mask each command once.
-const maskedDetails = new Map<string, string>();
+const maskedDetails = new Map<string, { readonly text: string; readonly cutChars: number }>();
 const MASKED_DETAILS_LIMIT = 16;
 
-function maskedDetail(raw: string): string {
+/**
+ * The command masked, and how much of it the card leaves off: everything past what it shows,
+ * counted in the command as given (`maskCommandTextCut`), not its length past the limit.
+ */
+function maskedDetail(raw: string): { readonly text: string; readonly cutChars: number } {
   const cached = maskedDetails.get(raw);
   if (cached !== undefined) return cached;
-  const masked = maskCommandText(raw, { max: TOOL_APPROVAL_DETAIL_MAX_CHARS });
+  const masked = maskCommandTextCut(raw, { max: TOOL_APPROVAL_DETAIL_MAX_CHARS });
   if (maskedDetails.size >= MASKED_DETAILS_LIMIT) maskedDetails.clear();
   maskedDetails.set(raw, masked);
   return masked;
@@ -87,14 +91,14 @@ function maskedDetail(raw: string): string {
 export function toolApprovalCardFromPending(approval: ThreadPendingApproval): ToolApprovalCardItem {
   // The owner reads what would run, all of it; a credential in it shows as [hidden].
   const raw = approval.detail?.trim() ?? "";
-  const detail = maskedDetail(raw);
+  const { text: detail, cutChars } = maskedDetail(raw);
   const reason = maskCommandText(approval.reason?.trim() ?? "");
   return {
     requestId: String(approval.requestId),
     createdAt: approval.createdAt,
     requestKind: approval.requestKind,
     detail: detail === "" ? null : detail,
-    detailCutChars: Math.max(0, raw.length - TOOL_APPROVAL_DETAIL_MAX_CHARS),
+    detailCutChars: cutChars,
     reason: reason === "" || reason === detail ? null : reason,
     appName: approval.appName ?? null,
     answerable: approval.responseCapability === "live",

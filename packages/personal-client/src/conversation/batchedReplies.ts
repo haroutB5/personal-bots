@@ -150,8 +150,10 @@ function finishedBefore(tool: ProjectedRow, wait: ProjectedRow): boolean {
 }
 
 /**
- * The phone's own clock for the quiet-turn rule: both times are the phone's (epoch ms), so a
- * phone whose clock runs fast or slow against the server's still waits the full quiet time.
+ * The phone's own clock for the quiet-turn rule: both times are on one phone clock (the app
+ * uses its monotonic one, `performance.now()`), never the server's, so a phone whose clock
+ * runs fast or slow against the server's still waits the full quiet time. `revealAt` is on
+ * the same clock.
  */
 export interface QuietClock {
   readonly nowMs: number;

@@ -148,12 +148,40 @@ describe("deriveToolApprovalCards", () => {
       runtimeRequests: [request("r1")],
       turnItems: [approvalItem("r1", command.trim(), "Unsure")],
     });
-    const cut = command.trim().length - TOOL_APPROVAL_DETAIL_MAX_CHARS;
+    // Everything past what the card shows (the word the cut lands in too), not only the part
+    // past the limit.
+    const shown = card!.detail!.slice(0, -1);
+    expect(command.trim().startsWith(shown)).toBe(true);
+    const cut = command.trim().length - shown.length;
+    expect(cut).toBeGreaterThan(extra);
     expect(card?.detailCutChars).toBe(cut);
     expect(card!.detail!.length).toBeLessThanOrEqual(TOOL_APPROVAL_DETAIL_MAX_CHARS);
     expect(card!.detail!.endsWith("…")).toBe(true);
     expect(toolApprovalCutLine(card!)).toBe(
       `Command cut: ${cut.toLocaleString("en-US")} more characters not shown`,
+    );
+  });
+
+  // Review of 96f7c6884cd0 (item 3): the count was the length past 200,000, so a command cut
+  // back to before an open quote (`echo hi &&…`, 200,415 characters) claimed 415.
+  it("counts what the card actually leaves out", () => {
+    const card = (command: string) =>
+      deriveToolApprovalCards({
+        runtimeRequests: [request("r1")],
+        turnItems: [approvalItem("r1", command, "Unsure")],
+      })[0]!;
+    const open = `echo hi && XY="${"a b ".repeat(50_100)}`;
+    expect(open.length).toBe(200_415);
+    expect(card(open).detail).toBe("echo hi &&…");
+    // The card reads the command trimmed: its last space is not part of it.
+    expect(card(open).detailCutChars).toBe(200_414 - "echo hi &&".length);
+    // A hidden run counts as long as it was: the card shows `[hidden]` for 31 characters.
+    const token = `GH_TOKEN=${"Zq9XkW3pLm".repeat(2)}x`;
+    const hidden = `${token} ${"word ".repeat(41_000)}`.trim();
+    const shown = card(hidden).detail!.slice(0, -1);
+    expect(shown.startsWith("[hidden] word")).toBe(true);
+    expect(card(hidden).detailCutChars).toBe(
+      hidden.length - (shown.length - "[hidden]".length + token.length),
     );
   });
 

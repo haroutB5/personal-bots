@@ -2,7 +2,7 @@ import {
   NOTE_LINE_READ_MAX_CHARS,
   PROGRESS_NOTE_HIDDEN,
   hideSecretLikeRuns,
-  maskWithin,
+  maskLineWithin,
   plainLine,
 } from "./personalProgressNote.ts";
 
@@ -36,10 +36,15 @@ export const LIVE_STATUS_STEP_TYPES: ReadonlyArray<string> = [
   "user_input_request",
 ];
 
-const LINK = /\b[a-z][a-z0-9+.-]*:\/\/([^\s/?#'"`<>]+)[^\s'"`<>]*/gi;
-const EMAIL = /\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g;
+// None of these reads a long run again from each of its characters: a 2,600-character line of
+// dotted or comma-joined words took 12 to 30 ms (found making the review's sweep of
+// 96f7c6884cd0 small). A scheme is 32 characters at most; an address starts where its run's
+// first word does (what `\b` found first), and a path where its run starts. Checked against
+// the old patterns on 300,000 random lines: the same output.
+const LINK = /\b[a-z][a-z0-9+.-]{0,31}:\/\/([^\s/?#'"`<>]+)[^\s'"`<>]*/gi;
+const EMAIL = /\b(?<=(?:^|[^\w.+-])[.+-]*)[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g;
 /** A run without spaces or quotes that holds a slash or backslash. */
-const PATH_LIKE = /[^\s'"`<>]*[\\/][^\s'"`<>]*/g;
+const PATH_LIKE = /(?<![^\s'"`<>])[^\s'"`<>]*[\\/][^\s'"`<>]*/g;
 
 /** A link reads as its host, without any user or password in front of it. */
 function linkHost(_link: string, authority: string): string {
@@ -74,9 +79,10 @@ export function liveStatusText(
 ): string | null {
   if (typeof raw !== "string") return null;
   for (const candidate of raw.split(/\r?\n/)) {
-    // A long line is masked, then cut (`maskWithin`): a cut made first can leave a secret's
-    // quote open, and no pattern takes an open quote.
-    const reduced = maskWithin(candidate, NOTE_LINE_READ_MAX_CHARS, (part) =>
+    // A long line is masked, then cut, and a quote the line leaves open is read as if it
+    // closed on a later line (`maskLineWithin`): a cut made first can leave a secret's quote
+    // open, and no pattern takes an open quote.
+    const reduced = maskLineWithin(candidate, NOTE_LINE_READ_MAX_CHARS, (part) =>
       hideSecretLikeRuns(
         plainLine(part)
           .replace(LINK, linkHost)
