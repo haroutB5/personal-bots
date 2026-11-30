@@ -102,6 +102,7 @@ import { MessageList, type SelectTextRequest } from "../chat/MessageList";
 import { textHitAt } from "../chat/textSelectNative";
 import type { MessageListHandle } from "../chat/MessageList";
 import { useChatCards } from "../chat/useChatCards";
+import { ChatStatusText } from "../chat/ChatStatusText";
 import { PermissionCard } from "../notifications/PermissionCard";
 import { permissionCardStore } from "../notifications/permissionCardRuntime";
 import { pendingQuestionRequests } from "@hbots/personal-client/conversation/questionCards";
@@ -957,14 +958,11 @@ export function ChatScreen({
               stateDotStyle(header.workingInBackground ? "working" : header.state),
             ]}
           />
-          <Text style={styles.statusText} numberOfLines={2} maxFontSizeMultiplier={1.3}>
-            <Text style={styles.statusState}>{header.stateLabel}</Text>
-            {header.liveLine !== null ? (
-              <Text testID="chat-live-status">{` · ${header.liveLine}`}</Text>
-            ) : header.modelLabel === null ? null : (
-              ` · ${header.modelLabel}`
-            )}
-          </Text>
+          <ChatStatusText
+            stateLabel={header.stateLabel}
+            liveLine={header.liveLine}
+            modelLabel={header.modelLabel}
+          />
           {header.contextBadge === null ? null : (
             <View style={styles.contextMeter}>
               {contextFraction === null ? null : (
@@ -1450,8 +1448,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingBottom: 6,
   },
-  statusText: { flex: 1, color: tokens.textSecondary, fontSize: 13, lineHeight: 18 },
-  statusState: { color: tokens.text, fontWeight: "500" },
   contextMeter: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 },
   contextTrack: {
     width: 44,
