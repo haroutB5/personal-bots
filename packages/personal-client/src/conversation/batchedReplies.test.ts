@@ -650,6 +650,28 @@ describe("replies in one go: text before an owner wait", () => {
     expect(shownIds(value)).toEqual(["a", "b"]);
   });
 
+  it("keeps the line before an approval's own command with its card (QA 1.67.73 on bb4af6d48a)", () => {
+    // Claude places the Bash step it asks about before the card; that step is still open.
+    const waiting = turn("waiting", [
+      { tool: "ls build" },
+      { said: "Before I run it, the plan: clean, then rebuild.", id: "a" },
+      { tool: "rm -rf build", status: "pending" },
+      { wait: "approval_request" },
+    ]);
+    expect(shownIds(projection(waiting))).toEqual(["a"]);
+    // After Approve the command finishes later than the card came: the line stays shown.
+    const approved = turn("completed", [
+      { tool: "ls build" },
+      { said: "Before I run it, the plan: clean, then rebuild.", id: "a" },
+      { tool: "rm -rf build" },
+      { wait: "approval_request", status: "completed" },
+      { said: "Approved: the command ran.", id: "b" },
+    ]);
+    const command = approved.items[2]!;
+    approved.items[2] = { ...command, updatedAt: second(150) } as OrchestrationV2TurnItem;
+    expect(shownIds(projection(approved))).toEqual(["a", "b"]);
+  });
+
   it("a bookkeeping step before the wait does not cut the text before it", () => {
     const value = projection(
       turn("waiting", [

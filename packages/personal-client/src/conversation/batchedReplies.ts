@@ -110,6 +110,15 @@ function isUnsettled(status: OrchestrationV2TurnItem["status"]): boolean {
   return status === "pending" || status === "running";
 }
 
+/** A step that ended before the wait came (by its last update), placed before it. */
+function finishedBefore(tool: ProjectedRow, wait: ProjectedRow): boolean {
+  return (
+    tool.position < wait.position &&
+    isSettledStatus(tool.item.status) &&
+    DateTime.toEpochMillis(tool.item.updatedAt) <= itemMillis(wait.item)
+  );
+}
+
 /**
  * Which assistant messages the chat leaves out, and which of those are in-between lines.
  * `nowMs` dates the quiet-turn rule; without it a live turn's text stays hidden.
@@ -172,11 +181,12 @@ export function batchReplies(
     const mark = marks.get(runId) ?? { tools: [], waits: [], lastActivity: 0, busy: false };
     const byPosition = (a: ProjectedRow, b: ProjectedRow) => a.position - b.position;
     const tools = mark.tools.toSorted(byPosition);
-    // Text said since the last step before a question or approval shows with that card;
-    // earlier chatter stays in the steps view.
+    // Text said since the last step that finished before a question or approval shows with
+    // that card; earlier chatter stays in the steps view. The step an approval is for (its
+    // command) is still open when the card comes, so the text before it stays with the card.
     const windows = mark.waits.map((wait) => ({
       wait,
-      after: tools.findLast((tool) => tool.position < wait.position) ?? null,
+      after: tools.findLast((tool) => finishedBefore(tool, wait)) ?? null,
     }));
     const withCard = (message: OrchestrationV2ConversationMessage): boolean => {
       const place = places.get(message.id);
