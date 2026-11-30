@@ -9,6 +9,7 @@ import {
   liveStatusLine,
   liveStatusText,
   maskCommandText,
+  maskCommandTextCut,
   maskWithin,
   progressNoteFromReasoning,
   progressNoteFromToolTitle,
@@ -350,7 +351,8 @@ describe("secret redaction table (1.67.73)", () => {
     const seen = maskWithin(`${pad}PASSWORD="two words" ok then more`, 70, maskCommandText);
     expect(seen).toBe(`${pad}[hidden] ok then…`);
     const long = `"${"plum ".repeat(MASK_CUT_MARGIN_CHARS)}"`;
-    expect(maskWithin(`${pad}PASSWORD=${long}`, 60, maskCommandText)).toBe(`${pad.trimEnd()}…`);
+    // 1.67.74: the closed quote's hidden run shows as its marker, never its words.
+    expect(maskWithin(`${pad}PASSWORD=${long}`, 60, maskCommandText)).toBe(`${pad}[hidden]…`);
     expect(maskWithin(`${pad}echo ${long}`, 70, maskCommandText)).toBe(`${pad}echo "plum plum…`);
   });
 
@@ -375,6 +377,45 @@ describe("secret redaction table (1.67.73)", () => {
     expect(progressNoteFromToolTitle(text) ?? "").not.toContain("mlfirst1");
     expect(liveStatusText(text) ?? "").not.toContain("mlfirst1");
     expect(progressNoteFromToolTitle("echo \"it's one line") ?? "").toBe("echo \"it's one line");
+  });
+
+  // 1.67.73 follow-ups (1.67.74).
+  it("shows the start of a quoted value too long to read as its hidden marker, not only …", () => {
+    const prose = "plum and pear in the long message ".repeat(750);
+    expect(prose.length).toBeGreaterThan(MASK_INPUT_MAX_CHARS);
+    const text = `MSG="${prose}" ./run`;
+    expect(maskCommandText(text)).toBe("[hidden]…");
+    expect(maskCommandTextCut(text)).toEqual({ text: "[hidden]…", cutChars: text.length });
+    const flagged = `deploy --token "${prose}" now`;
+    expect(maskCommandText(flagged)).toBe("deploy --token [hidden]…");
+    expect(maskCommandText(flagged)).not.toContain("plum");
+  });
+
+  it("reads an apostrophe between letters as part of a single-quoted value", () => {
+    expect(maskCommandText(`DATA='{"note": "it's fine"}' ./post`)).toBe("[hidden] ./post");
+    expect(maskCommandText(`API_TOKEN='don't-${GITHUB}' run`)).toBe("[hidden] run");
+    // Still a shell's single quotes: an apostrophe after a value ends it, as before.
+    expect(maskCommandText("FOO='a' echo 'b'")).toBe("[hidden] echo 'b'");
+    expect(maskCommandText("{'token': 'abc', 'user': 'ana'}")).toBe(
+      "{'token': '[hidden]', 'user': 'ana'}",
+    );
+  });
+
+  it("hides a password piped to sudo -S", () => {
+    expect(maskCommandText("echo hunter2 | sudo -S apt update")).toBe(
+      "echo [hidden] | sudo -S apt update",
+    );
+    expect(maskCommandText("printf '%s\\n' 'pw two' | sudo -kS reboot")).toBe(
+      "printf [hidden] | sudo -kS reboot",
+    );
+    expect(maskCommandText('echo -n "$PW" | sudo --stdin true')).toBe(
+      "echo -n [hidden] | sudo --stdin true",
+    );
+    // Echo into sudo without -S is plain text.
+    expect(maskCommandText("echo yes | sudo tee /etc/x")).toBe("echo yes | sudo tee /etc/x");
+    const started = performance.now();
+    maskCommandText("echo ".repeat(13_000), { max: Number.POSITIVE_INFINITY });
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it("is idempotent", () => {

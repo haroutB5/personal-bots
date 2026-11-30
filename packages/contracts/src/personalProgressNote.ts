@@ -20,10 +20,12 @@ const HIDDEN = "[hidden]";
  * separator. `[hidden]` itself is such a run, so masking twice changes nothing. A quoted
  * string may span lines (KEY="line1⏎line2"); in double quotes and in a shell's ANSI-C quotes
  * ($'s3cret pass') a backslash escapes the next character, so "ab\"cd efgh" is one value.
- * Single quotes escape nothing, as in a shell. The alternatives never overlap, so a long or
- * unclosed quote costs one pass.
+ * Single quotes escape nothing, as in a shell; but an apostrophe between two letters does not
+ * end one (DATA='{"note": "it's fine"}' hid only up to "it'", 1.67.74), and when no quote
+ * closes after it the value ends where it did before. The alternatives never overlap, so a
+ * long or unclosed quote costs one pass.
  */
-const VALUE = String.raw`(?:\$'(?:[^'\\]|\\[^])*'|\$?"(?:[^"\\]|\\[^])*"|'[^']*'|[^\s"',;&|]+)`;
+const VALUE = String.raw`(?:\$'(?:[^'\\]|\\[^])*'|\$?"(?:[^"\\]|\\[^])*"|'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|[^\s"',;&|]+)`;
 
 /** Words that name a credential, inside a longer name too (DB_PASSWORD, X-Api-Key). */
 const SECRET_WORD = String.raw`(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|credentials?|cookie|session[_-]?id)`;
@@ -329,6 +331,16 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
     ),
     keepPrefix: true,
   },
+  // A password piped to sudo's -S (--stdin): echo pw | sudo -S apt update, printf '%s\n' pw |
+  // sudo -kS x. What echo or printf prints, up to the pipe, at most 200 characters, so a long
+  // echo is read once (1.67.74; the password is in the echo, not a flag).
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])(?:echo|printf)(?:\s+-[A-Za-z]+)*\s+)(?![\s|])[^\n;&|]{1,200}?(?=\s*\|\s*sudo\b${SAME_COMMAND}\s(?:-[A-Za-z]*S[A-Za-z]*|--stdin)(?![\w-]))`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
   // aws configure set aws_secret_access_key x (the value after a space, not `=`).
   {
     pattern: new RegExp(
@@ -545,6 +557,8 @@ const isSpace = (code: number) => code === 32 || code === 10 || code === 9 || co
 interface MaskCut {
   readonly masked: string;
   readonly end: number;
+  /** Where the shown part ends in `mask` of what was read, when not at `end` (a closing's marker). */
+  readonly readEnd?: number;
   /** False when nothing of what `mask` gives was left off (a thought's first sentence). */
   readonly cut: boolean;
 }
@@ -594,6 +608,16 @@ function cutWithin(
   }
   // A line that masks the same however a quote it leaves open would end is whole.
   if (whole && same === masked.length) return { masked, end: masked.length, cut: false };
+  // Where one ending hides a run that the others show (MSG="<25 KB of prose>: closed, the
+  // whole assignment is one hidden run), the cut shows that run's marker after the text all
+  // of them share: it shows nothing any of them hides. Before 1.67.74 it showed only "…".
+  if (
+    same + HIDDEN.length < max &&
+    [masked, ...closings].some((version) => version.startsWith(HIDDEN, same))
+  ) {
+    const shown = `${masked.slice(0, same)}${HIDDEN}`;
+    return { masked: shown, end: shown.length, readEnd: same, cut: true };
+  }
   // The word the cut lands in goes; one that ends right at the cut stays. Inside the masked
   // text that is its next character. At its end it is what a closing appended after it: its
   // own quote means the masked text ran to where reading stopped, and the raw text's next
@@ -668,9 +692,13 @@ export function maskCommandTextCut(
   options: MaskOptions = {},
 ): { readonly text: string; readonly cutChars: number } {
   const max = options.max ?? MASK_INPUT_MAX_CHARS;
-  const { masked, end, cut } = cutWithin(text, max, redact);
+  const { masked, end, readEnd, cut } = cutWithin(text, max, redact);
   if (text.length <= max) return { text: masked, cutChars: 0 };
-  const shownRaw = rawLengthAt(redactTracked(text.slice(0, max + MASK_CUT_MARGIN_CHARS)), end);
+  // A closing's marker counts the run it stands for as left off.
+  const shownRaw = rawLengthAt(
+    redactTracked(text.slice(0, max + MASK_CUT_MARGIN_CHARS)),
+    readEnd ?? end,
+  );
   return {
     text: cut ? `${masked.slice(0, end)}…` : masked,
     cutChars: Math.max(0, text.length - shownRaw),

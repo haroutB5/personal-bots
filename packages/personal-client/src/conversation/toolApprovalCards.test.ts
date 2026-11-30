@@ -172,9 +172,11 @@ describe("deriveToolApprovalCards", () => {
       })[0]!;
     const open = `echo hi && XY="${"a b ".repeat(50_100)}`;
     expect(open.length).toBe(200_415);
-    expect(card(open).detail).toBe("echo hi &&…");
+    // 1.67.74: the quote, closed, hides the whole assignment, so its marker shows; the run
+    // it stands for counts as left off.
+    expect(card(open).detail).toBe("echo hi && [hidden]…");
     // The card reads the command trimmed: its last space is not part of it.
-    expect(card(open).detailCutChars).toBe(200_414 - "echo hi &&".length);
+    expect(card(open).detailCutChars).toBe(200_414 - "echo hi && ".length);
     // A hidden run counts as long as it was: the card shows `[hidden]` for 31 characters.
     const token = `GH_TOKEN=${"Zq9XkW3pLm".repeat(2)}x`;
     const hidden = `${token} ${"word ".repeat(41_000)}`.trim();
