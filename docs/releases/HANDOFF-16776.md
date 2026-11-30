@@ -37,7 +37,7 @@ Built by Opuser for Opusito. Asked by Harout on 30 Nov: the goals fixes, removin
 
 ## Release notes for the phone
 
-The big rules box is gone from the top of chats: a chat now shows one small line only when some rules are actually left out, with View to open Memory and X to hide it. The rules meter no longer counts deleted bots, and the 9 rules you picked are archived (restorable under Archived) while the 6 Matchday rules now apply to every bot. Archiving a chat closes its open goals, and goals left open in chats you already archived are closed once. A goal can no longer be marked done while one of its tasks is still running or queued, and team leads can add any unfinished task of their team to a goal. Picture-in-picture is gone from the Computer live view; it still pauses in the background and resumes when you come back. A quick double Back from the Tasks tab no longer sends the app to the background.
+The rules box is gone from the top of chats: one small line shows only when rules are left out, with View and X. Deleted bots no longer count toward the rules limit; the 9 rules you picked are archived and the 6 Matchday rules apply to every bot. Archiving a chat closes its goals, and a goal can't be done while its tasks still run. Picture-in-picture is gone from the live view. A quick double Back from the Tasks tab keeps the app open.
 
 ## Verification
 
