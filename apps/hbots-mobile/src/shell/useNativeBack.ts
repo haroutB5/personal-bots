@@ -3,7 +3,7 @@ import { useEffect, useState, type RefObject } from "react";
 import { findNodeHandle, type View } from "react-native";
 
 import { popLeavingRoute, type LeavingStack } from "./nativeBack";
-import { followNativeBackSwitch, nativeBackGate } from "./nativeBackRuntime";
+import { followNativeBackSwitch, nativeBackGate, setNativeBackStack } from "./nativeBackRuntime";
 
 /**
  * Lets Back pop this chat's screen natively while the chat is the focused screen. The native pop
@@ -19,6 +19,7 @@ export function useNativeBackTarget(ref: RefObject<View | null>): void {
   useEffect(() => {
     followNativeBackSwitch();
     const viewTag = focused && ref.current !== null ? findNodeHandle(ref.current) : null;
+    if (viewTag !== null) setNativeBackStack(navigation);
     nativeBackGate.setTarget(owner, viewTag, () => popLeavingRoute(navigation, routeKey));
     return () => nativeBackGate.setTarget(owner, null);
   }, [focused, navigation, owner, ref, routeKey]);
