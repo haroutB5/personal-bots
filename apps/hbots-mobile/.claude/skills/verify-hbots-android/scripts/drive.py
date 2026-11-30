@@ -955,6 +955,9 @@ class Run:
             self.note(f"f8 tasks double Back: second Back {gap} ms after the first, Back path {'native' if 'native pop' in at else 'js' if 'to js' in at else 'unknown'}, pid {pid or 'none'}")
             if not (self.tabs_visible(s) and self.tabs_text_visible(s) and s.first(text="Running now")):
                 bad.append(f"tasks-double-back-left-app-gap-{gap}")
+            if "native pop" not in at:
+                # Without the native pop there is no slide for the second Back to land in.
+                bad.append(f"tasks-double-back-no-native-pop-gap-{gap}")
         else:
             bad.append("tasks-no-card")
         # After the Work card (opening Planner clears its unread card).

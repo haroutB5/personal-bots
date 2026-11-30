@@ -17,8 +17,9 @@ export function chatRulesNotice(
   if (ids.length === 0) return null;
   const key = ids.toSorted().join(",");
   if (key === dismissedKey) return null;
-  const count = ids.length === 1 ? "1 rule" : `${ids.length} rules`;
-  return { key, text: `${count} left out of chats, over the rules limit` };
+  // The usage covers every bot at once, as if every app were active: "some chats", not this one.
+  const count = ids.length === 1 ? "1 rule is" : `${ids.length} rules are`;
+  return { key, text: `${count} over the limit, left out of some chats` };
 }
 
 const dismissedKeyFor = (threadId: string) => `hbots.rulesNotice.dismissed.${threadId}`;

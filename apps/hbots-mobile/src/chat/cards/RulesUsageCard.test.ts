@@ -86,7 +86,7 @@ describe("RulesUsageCard in a chat (1.67.76)", () => {
     const onOpenMemory = vi.fn();
     const renderer = render(usage("over", ["rule-1", "rule-2"]), memoryKv(), onOpenMemory);
     expect(renderer.root.findAllByType("View" as never)).toHaveLength(1);
-    expect(text(renderer)).toBe("2 rules left out of chats, over the rules limit · View");
+    expect(text(renderer)).toBe("2 rules are over the limit, left out of some chats · View");
     const [open] = renderer.root.findAllByType("Pressable" as never);
     act(() => open!.props.onPress());
     expect(onOpenMemory).toHaveBeenCalledOnce();
@@ -102,6 +102,6 @@ describe("RulesUsageCard in a chat (1.67.76)", () => {
     expect(render(usage("over", ["rule-1", "rule-2"]), kv).toJSON()).toBeNull();
     // Another rule left out: it shows again.
     const changed = render(usage("over", ["rule-1", "rule-2", "rule-3"]), kv);
-    expect(text(changed)).toContain("3 rules left out");
+    expect(text(changed)).toContain("3 rules are over the limit");
   });
 });

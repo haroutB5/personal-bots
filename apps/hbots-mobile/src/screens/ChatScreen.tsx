@@ -1101,6 +1101,7 @@ export function ChatScreen({
         ) : (
           <>
             <RulesUsageCard
+              key={threadId}
               usage={cards.rulesUsage}
               threadId={threadId}
               kv={native.client.ports.kv}

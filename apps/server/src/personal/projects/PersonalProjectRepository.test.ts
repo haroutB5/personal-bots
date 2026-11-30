@@ -902,6 +902,13 @@ describe("PersonalProjectRepository closing rules (1.67.76)", () => {
       const before = yield* projects.get(overdue.projectId);
       expect(yield* projects.closeForArchivedChats()).toEqual([]);
       expect(yield* projects.get(overdue.projectId)).toEqual(before);
+      // Auto-archived once, unarchived by hand (auto_archived_at stays), then archived by hand:
+      // that chat's own close still closes its goal.
+      expect(
+        (yield* projects.closeForArchivedChats({ threadId: thread("thread-auto") })).map(
+          (goal) => goal.name,
+        ),
+      ).toEqual(["Last updated from a task chat"]);
       // One chat only: another archived chat's goals are left for the sweep.
       expect(yield* projects.closeForArchivedChats({ threadId: thread("thread-open") })).toEqual(
         [],

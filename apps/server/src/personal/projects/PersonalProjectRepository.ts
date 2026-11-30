@@ -285,8 +285,9 @@ export class PersonalProjectRepository extends Context.Service<
      * Closes the open goals whose own chat is archived (its bot link has
      * archived_at): as done when every step is done and no linked task can
      * still move, else as dropped. With a thread id, only that chat's goals.
-     * A chat the task sweep auto-archived keeps its goals: a goal follows the
-     * chat it was last updated from, often a task chat the lead moves on from.
+     * The start sweep skips a chat the task sweep auto-archived: a goal follows
+     * the chat it was last updated from, often a task chat the lead moved on
+     * from. A chat archived by hand (threadId) closes its goals either way.
      * Idempotent: a closed goal is never touched again.
      */
     readonly closeForArchivedChats: (input?: {
@@ -575,7 +576,8 @@ const make = Effect.gen(function* () {
           AND (${threadId} IS NULL OR p.thread_id = ${threadId})
           AND p.thread_id IN (
             SELECT b.thread_id FROM personal_bot_threads b
-            WHERE b.archived_at IS NOT NULL AND b.auto_archived_at IS NULL
+            WHERE b.archived_at IS NOT NULL
+              AND (${threadId} IS NOT NULL OR b.auto_archived_at IS NULL)
           )
         RETURNING project_id AS "projectId", name AS "name", state AS "state"
       `.pipe(Effect.mapError(sqlFailure("close")));
