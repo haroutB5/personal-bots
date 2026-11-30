@@ -3,7 +3,13 @@ import { describe, expect, it } from "vite-plus/test";
 import type { ConversationItem } from "@hbots/personal-client/conversation/conversationModel";
 
 import type { Row } from "./messageRows";
-import { OPEN_ROWS_MAX, openRowCount, rowHeightFloor } from "./openWindow";
+import {
+  KEPT_ROWS_STEP,
+  nextKeptRows,
+  OPEN_ROWS_MAX,
+  openRowCount,
+  rowHeightFloor,
+} from "./openWindow";
 
 const message = (id: string, text: string): Row => ({
   kind: "item",
@@ -69,5 +75,26 @@ describe("rows a chat renders on open", () => {
     const rows = [code, ...Array.from({ length: 30 }, (_, k) => message(`m${k}`, "short"))];
     // 1.67.75 before review: the 5000-char line counted as 84 lines, so 2 rows opened.
     expect(openRowCount(rows, 785)).toBeGreaterThanOrEqual(20);
+  });
+});
+
+describe("rows kept after the slide", () => {
+  it("grows back to the 24 rows 1.67.74 kept, a few at a time", () => {
+    const steps: number[] = [];
+    let kept: number | null = 4;
+    while (kept !== null) {
+      steps.push(kept);
+      kept = nextKeptRows(kept);
+    }
+    expect(steps.at(-1)).toBe(OPEN_ROWS_MAX);
+    for (let index = 1; index < steps.length; index += 1) {
+      expect(steps[index]! - steps[index - 1]!).toBeLessThanOrEqual(KEPT_ROWS_STEP);
+      expect(steps[index]!).toBeGreaterThan(steps[index - 1]!);
+    }
+  });
+
+  it("stops once all are kept", () => {
+    expect(nextKeptRows(OPEN_ROWS_MAX)).toBeNull();
+    expect(nextKeptRows(OPEN_ROWS_MAX - 1)).toBe(OPEN_ROWS_MAX);
   });
 });

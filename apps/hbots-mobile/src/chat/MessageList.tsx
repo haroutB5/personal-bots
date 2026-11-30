@@ -106,7 +106,7 @@ import { useNow } from "./useNow";
 import { SWIPE_TIME_LABEL_HEIGHT, swipeTimeTop } from "./swipeTime";
 import { noteListCommit } from "../personal/chatOpenPerf";
 import { androidPerfOptimizationOn } from "../perfFlags";
-import { OPEN_ROWS_MAX, openRowCount } from "./openWindow";
+import { KEPT_ROWS_STEP_MS, nextKeptRows, OPEN_ROWS_MAX, openRowCount } from "./openWindow";
 import { useStreamCommitPerf } from "./useStreamCommitPerf";
 import {
 
@@ -1531,7 +1531,18 @@ export function MessageList({
       ? openRowCount(reverseRows(rows), Dimensions.get("window").height)
       : OPEN_ROWS_MAX;
   }
-  const initialRows = openRows.current ?? OPEN_ROWS_MAX;
+  // After the slide the kept rows grow back to 24 a few at a time, as 1.67.74 kept them, so a
+  // scroll through them mounts nothing (nextKeptRows).
+  const [keptRows, setKeptRows] = useState(0);
+  const initialRows = Math.max(openRows.current ?? OPEN_ROWS_MAX, keptRows);
+  const growKept = openSettled && openRows.current !== null;
+  useEffect(() => {
+    if (!growKept) return;
+    const next = nextKeptRows(initialRows);
+    if (next === null) return;
+    const timer = setTimeout(() => setKeptRows(next), KEPT_ROWS_STEP_MS);
+    return () => clearTimeout(timer);
+  }, [growKept, initialRows]);
   const offscreenWindow = openWindowOn && !openSettled ? 1 : 9;
   const handlerProps = {
     onReply,

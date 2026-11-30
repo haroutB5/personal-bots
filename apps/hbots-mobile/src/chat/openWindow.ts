@@ -52,3 +52,18 @@ export function openRowCount(rowsNewestFirst: ReadonlyArray<Row>, viewportDp: nu
   }
   return Math.min(OPEN_ROWS_MAX, Math.max(1, rowsNewestFirst.length));
 }
+
+/**
+ * After the slide the kept rows (FlatList never unmounts its first `initialNumToRender`) grow back
+ * to 24 as 1.67.74 kept them. Otherwise a scroll back down refilled them 16 at a time in one frame
+ * (scroll app-work max 15.6-21.9 ms on 1.67.74, 162-233 ms with only the open rows kept).
+ */
+export const KEPT_ROWS_STEP = 1;
+/** ms between steps: all 24 are kept again about a second after the slide. */
+export const KEPT_ROWS_STEP_MS = 48;
+
+/** The next count of kept rows after `current`, or null once all OPEN_ROWS_MAX are kept. */
+export function nextKeptRows(current: number): number | null {
+  if (current >= OPEN_ROWS_MAX) return null;
+  return Math.min(OPEN_ROWS_MAX, current + KEPT_ROWS_STEP);
+}
