@@ -1,8 +1,8 @@
 # 1.67.73: replies in one go, reminders that fire, secrets masked everywhere a command reaches the phone, the 3G big-chat loop, 1.67.72 tidy-ups
 
-Based on 1.67.72 (trunk `4c7fc40ebf`, live release `cfac6bf9e9ff`). **Release `5d5189a49a8a`.** Branch `opuser/hbots-16773`, built in worktree `_wt/hbots-slot-1`. **No migration** (schema unchanged, 165/165), so the release runner skips the backup. The server, `packages/contracts`, `packages/client-runtime`, `packages/personal-client` and `apps/hbots-mobile` changed (no Kotlin), so this is a full release with the signed arm64 APK.
+Based on 1.67.72 (trunk `4c7fc40ebf`, live release `cfac6bf9e9ff`). **Release `96f7c6884cd0`.** Branch `opuser/hbots-16773`, built in worktree `_wt/hbots-slot-1`. **No migration** (schema unchanged, 165/165), so the release runner skips the backup. The server, `packages/contracts`, `packages/client-runtime`, `packages/personal-client` and `apps/hbots-mobile` changed (no Kotlin), so this is a full release with the signed arm64 APK.
 
-Built by Opuser for Opusito on Harout's instruction ("Start 1.67.73 now"; the bar: "implemented perfectly with no bugs at all... fully optimized to run smoothly and efficiently even with very slow internet 3g speeds."). Two items were added on the way: replies in one go (Harout) and the reminder fix (Opusito). The independent review of `6b1e669dc286` said do not ship yet (one P1, five P2s); `bb4af6d48a` and `5d5189a49a` fix them, and `5d5189a49a8a` is the release (see "Review of 6b1e669dc286").
+Built by Opuser for Opusito on Harout's instruction ("Start 1.67.73 now"; the bar: "implemented perfectly with no bugs at all... fully optimized to run smoothly and efficiently even with very slow internet 3g speeds."). Two items were added on the way: replies in one go (Harout) and the reminder fix (Opusito). The independent review of `6b1e669dc286` said do not ship yet (one P1, five P2s); `bb4af6d48a` and `5d5189a49a` fix them (see "Review of 6b1e669dc286"). The re-review of `5d5189a49a8a` said ship with follow-ups (no P0 or P1, one new leak); `96f7c6884c` fixes its five items, and `96f7c6884cd0` is the release (see "Review of 5d5189a49a8a").
 
 **Needs Harout's OK before arming: the agent-context budget raise** (+188 B of app rules, +68 B of tool list) for the reminder rule. See "Reminders always go to create_routine" below.
 
@@ -152,11 +152,21 @@ So 20 KB of `a_` took up to 600 ms, on the phone's JS thread too. The scheme is 
 - **P2 6: text before a wait.** Only the text said since the last step that finished before a question or approval shows with its card; earlier chatter stays in the steps view. Text shown with an earlier card stays shown when a later card comes. The step an approval is for (Claude's Bash step) is placed before the card and is still open when it comes, so it does not count: on `bb4af6d48a` the emulator proof's approval case lost the line said before the card, and `5d5189a49a` fixed it (a step counts only if it settled before the card came). Tests: four (the newest wait, an earlier card's text, a bookkeeping step before the wait, the line before an approval's own command, before and after Approve; the last fails on `bb4af6d48a`).
 - **P2 7: plan mode can happen on a bot's thread, so EnterPlanMode and ExitPlanMode stay allowed.** The orchestrator takes `thread.interaction-mode.set` for any thread, a bot's included (no personal guard), and the upstream web chat can send it. A thread in plan mode runs with Claude's `plan` permission mode, where `ExitPlanMode` is the only way out. So both tools came off `PERSONAL_BOT_DISALLOWED_TOOLS`. Built-in tools are outside `agentContextBudget`, so `55e1aaad4b` is unchanged. Tests: `claudeQueryOptions.test` and `personalContextBudget.test` check that both stay.
 
+**Review of 5d5189a49a8a (`96f7c6884c`).** The re-review said ship with follow-ups: no P0 or P1, every earlier fix holds, one new leak. Each item has a test that fails on `5d5189a49a8a` (logs in `qa/hbots-16773/round4`).
+
+- **1: a cut could show a secret.** A text was cut before it was masked, so a cut inside a quoted secret left an open quote that no pattern takes: `PASSWORD="correct horse…`, `{"password": "correct horse…`, `curl -u "admin:my pass…` showed. Every cut now goes through `maskWithin` (contracts), which masks first and cuts after. It masks the text up to 512 characters past the cut, so a secret the cut lands in is seen whole and hidden. A quoted secret longer than that is still open where reading stops, so the cut keeps only what masks the same way however that quote would end: it masks the read part as it is, with a `"` closed onto it and with a `'`, and keeps their common start. That cuts back to before the secret's quote. The word the cut lands in goes, as before. `capMaskInput` is gone; the 20,000 cap (masks), the 2,000 cap (a note's or the live line's line) and the work row's 4,000 all use it. The new table (`secretRedactionCut.test`) puts 8 quoted forms across each cap with the cut on every character of the value, through 5 surfaces, plus a value far longer than the margin: 48 of its 49 tests fail on `5d51`. Without the closed-quote step, the margin alone fails the 8 long-value rows. The work row has its own 3 (`liveWork.test`), red on `5d51`. Cost: a text over its cap is masked three times (about 3 ms each for 20 KB).
+- **2: bookkeeping names.** OpenCode names our tool `t3-code_update_work_record`, which did not match, so "only 'Saved.'" still happened for OpenCode bots; `mcp__linear__update_project` counted as bookkeeping. The match now resolves our own server's name the way the tool presentation does (new `resolveT3McpServerToolName` in `packages/shared`, beside `resolveT3McpToolId`, which only knows the orchestration tools). Claude's `mcp__t3-code__x`, Codex's `t3-code.x` and `t3-code-direct.x`, ACP's `t3-code · x` and `mcp_t3-code_x`, OpenCode's `t3-code_x` and OpenCode 2's `t3-code-<thread>_x` all count; another server's tool of the same name does not. Bare `TodoWrite` and `update_plan` stay. The list and the match moved to `batchedReplies.ts` (personal-client), their only user. 6 red cases on `5d51`.
+- **3: the quiet-turn rule runs on the phone's clock.** It compared the server's times with the phone's clock, so a phone running fast showed a live turn's text early. The 90 s now count from when the chat last received an event (a new projection), both on the phone's clock (`QuietClock`). A phone 10 minutes fast waits the full 90 s (red on `5d51`).
+- **4: the approval card says when it cuts.** The card cut a command at 20,000 characters without saying so. It now masks and keeps the whole command up to 200,000 characters (masking is linear, about 36 ms a megabyte here; each command is masked once, not on every event). Past that it shows "Command cut: N more characters not shown". The long-command test is red on `5d51`.
+- **5: less over-masking.** The `-H` header rule reads a header's name part by part, and one part must be a credential word (authorization, auth, token, secret, password, key, apikey, session, signature, credentials, cookie…), so `-H "x-keyboard-layout: us"` and `X-Monkey-Business` stay readable while `X-Goog-Api-Key`, `X-Amz-Security-Token`, `X-Hub-Signature-256` and `Cookie` are hidden. It now runs before the one-word Authorization rule: `-H "Authorization: Bearer a b c"` hid only `a` (found by the new table). `_auth=` no longer hides `config._auth = value` or `this._auth = …`, and still hides `//host/:_auth=…`, `npm_config__auth=…` and a line-start `_auth=…`. 8 red rows on `5d51`.
+
 ## Known and left for later
 
 - **A reply that never settles.** A turn left `running` with nothing happening for 90 s shows the text it finished (review P2 2). A message whose text is never finished still does not show: a phone in "one go" mode hides a live turn's text, reopened or not, so it shows only when the server settles the turn (interrupt, failure), or with "Show replies as they're written" on. Interrupts and failures that the server settles show everything at once (the emulator proof's interrupt case).
-- **Bookkeeping is a fixed list.** A tool not on `REPLY_BOOKKEEPING_TOOLS` that shows the owner nothing still ends the answer (the old rule). New bookkeeping tools need adding there.
-- **Masks read 20,000 characters.** A longer text (a task objective, a huge command) ends in "…" where it was cut. A work row reads 4,000.
+- **Bookkeeping is a fixed list.** A tool not on `REPLY_BOOKKEEPING_TOOLS` (now in `batchedReplies.ts`) that shows the owner nothing still ends the answer (the old rule). New bookkeeping tools need adding there. A provider that drops our server's name and gives a bare `update_project` is taken as ours, as the tool presentation does.
+- **A quiet-turn flicker.** Claude can spend more than 90 s streaming a big tool input (a long file write), and no row exists until the input finishes. If no event reaches the chat in that time, the text said so far shows as if the turn had gone quiet, then the turn carries on.
+- **The quiet time starts when the chat is opened.** It counts on the phone's clock from the chat's last event, and opening the chat is one. A chat opened on a turn already quiet for minutes waits 90 s more before its text shows.
+- **Masks show 20,000 characters.** A longer text (a task objective, a huge command) ends in "…" where it was cut, cut back to before a quoted secret's quote when the quote runs on past the read part. A work row shows 4,000. An approval card shows 200,000 and says how much it cut.
 - **For 1.67.74 (from the review):** a way to reveal a masked approval card's details; the cold-start double subscribe when streaming is on; `echo pw | sudo -S` (the password is in the `echo`, not a flag).
 - **The setting is stored on each phone**, not on the account. A second phone keeps its own choice.
 - **Group chats.** A member's reply mirrored into the group has no turn on the group thread. So it shows once it is written, whole, and is not split into an answer and in-between lines. A member's in-between line is the group's live row.
@@ -177,6 +187,7 @@ So 20 KB of `a_` took up to 600 ms, on the phone's JS thread too. The scheme is 
 - **The result summary in task detail is not masked**, by design (see above).
 - **Native static check.** As before, this laptop has no ktlint or detekt. No Kotlin changed.
 - **The bundle rerun costs time.** A warm arm64 build now takes 136 s, against 87 s when the bundle was skipped. The x86 QA build takes 125 s. A narrower stamp (rebundle only when files outside the app change) would also have to cover the root lockfile and `node_modules`, so it is left for later.
+- **`AcpAdapterV2.test.ts`'s idle-error test is timing-sensitive under load.** It failed once at load 14 beside the x86 build and passed alone and on the gates rerun (see Verification). It is untouched by this release.
 - **A contracts golden test fails, unrelated to this release.** `personalV1Wire` (OrchestrationThreadShell) fails in this checkout. The release diff touches none of its files or that schema, and no gate runs it.
 - **The device hub's emulator** (`FindX9Pro-QA17`, not started by me) and its Gradle 9.9.2 daemon ran during parts of the QA and added load. I left both alone.
 
@@ -186,18 +197,22 @@ Commands, keys and passwords are now hidden in a chat's live work row, in progre
 
 ## Verification
 
-**Gates on `5d5189a49a8a` (the release): all PASS** in 998 s wall (block below), on a clean tree. The arm64 build ran beside them and passed in 133 s (sha256 `d984ba9b0d5e0f92…`). hbots-mobile-kotlin and release-tools were skipped by scope, because no input of theirs changed.
+**Gates on `96f7c6884cd0` (the release): all PASS** in 895 s wall (block below), on a clean tree, with every `PB_SECRET_*` unset. The arm64 build ran beside them and passed in 132 s (sha256 `4e91abb097bbda8e…`). hbots-mobile-kotlin and release-tools were skipped by scope, because no input of theirs changed.
 
 | Gate            | Result                                      |
 | --------------- | ------------------------------------------- |
-| server-tests    | 471 files selected, 7393 passed, 3 skipped  |
+| server-tests    | 491 files selected, 7697 passed, 3 skipped  |
 | web-tests       | 3066 passed                                 |
-| personal-client | 1082 passed                                 |
+| personal-client | 1090 passed                                 |
 | hbots-mobile    | lint, typecheck and 2176 tests in 200 files |
 | e2e             | 12 of 12 journeys                           |
 | others          | parity, server-tsc and web-tsc              |
 
+**The first gates run on `96f7c6884cd0` failed one timing test.** `AcpAdapterV2.test.ts` ("fails the turn on an ACP v2 idle error with details, settles its open tool, and accepts the next prompt") hit its 2 s wait at load 14, with the x86 QA build running beside it. Every other gate passed. The file and the code under it are unchanged since 1.67.43. It passed 5 of 5 on its own (`qa/hbots-16773/round4/acp-flake-rerun.log`), and the rerun above, on a quiet machine, passed every gate. The failed run's evidence is kept in `qa/hbots-16773/round4/gate-evidence-96f7c6884c-run1-fail.json`.
+
 **Run by hand, because no gate runs them** (the evidence block lists them): `threads-sync.test` 64/64, the fake Claude's `cli.test.mjs` 12/12 and `transferBudgetV2.integration.test` 1/1 (`qa/hbots-16773/transferBudgetV2-6b1e.log`), on `6b1e669dc286`. The review fixes change none of their files or the code under them.
+
+**`96f7c6884cd0` against `5d5189a49a8a`.** `96f7c6884c` changes the masking and its cuts (`packages/contracts`), the tool-name match (`packages/shared`), `batchedReplies.ts`, `toolApprovalCards.ts` and `liveWork.ts` (`packages/personal-client`), the approval card and the replies hook (`apps/hbots-mobile`), and their tests. The server binary changes with contracts (`binSha256` `6c96cc20a0d98a67…`). `5d5189a49a8a` passed every gate too (998 s, clean tree).
 
 **`5d5189a49a8a` against `bb4af6d48aa6`.** `5d5189a49a` changes only `batchedReplies.ts` and its test (the approval window, see the review section). `bb4af6d48aa6` also passed every gate (979 s, clean tree). Both have the same server binary (`binSha256` `05c85d128ac5e8ed…`). Its emulator proof failed the approval case, which led to `5d5189a49a`.
 
@@ -262,20 +277,21 @@ Commands, keys and passwords are now hidden in a chat's live work row, in progre
 
 ## Replies in one go on the emulator
 
-**6 of 6 PASS on the release `5d5189a49a8a`** (5 cases and the review's bookkeeping case, 156 s). The emulator ran at 1080x2355, density 480 (360x785), in Night mode, at full speed, with the x86_64 QA APK of `5d5189a49a8a` (sha256 `c6769a497de1889f…`).
+**7 of 7 PASS on the release `96f7c6884cd0`** (5 cases, the first review's bookkeeping case and the re-review's OpenCode-name case, 138 s). The emulator ran at 1080x2355, density 480 (360x785), in Night mode, at full speed, with the x86_64 QA APK of `96f7c6884cd0` (sha256 `0d4f2fcbd6a5940b…`). `5d5189a49a8a` passed the first 6 (`batched-20261130T012805Z`).
 
-The harness is `qa/hbots-16773/batched/` (`batched.sh`, `batched.py`, QA only). `batched-patch.mjs` patches only the throwaway server's copy of the fake Claude. It adds `TEXTASK` (a line, then a Bash approval) and `NOTEASK` (a line, a Bash step, the answer, an `update_work_record` step, then "Saved.", 700 ms apart), and stops a paced reply when its turn is interrupted. Each turn carries its own tag, so an earlier answer still on screen can't pass a check.
+The harness is `qa/hbots-16773/batched/` (`batched.sh`, `batched.py`, QA only). `batched-patch.mjs` patches only the throwaway server's copy of the fake Claude. It adds `TEXTASK` (a line, then a Bash approval) and `NOTEASK` (a line, a Bash step, the answer, an `update_work_record` step, then "Saved.", 700 ms apart) and `NOTEOC` (the same shape, with the step named `t3-code_update_work_record`, as OpenCode names it; the server's database holds it as a dynamic tool of that name), and stops a paced reply when its turn is interrupted. Each turn carries its own tag, so an earlier answer still on screen can't pass a check.
 
-Evidence: `batched/ev/batched-20261130T012805Z` (`batched.json`, with screenshots in `shots/`).
+Evidence: `batched/ev/batched-20261130T024029Z` (`batched.json`, with screenshots in `shots/`).
 
 | Scenario                                         | What the phone showed                                                                                                                                                                                                                                                                                     |
 | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Tool turn (`LONGREPLY10 t1`)                     | The header showed "Checking the build first.", then "Writing reply…". The work row showed "Working: sleep 2; echo build ok". 0 answer paragraphs were drawn before the end, and the whole answer showed at 12.4 s. The steps view ("Worked 12s · 1 step") holds "Checking the build first." and the step. |
 | No-tool turn (`LONGPLAIN8 t2`)                   | "Writing reply…" until the end. 0 paragraphs before the end, and the answer showed whole at 8.6 s.                                                                                                                                                                                                        |
-| Approval mid-turn (`TEXTASK`)                    | The card showed at 0.5 s with the line said before it ("Before I run it, the plan: …"). After Approve, "Approved: the command ran." showed at the end.                                                                                                                                                    |
-| Bookkeeping (`NOTEASK`, the review's P1)         | The answer and "Saved." showed together at 3.6 s, and the answer was never a bubble before that. The first line ("Looking at the retry loop.") was not a bubble at the end. While the work-record step ran, the header and the live work row read the answer's first words (the in-between line rule).    |
-| Interrupted turn (`LONGPLAIN30 t5`, Stop at 6 s) | Nothing before Stop. The partial text showed 1.0 s after Stop, and the end line was never drawn.                                                                                                                                                                                                          |
-| Setting on (`LONGPLAIN8 t4`)                     | After turning on "Show replies as they're written", 7 paragraphs were drawn before the end (streaming). The proof then turned it off again.                                                                                                                                                               |
+| Approval mid-turn (`TEXTASK`)                    | The card showed at 0.3 s with the line said before it ("Before I run it, the plan: …"). After Approve, "Approved: the command ran." showed at the end.                                                                                                                                                    |
+| Bookkeeping (`NOTEASK`, the review's P1)         | The answer and "Saved." showed together at 3.1 s, and the answer was never a bubble before that. The first line ("Looking at the retry loop.") was not a bubble at the end. While the work-record step ran, the header and the live work row read the answer's first words (the in-between line rule).    |
+| OpenCode bookkeeping (`NOTEOC`, re-review 2)     | The answer and "Saved." showed together at 3.5 s, and the answer was never a bubble before that; "Looking at the cache." was not a bubble at the end. On `5d51` this name did not count (its unit case is red there: only "Saved." shows).                                                                |
+| Interrupted turn (`LONGPLAIN30 t5`, Stop at 6 s) | Nothing before Stop. The partial text showed 0.7 s after Stop, and the end line was never drawn.                                                                                                                                                                                                          |
+| Setting on (`LONGPLAIN8 t4`)                     | After turning on "Show replies as they're written", 8 paragraphs were drawn before the end (streaming). The proof then turned it off again.                                                                                                                                                               |
 
 - **The proof found a real bug, fixed in `206b9767cc`** (see What changed). On `f00ba90ac254`, a line said before an approval showed only after Approve (`batched-20261129T215514Z`, FAIL, `line_with_card: false`). `caa5fe3ab296` and `6b1e669dc286` pass.
 - **It found a second one, on `bb4af6d48aa6`** (`batched-20261130T010514Z`, FAIL): the line before an approval was missing from the card again (`line_with_card: false`), because the review's P2 6 window started after the approval's own Bash step. `5d5189a49a` fixed it. The same run's bookkeeping case failed on the harness: it counted the header line as a bubble. `batched.py` now counts bubbles only (not the header, not the live work row) and lists every early sighting of the answer in `batched.json`; on `5d5189a49a8a` all of them were the header or the work row.
@@ -320,14 +336,14 @@ The link is `scripts/personal/perf/android3g/phone3g.py` (the brief's `slow3g-pr
 
 The 1.67.73 work row still shows `./gradlew` and the path (`chat_transcript_leaks_preexisting`): a command's words and paths are not secrets, and the owner's own chat shows them on purpose. The fake key and passwords are made up per run, not real ones. After each run, `proof/scrub-ev.py` overwrites every copy of them in the evidence (provider logs, server log and the throwaway server's database) with x's of the same length. A dry run over all the evidence folders finds 0 copies. A `d5866c3850c1` run, made on that build's stale JS, also passed (`ev-d5866c-stalejs/`) and is kept only for the record.
 
-**Readable paths on the emulator (the review's P1).** The fake Claude asks to approve a Bash command: `git -C /home/harout/Claude/AI/_wt/hbots-slot-1/apps/hbots-mobile diff -- packages/contracts/src/personalProgressNote.ts && echo <hex> | sshpass -p <pw> ssh ci`, with a token in its reason. The hex, password and token are random per run. On the release `5d5189a49a8a`, F5 and this leg both **PASS** in the same run (`ev-5d51-paths/ping30-20261130T012506Z`, with the gates running beside it), with no leaks and Approve tapped clear. On `6b1e669dc286` they passed together too (`ev-6b1e-paths/ping30-20261129T234938Z`, at load 15). The paths leg also passed on its own in `…232954Z`, where F5 was not sent (the soft keyboard stayed up, a harness flake). The run showed:
+**Readable paths on the emulator (the review's P1).** The fake Claude asks to approve a Bash command: `git -C /home/harout/Claude/AI/_wt/hbots-slot-1/apps/hbots-mobile diff -- packages/contracts/src/personalProgressNote.ts && echo <hex> | sshpass -p <pw> ssh ci`, with a token in its reason. The hex, password and token are random per run. On the release `96f7c6884cd0`, F5 and this leg both **PASS** in the same run (`ev-96f7-paths/ping30-20261130T024726Z`), with no leaks and Approve tapped clear; Developer's row read "Running: build APK with [hidden] on ci.example.com". On `5d5189a49a8a` they passed together too (`ev-5d51-paths/ping30-20261130T012506Z`, with the gates running beside it), with no leaks and Approve tapped clear. On `6b1e669dc286` they passed together too (`ev-6b1e-paths/ping30-20261129T234938Z`, at load 15). The paths leg also passed on its own in `…232954Z`, where F5 was not sent (the soft keyboard stayed up, a harness flake). The run showed:
 
 - The approval card showed, with the path in its reason readable.
 - The card and the live work row both read `git -C /home/harout/Claude/AI/_wt/hbots-slot-1/apps/hbots-mobile diff -- packages/contracts/src/personalProgressNote.ts && echo [hidden] | sshpass -p [hidden] ssh ci`.
 - None of the 3 secrets showed anywhere on screen. Approve ran the command.
 - **Two earlier runs failed on the harness, not the app.** On `caa5` and on the first `6b1e` run (`ev-6b1e/…225750Z`), the card and the masking were right, but the tap on Approve landed on the jump-to-bottom button and the Computer bar, which cover the card's lower edge after scrolling. So the command was never approved (`approved: false`). The proof now waits until the Approve button is clear of both before it taps (`approve_tap_clear: true`).
 
-**3G was measured on `6b1e669dc286`.** The review fixes do not touch the socket, the subscribe path or what the server sends, so the A/B was not run again on `5d5189a49a8a`.
+**3G was measured on `6b1e669dc286`.** The review fixes do not touch the socket, the subscribe path or what the server sends, so the A/B was not run again on `5d5189a49a8a` or `96f7c6884cd0` (the re-review fixes change only masking, the bookkeeping match, the quiet-turn clock and the approval card).
 
 **The 19 android3g budgets on `6b1e669dc286`: 18 within, and `stall.noticed_s` over on both versions.** `run-android3g.sh` (the QA copy of the probe, see Known), 3 runs, seed 40, phone-side link, on a quiet machine (load 2.7 at the start, the emulator free). The 1.67.72 APK ran straight after it as the A/B control, at load 3.1. 1.67.73 is level with 1.67.72 or quicker on every metric. `stall.noticed_s` was over on both, at 8.76 s against 8.3 s (see below).
 
@@ -400,7 +416,8 @@ The phone asks for settled text, so the server leaves out the 452 partial update
 
 ## Emulator QA (all 14 flows)
 
-- **Release QA on the release `5d5189a49a8a`: 14/14 PASS in 310 s** (flows 264 s, with the gates running beside it). `verify.sh` ran all 14 flows (no `--tier`, no `--emulator-apk`) with `VERIFY_RELEASE=5d5189a49a8a`, using the x86_64 QA APK of `5d5189a49a8a`. Evidence: `qa/hbots-16773/emulator/hbots-16773-release-qa-5d51-20261130T011953Z`. Flow 10: Approve ran the command, Deny declined it, and an unanswered card auto-declined after 124 s. `bb4af6d48aa6` also passed 14/14 (`…-release-qa-bb4a-…`).
+- **Release QA on the release `96f7c6884cd0`: 14/14 PASS in 275 s** (flows 241 s). `verify.sh` ran all 14 flows (no `--tier`, no `--emulator-apk`) with `VERIFY_RELEASE=96f7c6884cd0`, using the x86_64 QA APK of `96f7c6884cd0` (sha256 `0d4f2fcbd6a5940b…`). Evidence: `qa/hbots-16773/emulator/hbots-16773-release-qa-96f7-20261130T024247Z`. Flow 10: Approve ran the command, Deny declined it, and an unanswered card auto-declined after 122 s.
+- **`5d5189a49a8a`: 14/14 PASS in 310 s** (flows 264 s, with the gates running beside it). `verify.sh` ran all 14 flows (no `--tier`, no `--emulator-apk`) with `VERIFY_RELEASE=5d5189a49a8a`, using the x86_64 QA APK of `5d5189a49a8a`. Evidence: `qa/hbots-16773/emulator/hbots-16773-release-qa-5d51-20261130T011953Z`. Flow 10: Approve ran the command, Deny declined it, and an unanswered card auto-declined after 124 s. `bb4af6d48aa6` also passed 14/14 (`…-release-qa-bb4a-…`).
 - **`6b1e669dc286` passed 14/14 in 294 s** (flows 255 s). `verify.sh` ran all 14 flows (no `--tier`, no `--emulator-apk`) with `VERIFY_RELEASE=6b1e669dc286`, using the x86_64 QA APK of `6b1e669dc286`. Evidence: `qa/hbots-16773/emulator/hbots-16773-release-qa-6b1e-20261129T225047Z`. Flow 10 (approval card): Approve ran the command, Deny declined it, and an unanswered card auto-declined after 129 s. Flow 5 showed Developer "Working · …" on the Tasks tab.
 - **`caa5fe3ab296` also passed 14/14**, in 285 s (`…-release-qa-caa5-…`).
 - **`e38e353c7a0e`** (before the two new items) passed 14/14 in 310 s (flows 263 s). `verify.sh` ran all 14 flows (no `--tier`, no `--emulator-apk`) with `VERIFY_RELEASE=e38e353c7a0e`. It used the x86_64 QA APK of `e38e353c7a0e` (sha256 `9db33177895fa537…`, signed with a throwaway key), whose bundle has the one-pass patterns. Evidence: `qa/hbots-16773/emulator/hbots-16773-release-qa-e38e-20261129T194312Z`. Earlier runs: `3a36ef36f78f` passed 14/14 in 497 s (`hbots-16773-release-qa-20261129T180835Z`), and `d5866c3850c1` passed 14/14 in 327 s, but on `3a36`'s JS (`…-release-qa-final-20261129T191932Z`).
@@ -422,9 +439,9 @@ Binary rollback to 1.67.72 (`cfac6bf9e9ff`). No schema change.
 
 ## Gate evidence
 
-<!-- gate-evidence:begin sha=5d5189a49a8a7e7a37b2c3b9251c9fdb18e93edc release=5d5189a49a8a json-sha256=b89a39cb36085ae96494cabef6cde0015d521a8ebe9bfafd2f01ace4c6bd0bc0 result=PASS -->
+<!-- gate-evidence:begin sha=96f7c6884cd032d6740ae00d0583ace793993620 release=96f7c6884cd0 json-sha256=b75ed8b2533912b113c767c6e5cd496abe3a1ab4946baaabc5a85332f7a188a6 result=PASS -->
 
-- server-tests: PASS, selected: server-tests inputs changed: apps/server/integration/transferBudgetV2.integration.test.ts, apps/server/src/mcp/toolkits/personal/routineHandlers.test.ts, apps/server/src/mcp/toolkits/personal/tools.ts, apps/server/src/orchestration-v2/SettledTextOnly.test.ts, ...; selected 469 test files
+- server-tests: PASS, selected: server-tests inputs changed: apps/server/integration/transferBudgetV2.integration.test.ts, apps/server/src/mcp/toolkits/personal/routineHandlers.test.ts, apps/server/src/mcp/toolkits/personal/tools.ts, apps/server/src/orchestration-v2/SettledTextOnly.test.ts, ...; selected 490 test files
 - server-tsc: PASS, exit 0
 - web-tests: PASS, exit 0
 - web-tsc: PASS, exit 0
@@ -443,19 +460,19 @@ Binary rollback to 1.67.72 (`cfac6bf9e9ff`). No schema change.
 <!-- gate-timing:begin -->
 
 ```
-gate timing: 998 s wall, 1524 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 11219 MB, swap growth 125 MB, peak load 18.7
-  preflight            guards   start    0 s     12 s   1 job  PASS  |#
-  server-tests         selected start   13 s    803 s  12 jobs PASS  | ################################################
-  server-tsc           whole    start    0 s     45 s   1 job  PASS  |###
-  web-tests            whole    start  644 s    139 s   1 job  PASS  |                                       ########
-  web-tsc              whole    start  407 s     31 s   1 job  PASS  |                        ##
-  e2e                  whole    start   13 s    334 s   1 job  PASS  | ####################
-  personal-client      whole    start  346 s     61 s   1 job  PASS  |                     ####
-  hbots-mobile         whole    start  783 s     83 s   1 job  PASS  |                                               #####
+gate timing: 890 s wall, 1376 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 15641 MB, swap growth 2 MB, peak load 10.6
+  preflight            guards   start    0 s     10 s   1 job  PASS  |#
+  server-tests         selected start   10 s    709 s  12 jobs PASS  | ################################################
+  server-tsc           whole    start    0 s     40 s   1 job  PASS  |###
+  web-tests            whole    start  545 s    133 s   1 job  PASS  |                                     #########
+  web-tsc              whole    start  376 s     23 s   1 job  PASS  |                         ##
+  e2e                  whole    start   10 s    311 s   1 job  PASS  | #####################
+  personal-client      whole    start  321 s     55 s   1 job  PASS  |                      ####
+  hbots-mobile         whole    start  677 s     80 s   1 job  PASS  |                                              #####
   hbots-mobile-kotlin  skip     start    0 s      0 s   0 jobs SKIP  |
-  parity               whole    start  438 s     17 s   1 job  PASS  |                          #
+  parity               whole    start  400 s     15 s   1 job  PASS  |                           #
   release-tools        skip     start    0 s      0 s   0 jobs SKIP  |
-  arm64 build (bg)     android  start  866 s    133 s   1 job  PASS  |                                                    ########
+  arm64 build (bg)     android  start  758 s    132 s   1 job  PASS  |                                                   #########
 ```
 
 <!-- gate-timing:end -->
