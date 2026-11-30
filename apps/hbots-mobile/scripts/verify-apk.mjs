@@ -149,17 +149,6 @@ console.log(
   `${exportedOk ? "ok  " : "FAIL"} exported=${exported.join(",")} (expected ${expectedExported.join(",")})`,
 );
 
-// Picture-in-picture (X5) is on the main activity only: no other component may enter PiP.
-const pipComponents = [...manifest.matchAll(/<(?:activity|activity-alias)\b[^>]*>/gu)]
-  .map(([tag = ""]) => tag)
-  .filter((tag) => tag.includes('android:supportsPictureInPicture="true"'))
-  .map((tag) => tag.match(/android:name="([^"]*)"/u)?.[1] ?? "");
-const pipOk = pipComponents.length === 1 && pipComponents[0] === "com.haroutb5.hbots.MainActivity";
-failed ||= !pipOk;
-console.log(
-  `${pipOk ? "ok  " : "FAIL"} supportsPictureInPicture on ${pipComponents.join(",") || "none"} (expected MainActivity only)`,
-);
-
 if (exported.includes(FCM_RECEIVER)) {
   const fcmReceiverTag =
     manifest.match(

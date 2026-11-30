@@ -113,7 +113,6 @@ export function ComputerLiveView({
   attemptKey,
   syncViewport,
   onClosed,
-  onFrameSize,
   onNeedsURL,
   onPasswordField,
   controlWanted = false,
@@ -130,8 +129,6 @@ export function ComputerLiveView({
   /** Browser full screen in control: ask the page to lay out for this box. */
   readonly syncViewport: boolean;
   readonly onClosed?: () => void;
-  /** The last frame's size, for the picture-in-picture window's shape. */
-  readonly onFrameSize?: (size: { readonly width: number; readonly height: number }) => void;
   readonly onNeedsURL: () => void;
   /** True while the hidden field is open for a password, false when it closes or unmounts. */
   readonly onPasswordField?: (open: boolean) => void;
@@ -167,10 +164,6 @@ export function ComputerLiveView({
   const failures = useRef(0);
   const scrollEndWanted = useRef(false);
   const metaRef = useRef<{ width: number; height: number } | null>(null);
-  const lastFrameSizeRef = useRef<{ width: number; height: number } | null>(null);
-  const onFrameSizeRef = useRef(onFrameSize);
-  // eslint-disable-next-line react/refs -- latest-value ref read by native callbacks
-  onFrameSizeRef.current = onFrameSize;
   const interactiveRef = useRef(interactive);
   // eslint-disable-next-line react/refs -- latest-value ref read by native callbacks
   interactiveRef.current = interactive;
@@ -502,11 +495,6 @@ export function ComputerLiveView({
   const frame = (event: NativeSyntheticEvent<{ width: number; height: number; scale: number }>) => {
     const next = event.nativeEvent;
     metaRef.current = { width: next.width, height: next.height };
-    const prev = lastFrameSizeRef.current;
-    if (prev === null || prev.width !== next.width || prev.height !== next.height) {
-      lastFrameSizeRef.current = { width: next.width, height: next.height };
-      onFrameSizeRef.current?.({ width: next.width, height: next.height });
-    }
     setAspect((previous) => {
       const ratio = next.width / next.height;
       return Math.abs(previous - ratio) < 0.001 ? previous : ratio;

@@ -68,7 +68,6 @@ describe("desktopControlMayStay", () => {
   const here = {
     focused: true,
     appActive: true,
-    inPip: false,
     desktopAvailable: true,
     desktopOnScreen: true,
   };
@@ -77,7 +76,6 @@ describe("desktopControlMayStay", () => {
     expect(desktopControlMayStay(here)).toBe(true);
     expect(desktopControlMayStay({ ...here, focused: false })).toBe(false);
     expect(desktopControlMayStay({ ...here, appActive: false })).toBe(false);
-    expect(desktopControlMayStay({ ...here, inPip: true })).toBe(false);
     expect(desktopControlMayStay({ ...here, desktopAvailable: false })).toBe(false);
     expect(desktopControlMayStay({ ...here, desktopOnScreen: false })).toBe(false);
   });

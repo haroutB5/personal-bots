@@ -36,6 +36,7 @@ import {
   liveViewPasswordOpen,
   mapFramePoint,
   needsClockTick,
+  inlinePaused,
   needsLiveViewTicket,
   pageAddressLabel,
   shouldApplyFocusReport,
@@ -1229,13 +1230,30 @@ describe("fullScreenHeader", () => {
   });
 });
 
+describe("inline live view pause and resume", () => {
+  const base = { focused: true, appActive: true, fullScreen: false };
+
+  it("plays on the focused screen in the open app", () => {
+    expect(inlinePaused(base)).toBe(false);
+  });
+
+  it("pauses when the app goes to the background and plays again on return", () => {
+    expect(inlinePaused({ ...base, appActive: false })).toBe(true);
+    expect(inlinePaused({ ...base, appActive: true })).toBe(false);
+  });
+
+  it("pauses on another tab and under full screen, which has its own view", () => {
+    expect(inlinePaused({ ...base, focused: false })).toBe(true);
+    expect(inlinePaused({ ...base, fullScreen: true })).toBe(true);
+  });
+});
+
 describe("lazy live-view tickets and conditional clock", () => {
   it("mints tickets only when a stream will mount and respects 4-minute TTL", () => {
     const idle = {
       reachable: true,
       focused: true,
       appActive: true,
-      inPip: false,
       fullScreen: false,
       onStage: true,
       shown: "browser" as const,
@@ -1247,7 +1265,9 @@ describe("lazy live-view tickets and conditional clock", () => {
     expect(needsLiveViewTicket({ ...idle, fullScreen: true })).toBe(true);
     expect(needsLiveViewTicket({ ...idle, shown: "desktop" })).toBe(true);
     expect(needsLiveViewTicket({ ...idle, isLive: true, focused: false })).toBe(false);
-    expect(needsLiveViewTicket({ ...idle, isLive: true, focused: false, inPip: true })).toBe(true);
+    // In the background no ticket is minted; one is minted again on return.
+    expect(needsLiveViewTicket({ ...idle, isLive: true, appActive: false })).toBe(false);
+    expect(needsLiveViewTicket({ ...idle, fullScreen: true, appActive: false })).toBe(false);
     // The Stats tab has no stage; full screen still streams over it.
     expect(needsLiveViewTicket({ ...idle, isLive: true, onStage: false })).toBe(false);
     expect(needsLiveViewTicket({ ...idle, shown: "desktop", onStage: false })).toBe(false);

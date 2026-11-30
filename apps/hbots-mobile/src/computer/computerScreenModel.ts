@@ -434,17 +434,23 @@ export function desktopControlStep(
 export function desktopControlMayStay(input: {
   readonly focused: boolean;
   readonly appActive: boolean;
-  readonly inPip: boolean;
   readonly desktopAvailable: boolean;
   readonly desktopOnScreen: boolean;
 }): boolean {
-  return (
-    input.focused &&
-    input.appActive &&
-    !input.inPip &&
-    input.desktopAvailable &&
-    input.desktopOnScreen
-  );
+  return input.focused && input.appActive && input.desktopAvailable && input.desktopOnScreen;
+}
+
+/**
+ * The inline live view plays only on the focused screen in the open app, and
+ * pauses under full screen (which has its own view, so one socket is open).
+ * In the background it pauses, and it plays again on return.
+ */
+export function inlinePaused(input: {
+  readonly focused: boolean;
+  readonly appActive: boolean;
+  readonly fullScreen: boolean;
+}): boolean {
+  return !(input.focused && input.appActive && !input.fullScreen);
 }
 
 /** Asked before taking the PC from a bot that is using it; null when nobody is. */
@@ -613,7 +619,6 @@ export function needsLiveViewTicket(input: {
   readonly reachable: boolean;
   readonly focused: boolean;
   readonly appActive: boolean;
-  readonly inPip: boolean;
   readonly fullScreen: boolean;
   /** The Live tab is showing its stage (the Stats tab has none). */
   readonly onStage: boolean;
@@ -622,8 +627,7 @@ export function needsLiveViewTicket(input: {
   readonly desktopAvailable: boolean;
 }): boolean {
   if (!input.reachable) return false;
-  if (!(input.focused || input.inPip)) return false;
-  if (!(input.appActive || input.inPip)) return false;
+  if (!input.focused || !input.appActive) return false;
   if (input.fullScreen) return true;
   if (!input.onStage) return false;
   return input.shown === "browser" ? input.isLive : input.desktopAvailable;

@@ -67,9 +67,6 @@ import {
 import { ComputerLiveView, type ComputerLiveViewHandle } from "./ComputerLiveView";
 import { ComputerStatsView } from "./ComputerStatsView";
 import type { StatsMachine } from "./statsView";
-import { fullScreenVisible, inlinePaused, pipEnabled } from "./pipModel";
-import type { FrameSize } from "./pipModel";
-import { useInPip, usePipRequest } from "./usePictureInPicture";
 import {
   activeEgressPause,
   browserEvents,
@@ -93,6 +90,7 @@ import {
   isTicketFresh,
   liveViewMode,
   needsClockTick,
+  inlinePaused,
   needsLiveViewTicket,
   type ComputerPage,
   pageAddressLabel,
@@ -384,26 +382,8 @@ export function ComputerScreen({
   });
   const isLive = liveViewMode({ status, reachable }) === "live";
   const control = takeControlView({ stage, takeError, urlError });
-  const [frameSize, setFrameSize] = useState<FrameSize | null>(null);
-  const handleFrameSize = useCallback((next: FrameSize) => {
-    setFrameSize((prev) =>
-      prev !== null && prev.width === next.width && prev.height === next.height ? prev : next,
-    );
-  }, []);
   const isFullScreen = fullScreenSource !== null;
-  // The Stats tab unmounts the stage, so nothing streams behind it.
-  const streaming = isFullScreen
-    ? fullScreenSource === "desktop"
-      ? desktopAvailable
-      : control.kind === "live"
-    : page !== "live"
-      ? false
-      : shown === "browser"
-        ? reachable && stage.kind !== "idle" && isLive
-        : desktopAvailable;
-  const inPip = useInPip();
-  usePipRequest(pipEnabled({ streaming, focused, appActive, inPip }), frameSize);
-  const liveActive = !inlinePaused({ focused, appActive, fullScreen: isFullScreen, inPip });
+  const liveActive = !inlinePaused({ focused, appActive, fullScreen: isFullScreen });
 
   const stepDesktop = useCallback((event: DesktopControlEvent) => {
     setDesktopControl((current) => desktopControlStep(current, event));
@@ -411,11 +391,10 @@ export function ComputerScreen({
   const desktopMayStay = desktopControlMayStay({
     focused,
     appActive,
-    inPip,
     desktopAvailable,
     desktopOnScreen: (page === "live" && shown === "desktop") || fullScreenSource === "desktop",
   });
-  // Another tab, the background, picture-in-picture or the browser closes the
+  // Another tab, the background or the browser closes the
   // desktop socket, which hands control back on the PC: forget it here too.
   if (!desktopMayStay && desktopControl.kind !== "off") setDesktopControl(DESKTOP_CONTROL_OFF);
   // Full screen and the stage each have their own socket: the one that opens
@@ -438,7 +417,6 @@ export function ComputerScreen({
     reachable,
     focused,
     appActive,
-    inPip,
     fullScreen: isFullScreen,
     onStage: page === "live",
     shown,
@@ -698,7 +676,6 @@ export function ComputerScreen({
     !reachable ? "idle" : header.tone !== "idle" ? header.tone : dotTone,
   );
   const browserToolbarVisible = shown === "browser" && showBrowserToolbar(stage);
-  const pipSource: ComputerSource = fullScreenSource ?? shown;
 
   return (
     <View style={styles.screen}>
@@ -883,7 +860,6 @@ export function ComputerScreen({
                       paused={!liveActive}
                       attemptKey={urlEpoch}
                       syncViewport={false}
-                      onFrameSize={handleFrameSize}
                       onNeedsURL={refreshURLs}
                     />
                     {youBrowser ? null : (
@@ -919,7 +895,6 @@ export function ComputerScreen({
                       paused={!liveActive}
                       attemptKey={urlEpoch}
                       syncViewport={false}
-                      onFrameSize={handleFrameSize}
                       onNeedsURL={refreshURLs}
                     />
                     {desktopControl.kind === "off" ? (
@@ -1140,7 +1115,7 @@ export function ComputerScreen({
       </ScrollView>
 
       <Modal
-        visible={fullScreenVisible({ fullScreen: isFullScreen, inPip })}
+        visible={isFullScreen}
         animationType="fade"
         statusBarTranslucent
         navigationBarTranslucent
@@ -1271,7 +1246,6 @@ export function ComputerScreen({
               paused={!appActive}
               attemptKey={urlEpoch}
               syncViewport={false}
-              onFrameSize={handleFrameSize}
               onNeedsURL={refreshURLs}
             />
           ) : control.kind === "live" ? (
@@ -1285,7 +1259,6 @@ export function ComputerScreen({
               paused={!appActive}
               attemptKey={urlEpoch}
               syncViewport={youBrowser}
-              onFrameSize={handleFrameSize}
               onNeedsURL={refreshURLs}
             />
           ) : (
@@ -1313,28 +1286,6 @@ export function ComputerScreen({
               ) : null}
             </View>
           )}
-        </View>
-      </Modal>
-
-      {/* The PiP window shows the live view and nothing else: no controls, no touch input. */}
-      <Modal
-        visible={inPip}
-        animationType="none"
-        statusBarTranslucent
-        navigationBarTranslucent
-        onRequestClose={() => undefined}
-      >
-        <View style={styles.pipWindow}>
-          <ComputerLiveView
-            mode={pipSource}
-            url={(pipSource === "browser" ? urls?.browser : urls?.desktop) ?? null}
-            interactive={false}
-            fullScreen
-            paused={false}
-            attemptKey={urlEpoch}
-            syncViewport={false}
-            onNeedsURL={refreshURLs}
-          />
         </View>
       </Modal>
 
@@ -1746,7 +1697,6 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.4 },
   error: { color: tokens.danger, fontSize: 13 },
   fullScreen: { flex: 1, backgroundColor: tokens.bg },
-  pipWindow: { flex: 1, backgroundColor: "#000000" },
   controlBar: {
     height: 52,
     flexDirection: "row",
