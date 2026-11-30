@@ -1,7 +1,7 @@
 /**
  * TEST ONLY: never import this from app code. The command masker as 1.67.73 shipped it
  * (release 7195962f53bd, personal-bots/main 6fb6fb67ce, personalProgressNote.ts), frozen, so
- * personalProgressNote.baseline.test.ts can check that the current masker shows no secret
+ * secretRedaction.baseline.test.ts can check that the current masker shows no secret
  * 1.67.73 hid (review of 32a41959ab68). Do not edit it; replace it only with a later
  * release's masker, and say which in this header.
  */

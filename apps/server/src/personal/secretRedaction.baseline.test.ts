@@ -2,12 +2,13 @@
  * The masker against 1.67.73's, case by case: no secret 1.67.73 hid may show. The review of
  * 32a41959ab68 found 2,074 such cases in 300,000 (API_TOKEN='a'b && GH_TOKEN='s3cr3t value'
  * showed the second value); this is its fuzz and a wider one, small enough for the gates and
- * seeded so a failure runs again the same way.
+ * seeded so a failure runs again the same way. It lives here, not in packages/contracts,
+ * because server-tests is the gate that runs masker tests.
  */
+import { maskCommandText, maskCommandTextCut } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import * as Baseline from "./personalProgressNote.baseline.ts";
-import { maskCommandText, maskCommandTextCut } from "./personalProgressNote.ts";
+import * as Baseline from "./secretRedaction.baseline.ts";
 
 /** mulberry32: a seed gives the same cases on every machine. */
 function seeded(seed: number) {
