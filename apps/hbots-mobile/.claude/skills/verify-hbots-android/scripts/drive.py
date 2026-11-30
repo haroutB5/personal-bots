@@ -938,7 +938,8 @@ class Run:
                 bad.append("tasks-open-wrong-chat")
             time.sleep(0.6)
             # 1.67.76: a quick double Back from the Tasks tab, the second during the native slide,
-            # leaves the app open on the Tasks tab (1.67.75 put it in the background).
+            # leaves the app open (1.67.75 put it in the background). On Tasks when the second Back
+            # settled the slide; on Chats when the pop's event came first and it was a plain Back.
             self.d.sh("logcat -c")
             self.d.sh("log -t HBPERF db-back1; cmd input keyevent 4; log -t HBPERF db-back2; cmd input keyevent 4; log -t HBPERF db-done")
             time.sleep(1.0)
@@ -952,9 +953,11 @@ class Run:
             gap = round(at["db-back2"] - at["db-back1"]) if "db-back1" in at and "db-back2" in at else None
             pid = self.d.sh(f"pidof {PKG}").strip()
             self.shot("f8-tasks-double-back")
-            self.note(f"f8 tasks double Back: second Back {gap} ms after the first, Back path {'native' if 'native pop' in at else 'js' if 'to js' in at else 'unknown'}, pid {pid or 'none'}")
-            if not (self.tabs_visible(s) and self.tabs_text_visible(s) and s.first(text="Running now")):
+            landed = "Tasks" if s.first(text="Running now") else "Chats" if s.first(text="Search bots and chats") else None
+            self.note(f"f8 tasks double Back: second Back {gap} ms after the first, Back path {'native' if 'native pop' in at else 'js' if 'to js' in at else 'unknown'}, pid {pid or 'none'}, app open on {landed or 'no tab'}")
+            if not (pid and self.tabs_visible(s) and self.tabs_text_visible(s) and landed):
                 bad.append(f"tasks-double-back-left-app-gap-{gap}")
+            self.f8_double_back = f"a quick double Back from the Tasks tab ({gap} ms apart) left the app open on {landed}"
             if "native pop" not in at:
                 # Without the native pop there is no slide for the second Back to land in.
                 bad.append(f"tasks-double-back-no-native-pop-gap-{gap}")
@@ -996,7 +999,7 @@ class Run:
         self.shot("f8-end")
         if bad or not pid or fatal or js:
             return "FAIL", f"steps failed: {','.join(bad) or 'none'}; pid={pid or 'none'} FATAL={fatal} JS-errors={js}"
-        return "PASS", f"Researcher chat (its question visible) and Planner chat (its question visible) opened from Chats and from a Work card and closed with the system Back key (twice quickly from the Tasks tab, app stayed open); {back_tap}; Computer and Files visited, app pid {pid} alive, FATAL 0, JS errors 0"
+        return "PASS", f"Researcher chat (its question visible) and Planner chat (its question visible) opened from Chats and from a Work card and closed with the system Back key; {getattr(self, 'f8_double_back', 'double Back not run')}; {back_tap}; Computer and Files visited, app pid {pid} alive, FATAL 0, JS errors 0"
 
     def f8_back_then_tap(self, bad):
         """1.67.75 review P1: Back out of Researcher, then tap Planner's row within 100 ms of the app
