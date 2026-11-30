@@ -66,8 +66,8 @@ function harness(input: {
   // The request's goal as stored; the caller's snapshot of it is taken before any link.
   let requestProjectId: string | null = input.requestProjectId ?? null;
   const snapshot = requestProjectId;
-  const bot = (botId: PersonalBotId, name: string, lead: boolean) =>
-    ({ botId, name, lead, enabled: true, team: "pstack", deletedAt: null }) as never;
+  const bot = (botId: PersonalBotId, name: string, lead: boolean, team = "pstack") =>
+    ({ botId, name, lead, enabled: true, team, deletedAt: null }) as never;
   const layer = BotsToolkitHandlersLive.pipe(
     Layer.provide(
       Layer.mock(PersonalTaskService)({
@@ -115,7 +115,7 @@ function harness(input: {
           Effect.succeed([
             bot(LEAD, "Poteto", input.lead),
             bot(BUILDER, "Builder", false),
-            { ...bot(SCOUT, "Scout", false), team: "other" },
+            bot(SCOUT, "Scout", false, "other"),
           ]),
       }),
     ),
