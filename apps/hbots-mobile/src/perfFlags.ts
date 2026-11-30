@@ -26,7 +26,9 @@ export type AndroidPerfOptimization =
   /** A call waits for another's connection to the same host instead of opening a throwaway one (networkReset.ts). */
   | "android-cold-connection-gate"
   /** Ask for big socket frames in 48 KB parts, and count arriving frames as a live socket (nativeSession.ts, socketWatchdog.ts). */
-  | "android-socket-frame-parts";
+  | "android-socket-frame-parts"
+  /** A chat opens with only the rows that cover the screen; the rest render after the slide (chat/openWindow.ts). */
+  | "android-chat-open-window";
 
 let off: ReadonlySet<string> = new Set();
 const watchers = new Set<() => void>();

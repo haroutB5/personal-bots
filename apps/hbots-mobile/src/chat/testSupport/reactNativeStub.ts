@@ -14,6 +14,9 @@ export function Pressable(props: Record<string, unknown>) {
   const { style: _style, children, ...rest } = props as { style?: unknown; children?: ReactNode };
   return createElement("Pressable", rest, children);
 }
+export const Dimensions = {
+  get: () => ({ width: 360, height: 785, scale: 3, fontScale: 1 }),
+};
 export const StyleSheet = {
   create: <T>(styles: T): T => styles,
   absoluteFill: {},

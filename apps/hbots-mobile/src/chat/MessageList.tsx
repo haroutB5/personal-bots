@@ -43,6 +43,7 @@ import {
 } from "react";
 import {
   Animated,
+  Dimensions,
   FlatList,
   findNodeHandle,
   PanResponder,
@@ -104,6 +105,8 @@ import { JUMP_SETTLE_MS, jumpVisible } from "./jumpToLatest";
 import { useNow } from "./useNow";
 import { SWIPE_TIME_LABEL_HEIGHT, swipeTimeTop } from "./swipeTime";
 import { noteListCommit } from "../personal/chatOpenPerf";
+import { androidPerfOptimizationOn } from "../perfFlags";
+import { OPEN_ROWS_MAX, openRowCount } from "./openWindow";
 import { useStreamCommitPerf } from "./useStreamCommitPerf";
 import {
 
@@ -1428,6 +1431,7 @@ export function MessageList({
   listControl,
   keyboardInset = 0,
   onHeightChange,
+  openSettled = true,
 }: {
   /** The chat this list shows, for the open timing. */
   readonly threadId: string;
@@ -1460,6 +1464,8 @@ export function MessageList({
   readonly listControl?: { current: MessageListHandle | null };
   /** The measured list viewport, used to bound a focused card row. */
   readonly onHeightChange?: (height: number) => void;
+  /** False while the chat's opening slide runs: rows off screen wait for it to end. */
+  readonly openSettled?: boolean;
   /** Group transcripts only: who a member message belongs to. */
   readonly groupSpeaker?: (botId: string) => {
     readonly name: string;
@@ -1516,6 +1522,17 @@ export function MessageList({
   );
   const stableLatestStatus = stabilizeLatestStatus(latestMessageStatus);
   const [reverseRows] = useState(createRowReverser<Row>);
+  // Rows rendered when the chat opens: those that cover the screen (openWindow.ts), fixed at
+  // the first render with rows so FlatList keeps them; the rest render after the slide.
+  const [openWindowOn] = useState(() => androidPerfOptimizationOn("android-chat-open-window"));
+  const openRows = useRef<number | null>(null);
+  if (openRows.current === null && rows.length > 0) {
+    openRows.current = openWindowOn
+      ? openRowCount(reverseRows(rows), Dimensions.get("window").height)
+      : OPEN_ROWS_MAX;
+  }
+  const initialRows = openRows.current ?? OPEN_ROWS_MAX;
+  const offscreenWindow = openWindowOn && !openSettled ? 1 : 9;
   const handlerProps = {
     onReply,
     onMessageMenu,
@@ -1659,9 +1676,9 @@ export function MessageList({
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
-        initialNumToRender={24}
+        initialNumToRender={initialRows}
         maxToRenderPerBatch={16}
-        windowSize={9}
+        windowSize={offscreenWindow}
         removeClippedSubviews
         onScrollToIndexFailed={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })}
         {...highRefresh}

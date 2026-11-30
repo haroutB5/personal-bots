@@ -103,6 +103,7 @@ import { textHitAt } from "../chat/textSelectNative";
 import type { MessageListHandle } from "../chat/MessageList";
 import { useChatCards } from "../chat/useChatCards";
 import { ChatStatusText } from "../chat/ChatStatusText";
+import { useOpenSettled } from "../shell/useOpenSettled";
 import { PermissionCard } from "../notifications/PermissionCard";
 import { permissionCardStore } from "../notifications/permissionCardRuntime";
 import { pendingQuestionRequests } from "@hbots/personal-client/conversation/questionCards";
@@ -208,6 +209,7 @@ export function ChatScreen({
   // eslint-disable-next-line react/purity -- open latency starts once per mount
   const openedAt = useRef(performance.now());
   const openLogged = useRef(false);
+  const openSettled = useOpenSettled();
   const openStagesNoted = useRef({ body: false, commit: false });
   const keyboard = useKeyboardInset();
   const [composerHeight, setComposerHeight] = useState(0);
@@ -1096,6 +1098,7 @@ export function ChatScreen({
             <RiseIn enabled={enteredVia === "chip"} style={styles.riseHost}>
               <MessageList
                 threadId={threadId}
+                openSettled={openSettled}
                 native={native}
                 chat={chat}
                 cardContext={cards.context}
