@@ -92,9 +92,34 @@ The +74 B is `device_close`'s description: "Safe to repeat: closing a device tha
 **1.67.73 review follow-ups folded in.**
 
 - **A quoted value too long to read showed only "…" (`32a41959ab`).** For `MSG="<25k of prose>" ./run`, the open and the closed reading of the quote share no text. Where one reading hides a run that the others show, the cut now shows the shared start, then that run's marker: `[hidden]…`, or `echo hi && [hidden]…` on an approval card. The run counts as cut. This hides more, never less.
-- **An apostrophe inside a single-quoted value (`32a41959ab`).** `DATA='{"note": "it's fine"}'` hid only up to `it'`. An apostrophe between two letters no longer ends the value, so the whole value is hidden. When no quote closes after it, the value ends where it did before.
-- **`echo pw | sudo -S` (`32a41959ab`).** What `echo` or `printf` prints into `sudo -S` or `--stdin` is hidden, reading at most 200 characters.
+- **An apostrophe inside a single-quoted value (`32a41959ab`, corrected in `04fc23d677`).** `DATA='{"note": "it's fine"}'` hid only up to `it'`. An apostrophe between two letters no longer ends the value, so the whole value is hidden. As first built it leaked; see "Review of 32a41959ab68".
+- **`echo pw | sudo -S` (`32a41959ab`, widened in `04fc23d677`).** What `echo`, `printf` or `yes` prints into `sudo -S` or `--stdin` is hidden, reading at most 200 characters.
 - **The 3G probe's live line (`b26a19f60a`).** Applied `qa/hbots-16773/3g/probe-live-line-followup.patch`. It parses, and the `Screen.height` it uses exists, but it has not run on a phone in this release.
+
+## Review of 32a41959ab68
+
+**P1, a new leak against 1.67.73, fixed (`04fc23d677`).** The letter-apostrophe-letter rule read a shell join (`'a'b`) as part of the value. The value then ran on to the next value's opening quote and took it as its closing one, so `API_TOKEN='a'b && GH_TOKEN='s3cr3t value'` showed `s3cr3t value'`. 1.67.73 hid both values. The review's fuzz found 2,074 such cases in 300,000. Two changes:
+
+- **The longer reading is narrower.** It stays on one line. Any double quotes inside it must close. It ends only at a quote that reads as a closing one: not after `=`, `:`, `$`, a space, a bracket or a separator, and followed by a space, a separator, a bracket or the end. Otherwise the value ends at the next quote, as in 1.67.73.
+- **Both readings, the one that hides more.** That alone still left 54 cases in 200,000 of a wider fuzz. In those, a later rule's longer reading hid a value whose quote 1.67.73's earlier value had reached past. So where the readings can differ (the text has an apostrophe between letters, or `sudo`), `redact` also masks with 1.67.73's rules and hides every run that either reading hides. Other text costs one pass, as before.
+
+Kept: `PASSWORD='it'sXsecret'` and `DATA='{"note": "it's fine"}'` are hidden whole, and `echo 'a' 'b'` and `git commit -m 'don't stop'` are unchanged.
+
+**Results:**
+
+- The review's fuzz (300,000 cases): 0 regressions.
+- A wider differential fuzz of up to three joined values (3 × 200,000): 0. It is in `qa/hbots-16774/p3/fuzz3.mjs`.
+- The review's cut fuzz: 0.
+
+**Permanent test** (`apps/server/src/personal/secretRedaction.baseline.test.ts`). It runs against a frozen copy of 1.67.73's masker (`secretRedaction.baseline.ts`, test only): 20,000 cases of the review's sweep, 16,000 joined, and 6,000 cut, about 1.3 s. It fails if any secret 1.67.73 hid shows. On `32a41959ab68`'s masker it fails: 269 in the review's sweep alone (`qa/hbots-16774/p3/moved-red-32a41959ab68.log`). It was first written in `packages/contracts`, but no gate runs that package's tests, so the gates of `fc57bb1274a2` listed it as "not run by any gate". `63d2f1826e` moved it next to `secretRedaction.test.ts`, where server-tests selects it. The tool-name scan of `src/personal` then read the frozen masker's regexes as text a bot is sent; `77e83700f6` skips that one file by name.
+
+**Cost.** Worst-case inputs of 200 KB stay linear, at 30 to 70 ms with no cap (`qa/hbots-16774/p3/perf3.mjs`). A first version checked overlaps in quadratic time and took 595 ms; it was fixed before commit.
+
+**P2:**
+
+1. **The built-ins test could pass on an empty prompt (`fc57bb1274`).** Each provider's prompt must now contain the bot's own instructions and the `create_routine` app rule. A blanked Claude prompt fails it (`qa/hbots-16774/p3/registrations-red-empty-prompt.log`). A new case also scans every served tool's description and input schema, plus `tool_search`'s description, for disallowed built-ins. None names one.
+2. **`t3_background_wait` is refused at call time too (`fc57bb1274`).** A bot session without the `background-wait` capability (any bot not on Claude) gets `tool_call`'s error, "Tool 't3_background_wait' is not available to this bot.", whether it calls the tool directly or through `tool_call`. A Claude bot, and a thread that is not a bot, still reach the wait. There is an HTTP test on the real orchestrator handler; without the gate it fails (`qa/hbots-16774/p3/call-gate-red.log`). Other hidden tools stay listing-only (see Known).
+3. **More `sudo -S` forms are hidden (`04fc23d677`):** `| /usr/bin/sudo -S`, `| env sudo -S`, `yes pw | sudo -S`, and `sudo -S … <<< pw`. A heredoc and `cat <<< pw | sudo -S` are left in Known.
 
 ## Findings
 
@@ -122,6 +147,11 @@ The +74 B is `device_close`'s description: "Safe to repeat: closing a device tha
 | 1.67.73 follow-up: `echo pw \| sudo -S` showed the password                                                                                   | Hidden                                                                 | `32a41959ab`               |
 | 1.67.73 follow-up: the in-tree 3G probe timed an older turn's line                                                                            | Saved patch applied (not run on a phone)                               | `b26a19f60a`               |
 | 1.67.73 follow-up: approval-card reveal; cold-start double subscribe                                                                          | Justified: Known, left for later                                       | -                          |
+| Review of 32a41959ab68, P1: `'a'b` ran into the next value, which showed (new leak against 1.67.73)                                           | Fixed; both readings; differential test against 1.67.73 (red/green)    | `04fc23d677`               |
+| Review of 32a41959ab68, P2: built-ins test could pass on an empty prompt; tool descriptions not scanned                                       | Markers asserted; served tools scanned                                 | `fc57bb1274`               |
+| Review of 32a41959ab68, P2: `t3_background_wait` hidden only from the listing                                                                 | Refused at call time too (red/green)                                   | `fc57bb1274`               |
+| Review of 32a41959ab68, P2: `<<< pw`, `/usr/bin/sudo`, `env sudo`, `yes pw` into `sudo -S`                                                    | Hidden; heredoc and `cat <<<` in Known                                 | `04fc23d677`               |
+| Gates of fc57bb1274a2: the 1.67.73 comparison test was in no gate                                                                             | Moved to server-tests; green, and red on 32a41959ab68                  | `63d2f1826e`, `77e83700f6` |
 
 ## Live tool check
 
@@ -133,7 +163,7 @@ The +74 B is `device_close`'s description: "Safe to repeat: closing a device tha
 | task    | 63     | 10     | get_task                 | none     |
 | routine | 67     | 10     | list_bot_chats, get_task | none     |
 
-On a throwaway server of `32a41959ab68` (`qa/hbots-16774/toolcheck-32a41959ab68/`), without `--desktop`, so no `computer_*` tool was called. Every kind lists the 13 `computer_*` tools and `t3_background_wait` (the fake CLI is a Claude bot), and no other `t3_*` tool. `delegate_task` and `request_secret` are the bots' versions. `update_project` is listed only for the lead and its routine, and `call_vote` only for the group. No call answered "No such tool". The refusals are the expected answers to harmless input: `get_task` on a made-up id, and the lead's own `list_bot_chats`.
+On a throwaway server of `77e83700f6fa` (`qa/hbots-16774/toolcheck-77e83700f6fa/`), without `--desktop`, so no `computer_*` tool was called. Each kind's list is the same as on `32a41959ab68` (`qa/hbots-16774/toolcheck-32a41959ab68/`). Every kind lists the 13 `computer_*` tools and `t3_background_wait` (the fake CLI is a Claude bot), and no other `t3_*` tool. `delegate_task` and `request_secret` are the bots' versions. `update_project` is listed only for the lead and its routine, and `call_vote` only for the group. No call answered "No such tool". The refusals are the expected answers to harmless input: `get_task` on a made-up id, and the lead's own `list_bot_chats`. The fake CLI runs as a Claude bot, so this check cannot show the call-time refusal of `t3_background_wait` to a bot on another provider; the HTTP test above does.
 
 Before the merge, on `d593f6832536`, the lead's desktop step ran once (`computer_screenshot`, `computer_cursor_position`, `computer_release`, all ok: `qa/hbots-16774/toolcheck-d593f6832536/`). The same check against **live 1.67.72** (`cfac6bf9e9ff`) fails for every kind: no `computer_*` and no `t3_background_wait` (`qa/hbots-16774/toolcheck-base-1.67.72/tool-check.md`).
 
@@ -151,7 +181,12 @@ Before the merge, on `d593f6832536`, the lead's desktop step ran once (`computer
 - **From 1.67.73's review, left for later:** a way to reveal a masked approval card's details, and the cold-start double subscribe when streaming is on.
 - **The 3G probe fix (`b26a19f60a`) has not run on a phone** in this release; it changes only the QA probe.
 - **The context budget's Claude figure includes the PR-linking rules**, which a bot's real Claude prompt leaves out (`ClaudeAdapterV2`, `pullRequestLinking: input.personal === undefined`). It overstates by that block; the figure is unchanged from 1.67.73.
-- **A single-quoted value with an apostrophe between letters now runs to the next closing quote.** A shell would end the quote in `'it's'` after `it`. Bot commands rarely rely on that, and the change only hides more.
+- **A single-quoted value with an apostrophe between letters can run to a later closing quote.** A shell would end the quote in `'it's'` after `it`. That longer reading is taken only on one line, with any double quotes in it closed, and up to a quote that reads as a closing one. Where the text could mask differently, every run that 1.67.73's reading hides is hidden too. So no secret that 1.67.73 hid shows (differential test). The masked text can differ in form, for example `[hidden]` in place of `'[hidden]'`.
+- **Hiding a tool from a bot is listing-only, except `t3_background_wait`.** A bot's model cannot call a tool it was never listed. `tool_call` checks the listing, and the device and preview tools check their own capability when they run. A direct call to another hidden tool by name (lead-only or group-only) is answered by that tool's own checks. This is the existing design. A thread that is not a bot lists `t3_background_wait` on every provider; on one other than Claude, the wait answers "unsupported".
+- **Not hidden: a sudo password given by heredoc (`sudo -S x <<EOF`) or by `cat <<< pw | sudo -S`.**
+- **Gate runs that failed for reasons outside this change.**
+  - **A timing test under load.** The 60 KB `curl -u` masking test took 46 ms against a 20 ms limit in the gates of `fc57bb1274a2`. The new, `32a41959ab68` and 1.67.73 maskers all take about 2 ms on that input, and the test passed 3 of 3 alone (`qa/hbots-16774/p3/perf-60kb-alone.log`).
+  - **A tooling race in the parity gate.** `parity-matrix.mjs` writes `parity.json` unformatted, then runs `vp fmt` on it. The gate's clean-tree check after a server-tests job fell in that window, so the first gate run of `77e83700f6fa` stopped with "tracked files changed: parity.json" (content identical to HEAD; `qa/hbots-16774/gates-77e83700f6fa-parity-race.log`). The rerun is the evidence below. Formatting a temporary copy before renaming it over `parity.json` would close the window.
 
 ## Release notes for the phone
 
@@ -159,10 +194,10 @@ Bots can use your PC again: the computer tools (screenshot, click, type and the 
 
 ## Verification
 
-All on the merged head `32a41959ab68` (release `32a41959ab68`), unless marked.
+All on `77e83700f6fa` (release `77e83700f6fa`), unless marked. The handoff commit on top changes only this file.
 
-- **Gates** (full phone track, run from `apps/server` with every `PB_SECRET_*` unset, nothing else running; 852 s, peak load 10.2), all pass:
-  - server-tests: 395 files selected, 6581 passed, 3 skipped;
+- **Gates** (full phone track, run from `apps/server` with every `PB_SECRET_*` unset, nothing else running; 936 s, peak load 9.7), all pass:
+  - server-tests: 396 files selected, 6587 passed, 3 skipped. The selection includes `secretRedaction.baseline.test.ts`;
   - server-tsc and web-tsc;
   - web-tests: 3066;
   - personal-client: 1134;
@@ -170,16 +205,23 @@ All on the merged head `32a41959ab68` (release `32a41959ab68`), unless marked.
   - parity;
   - e2e: 12/12 journeys.
 - **Skipped by scope**: hbots-mobile-kotlin and release-tools. No changed path is one of their inputs.
-- **Signed arm64 APK**, built last on its own: sha256 `821acd1d2011569fbc63bdb71d311bb30be59f6c91c3016cd7c51da2a1e9029f` (`qa/hbots-16774/hbots-1.67.74-arm64-release.apk`).
-- **Emulator flows**: 14 of 14 pass on the x86_64 QA APK of `32a41959ab68` (all flows, no `--tier`, 262 s; `qa/hbots-16774/emulator/hbots-16774-release-qa-32a41959ab68-20261130T114335Z`).
-- **Live tool check**: passed for all 5 kinds without `--desktop` (above). The same check fails on live 1.67.72.
-- **Permanent test**: 45 of 45 pass, including the new disallowed-built-ins cases. Before the merge, 24 of 24 failed on base. The served-schema assertion fails on the old guard.
+- **Earlier gate runs this round** failed on `fc57bb1274a2` (the timing test, and the comparison test in no gate), on `63d2f1826e2c` (the tool-name scan), and once on `77e83700f6fa` (the parity race). See Findings and Known. Their logs are `qa/hbots-16774/gates-<release>.log`.
+- **Signed arm64 APK**, built last on its own: sha256 `f5b2469eaedfe911b334d8d504abe99a4871a90b8b0f2a2072ad2d2960d1f4aa`, signer `bf2aaabe597d0d35538d995c784d31c029cb1adfcf38d3f958593429273af76f` (`qa/hbots-16774/hbots-1.67.74-arm64-release.apk`). The `32a41959ab68` APK is kept as `hbots-1.67.74-arm64-release-32a41959ab68.apk`.
+- **Emulator flows**: 14 of 14 pass on the x86_64 QA APK of `77e83700f6fa` (all flows, no `--tier`, 262 s; `qa/hbots-16774/emulator/hbots-16774-release-qa-77e83700f6fa-20261130T135308Z`).
+- **Live tool check**: passed for all 5 kinds without `--desktop` on `77e83700f6fa` (above). The same check fails on live 1.67.72.
+- **Targeted, before the gates**:
+  - `src/mcp` and `src/personal` of the server: 4952 passed, 16 skipped (`qa/hbots-16774/p3/targeted2-server.log`);
+  - the masker tests with the comparison test: 398 of 398 (`qa/hbots-16774/p3/moved-green.log`); the comparison test fails on `32a41959ab68`'s masker (`qa/hbots-16774/p3/moved-red-32a41959ab68.log`);
+  - the call-time refusal: green, and red without it (`qa/hbots-16774/p3/call-gate.log`, `call-gate-red.log`);
+  - the built-ins test: green, and red on a blanked Claude prompt (`qa/hbots-16774/p3/registrations.log`, `registrations-red-empty-prompt.log`);
+  - server typecheck (`qa/hbots-16774/p3/moved-server-tsc.log`).
+- **Fuzz against 1.67.73's masker**, outside the gates: the review's 300,000 cases, 3 × 200,000 wider cases and 3,000 cut cases show no secret 1.67.73 hid (`qa/hbots-16774/p3/fuzz3.mjs`, `fuzz-all.mjs`).
 - **Agent context budget**: measured as above (`qa/hbots-16774/merge/context-dump.json`).
 - **Not run by any gate**: `DeviceService.test.ts` (with `McpDeviceToolkit.test.ts`, 84 of 84 pass: `qa/hbots-16774/merge/device-tests.log`) and the fake CLI's `cli.test.mjs` (14 of 14 pass, both sides of the merge: `qa/hbots-16774/merge/fake-cli-tests.log`).
 
-<!-- gate-evidence:begin sha=32a41959ab68ef37d27914314379818542797548 release=32a41959ab68 json-sha256=0bce1fb27de37d67331b0660f090cb643f341bd411f158561a07a4292c391f88 result=PASS -->
+<!-- gate-evidence:begin sha=77e83700f6fae1b1a8a75dcf9018431e47fef7a0 release=77e83700f6fa json-sha256=594f3dd895795f786761b9b483bdea6addb46d5a5e6f008742965c71bd6a70d2 result=PASS -->
 
-- server-tests: PASS, selected: server-tests inputs changed: apps/server/src/device/DeviceService.test.ts, apps/server/src/device/DeviceService.ts, apps/server/src/mcp/McpDeviceToolkit.test.ts, apps/server/src/mcp/McpHttpServer.test.ts, ...; selected 395 test files
+- server-tests: PASS, selected: server-tests inputs changed: apps/server/src/device/DeviceService.test.ts, apps/server/src/device/DeviceService.ts, apps/server/src/mcp/McpDeviceToolkit.test.ts, apps/server/src/mcp/McpHttpServer.test.ts, ...; selected 396 test files
 - server-tsc: PASS, exit 0
 - web-tests: PASS, exit 0
 - web-tsc: PASS, exit 0
@@ -197,17 +239,17 @@ All on the merged head `32a41959ab68` (release `32a41959ab68`), unless marked.
 <!-- gate-timing:begin -->
 
 ```
-gate timing: 852 s wall, 1755 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 13364 MB, swap growth 6 MB, peak load 10.2
-  preflight            guards   start    0 s     11 s   1 job  PASS  |#
-  server-tests         selected start   11 s    714 s  12 jobs PASS  | ##################################################
-  server-tsc           whole    start  323 s    361 s   1 job  PASS  |                       #########################
-  web-tests            whole    start  674 s    102 s   1 job  PASS  |                                               #######
-  web-tsc              whole    start  565 s    109 s   1 job  PASS  |                                        ########
-  e2e                  selected start   11 s    312 s   1 job  PASS  | ######################
-  personal-client      whole    start    0 s     51 s   1 job  PASS  |####
-  hbots-mobile         whole    start  776 s     76 s   1 job  PASS  |                                                       #####
+gate timing: 936 s wall, 1651 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 14621 MB, swap growth 67 MB, peak load 9.7
+  preflight            guards   start    0 s     16 s   1 job  PASS  |#
+  server-tests         selected start   16 s    826 s  12 jobs PASS  | #####################################################
+  server-tsc           whole    start  398 s    102 s   1 job  PASS  |                          #######
+  web-tests            whole    start  781 s     92 s   1 job  PASS  |                                                  ######
+  web-tsc              whole    start  500 s     54 s   1 job  PASS  |                                ###
+  e2e                  selected start   16 s    382 s   1 job  PASS  | ########################
+  personal-client      whole    start    0 s     94 s   1 job  PASS  |######
+  hbots-mobile         whole    start  873 s     63 s   1 job  PASS  |                                                        ####
   hbots-mobile-kotlin  skip     start    0 s      0 s   0 jobs SKIP  |
-  parity               whole    start  587 s     19 s   1 job  PASS  |                                         #
+  parity               whole    start  554 s     24 s   1 job  PASS  |                                    ##
   release-tools        skip     start    0 s      0 s   0 jobs SKIP  |
 ```
 
