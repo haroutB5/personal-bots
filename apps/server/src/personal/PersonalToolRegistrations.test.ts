@@ -370,8 +370,12 @@ describe("personal tool registrations", () => {
 
   it("names no hidden or unknown tool in the strings of the personal-bot code", () => {
     const root = NodePath.join(import.meta.dirname);
+    // secretRedaction.baseline.ts is 1.67.73's masker, frozen for a test: no bot is sent it.
     const files = NodeFS.readdirSync(root, { recursive: true, encoding: "utf8" }).filter(
-      (file) => file.endsWith(".ts") && !file.endsWith(".test.ts"),
+      (file) =>
+        file.endsWith(".ts") &&
+        !file.endsWith(".test.ts") &&
+        file !== "secretRedaction.baseline.ts",
     );
     const problems = files.flatMap((file) => {
       // Comments may name desktop tools; only the text a bot can be sent counts.
