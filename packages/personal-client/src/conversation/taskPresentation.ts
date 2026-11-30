@@ -259,12 +259,12 @@ export function maskedWorkRecord(record: PersonalTaskWorkRecord): PersonalTaskWo
   return {
     ...record,
     objective: maskCommandText(record.objective),
-    decisions: record.decisions.map(maskCommandText),
+    decisions: record.decisions.map((decision) => maskCommandText(decision)),
     evidence: record.evidence.map((item) => ({
       label: maskCommandText(item.label),
       ref: maskCommandText(item.ref),
     })),
-    outstanding: record.outstanding.map(maskCommandText),
+    outstanding: record.outstanding.map((item) => maskCommandText(item)),
     nextStep: maskCommandText(record.nextStep),
     lastResult: maskCommandText(record.lastResult),
     updates: record.updates.map((update) => ({

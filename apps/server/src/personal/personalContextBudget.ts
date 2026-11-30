@@ -39,9 +39,13 @@ const readEnv = (env: NodeJS.ProcessEnv, name: string): string | undefined =>
  * 1.67.73: the rest do nothing durable, or the wrong thing, inside hbots. The session
  * schedulers (`CronCreate`, `CronList`, `CronDelete`, and `ScheduleWakeup` above) live
  * only as long as the session, so a reminder set with them never fires: reminders and
- * schedules are `create_routine`. `PushNotification` is `notify_user`. The worktree, plan
- * mode, project, remote-trigger and design-sync tools are Claude Code app features a bot
- * session cannot use. `Monitor`, `TaskStop`, `SendMessage` and `ListAgents` work and stay.
+ * schedules are `create_routine`. `PushNotification` is `notify_user`. The worktree,
+ * project, remote-trigger and design-sync tools are Claude Code app features a bot session
+ * cannot use. `Monitor`, `TaskStop`, `SendMessage` and `ListAgents` work and stay.
+ *
+ * `EnterPlanMode` and `ExitPlanMode` stay too: the orchestrator takes
+ * `thread.interaction-mode.set` for any thread, a bot's included, and a thread in plan mode
+ * runs with Claude's `plan` permission mode, where `ExitPlanMode` is the only way out.
  */
 export const PERSONAL_BOT_DISALLOWED_TOOLS = [
   "Workflow",
@@ -55,8 +59,6 @@ export const PERSONAL_BOT_DISALLOWED_TOOLS = [
   "PushNotification",
   "EnterWorktree",
   "ExitWorktree",
-  "EnterPlanMode",
-  "ExitPlanMode",
   "SendToProject",
   "SendToProjectContext",
   "DesignSync",

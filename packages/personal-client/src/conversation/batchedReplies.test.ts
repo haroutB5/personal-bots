@@ -5,7 +5,9 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  REPLY_BOOKKEEPING_TOOLS,
   WRITING_REPLY_LINE,
+  isReplyBookkeepingTool,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -14,7 +16,12 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { batchReplies, replyLiveLine, shownMessages } from "./batchedReplies.ts";
+import {
+  QUIET_RUN_REVEAL_MS,
+  batchReplies,
+  replyLiveLine,
+  shownMessages,
+} from "./batchedReplies.ts";
 import { groupRunWork, runWork, workStepLabel } from "./liveWork.ts";
 
 // Fake credentials are built at run time, so no scanner mistakes this file for a leak.
@@ -56,6 +63,8 @@ type Part =
       readonly phase?: "commentary" | "final_answer";
     }
   | { readonly tool: string; readonly status?: OrchestrationV2TurnItem["status"] }
+  /** A tool the bot calls by name (an MCP or built-in tool), e.g. `mcp__t3-code__save_memory`. */
+  | { readonly named: string; readonly status?: OrchestrationV2TurnItem["status"] }
   | {
       readonly wait: "approval_request" | "user_input_request";
       readonly status?: OrchestrationV2TurnItem["status"];
@@ -115,6 +124,19 @@ function turn(
         status: streaming ? "running" : "completed",
         completedAt: streaming ? null : at,
         ...(part.phase === undefined ? {} : { phase: part.phase }),
+      } as OrchestrationV2TurnItem);
+      return;
+    }
+    if ("named" in part) {
+      const toolStatus = part.status ?? "completed";
+      items.push({
+        ...base,
+        id: TurnItemId.make(`named-${String(index)}-${String(options.ordinal ?? 1)}`),
+        type: "dynamic_tool",
+        toolName: part.named,
+        input: {},
+        status: toolStatus,
+        completedAt: toolStatus === "running" ? null : at,
       } as OrchestrationV2TurnItem);
       return;
     }
@@ -423,6 +445,221 @@ describe("replies in one go: what the chat shows", () => {
   it("keeps the same array when nothing is hidden, so the feed memo holds", () => {
     const value = projection(turn("completed", [{ said: "Hi.", id: "a" }]));
     expect(shownMessages(value.messages, batchReplies(value))).toBe(value.messages);
+  });
+});
+
+// Review of 6b1e669dc286 (P1): "answer → update_work_record → Saved." showed only "Saved.", and
+// once the next turn started the answer could not be seen at all. Each case fails on the old rule
+// (the answer is the text after the last tool step of any kind).
+describe("replies in one go: bookkeeping tools do not end the answer", () => {
+  it("answer → work record → 'Saved.' shows both", () => {
+    const done = projection(
+      turn("completed", [
+        { said: "Let me look.", id: "x" },
+        { tool: "grep -rn retry src" },
+        { said: "The retry loop never backs off; here is the fix: …", id: "a" },
+        { named: "mcp__t3-code__update_work_record" },
+        { said: "Saved.", id: "b" },
+      ]),
+    );
+    expect(shownIds(done)).toEqual(["a", "b"]);
+    expect([...batchReplies(done).said]).toEqual(["x"]);
+  });
+
+  it("answer → save_memory with nothing after it shows the whole answer", () => {
+    const done = projection(
+      turn("completed", [
+        { tool: "read notes" },
+        { said: "Here is the plan:", id: "a" },
+        { said: "- step one\n- step two", id: "b" },
+        { named: "mcp__t3-code__save_memory" },
+      ]),
+    );
+    expect(shownIds(done)).toEqual(["a", "b"]);
+  });
+
+  it("real tool → answer → notify_user → short line: the answer and the line show", () => {
+    const done = projection(
+      turn("completed", [
+        { said: "Checking the build.", id: "x" },
+        { tool: "rg TODO" },
+        { said: "Build is green; two TODOs left.", id: "a" },
+        { named: "mcp__t3-code__notify_user" },
+        { said: "Pinged you.", id: "b" },
+      ]),
+    );
+    expect(shownIds(done)).toEqual(["a", "b"]);
+    expect([...batchReplies(done).said]).toEqual(["x"]);
+  });
+
+  it("a turn whose only steps are bookkeeping shows everything it said", () => {
+    const done = projection(
+      turn("completed", [
+        { said: "Noted: you prefer metric units.", id: "a" },
+        { named: "mcp__t3-code__save_memory" },
+        { named: "TodoWrite" },
+        { said: "Saved.", id: "b" },
+      ]),
+    );
+    expect(shownIds(done)).toEqual(["a", "b"]);
+    expect(batchReplies(done).hidden.size).toBe(0);
+    const onlyStep = projection(
+      turn("completed", [
+        { named: "mcp__t3-code__forget_memory" },
+        { said: "Forgotten.", id: "a" },
+      ]),
+    );
+    expect(shownIds(onlyStep)).toEqual(["a"]);
+  });
+
+  it("a real tool after the bookkeeping one still ends the text before it", () => {
+    const done = projection(
+      turn("completed", [
+        { said: "Saving first.", id: "x" },
+        { named: "mcp__t3-code__update_work_record" },
+        { tool: "run tests" },
+        { said: "All green.", id: "a" },
+      ]),
+    );
+    expect(shownIds(done)).toEqual(["a"]);
+  });
+
+  it("keeps Codex's final-answer mark across a bookkeeping step", () => {
+    const done = projection(
+      turn("completed", [
+        { tool: "rg" },
+        { said: "I will summarise now.", id: "a", phase: "commentary" },
+        { said: "The summary.", id: "b", phase: "final_answer" },
+        { named: "t3-code.update_work_record" },
+        { said: "Recorded.", id: "c", phase: "commentary" },
+      ]),
+    );
+    expect(shownIds(done)).toEqual(["b"]);
+  });
+
+  it("knows the bookkeeping tools by any provider's spelling of the name", () => {
+    expect(REPLY_BOOKKEEPING_TOOLS).toContain("update_work_record");
+    for (const name of [
+      "mcp__t3-code__update_work_record",
+      "t3-code.save_memory",
+      "forget_memory",
+      "mcp__t3-code__update_project",
+      "mcp__t3-code__notify_user",
+      "mcp__t3-code__cast_vote",
+      "TodoWrite",
+      "update_plan",
+    ]) {
+      expect(isReplyBookkeepingTool(name), name).toBe(true);
+    }
+    for (const name of ["mcp__t3-code__read_pages", "Bash", "save_memory_dump", "", null]) {
+      expect(isReplyBookkeepingTool(name), String(name)).toBe(false);
+    }
+  });
+});
+
+describe("replies in one go: a turn that never settles", () => {
+  const lastActivity = (value: OrchestrationV2ThreadProjection) =>
+    Math.max(
+      ...value.turnItems.map((item) => DateTime.toEpochMillis(item.updatedAt)),
+      ...value.messages.map((message) => DateTime.toEpochMillis(message.updatedAt)),
+    );
+
+  it(`shows a quiet running turn's answer after ${String(QUIET_RUN_REVEAL_MS / 1000)} s`, () => {
+    const stuck = projection(
+      turn("running", [
+        { said: "Let me check.", id: "x" },
+        { tool: "read the log" },
+        { said: "Found it: the cron runs twice.", id: "a" },
+      ]),
+    );
+    const last = lastActivity(stuck);
+    expect(shownIds(stuck)).toEqual([]);
+    const early = batchReplies(stuck, last + QUIET_RUN_REVEAL_MS - 1);
+    expect(shownMessages(stuck.messages, early)).toEqual([]);
+    expect(early.revealAt).toBe(last + QUIET_RUN_REVEAL_MS);
+    const late = batchReplies(stuck, last + QUIET_RUN_REVEAL_MS);
+    expect(shownMessages(stuck.messages, late).map((message) => message.id as string)).toEqual([
+      "a",
+    ]);
+    expect([...late.said]).toEqual(["x"]);
+  });
+
+  it("keeps waiting while a step runs, text is still being written, or the turn waits on the owner", () => {
+    const hour = 3_600_000;
+    const stepRunning = projection(
+      turn("running", [
+        { said: "Building.", id: "a" },
+        { tool: "build apk", status: "running" },
+      ]),
+    );
+    const writing = projection(
+      turn("running", [{ tool: "ls" }, { said: "The answer so f", id: "a", streaming: true }]),
+    );
+    const waiting = projection(
+      turn("waiting", [
+        { tool: "ls" },
+        { said: "Done listing.", id: "a" },
+        { wait: "user_input_request" },
+      ]),
+    );
+    for (const value of [stepRunning, writing]) {
+      const batched = batchReplies(value, lastActivity(value) + hour);
+      expect(batched.hidden.has("a")).toBe(true);
+      expect(batched.revealAt).toBeNull();
+    }
+    // The text before the question already shows with its card; nothing else waits to show.
+    expect(shownIds(waiting)).toEqual(["a"]);
+  });
+});
+
+// Review of 6b1e669dc286 (P2 6): only the text since the last step before a question or approval
+// shows with its card; earlier chatter stays in the steps view.
+describe("replies in one go: text before an owner wait", () => {
+  it("shows only the text since the last step before the newest wait", () => {
+    const waiting = turn("waiting", [
+      { said: "Hi, looking.", id: "x" },
+      { tool: "ls build" },
+      { said: "Found three old builds.", id: "y" },
+      { said: "I need to delete them.", id: "a" },
+      { wait: "approval_request" },
+    ]);
+    expect(shownIds(projection(waiting))).toEqual(["y", "a"]);
+    expect([...batchReplies(projection(waiting)).said]).toEqual(["x"]);
+    const finished = turn("completed", [
+      { said: "Hi, looking.", id: "x" },
+      { tool: "ls build" },
+      { said: "Found three old builds.", id: "y" },
+      { said: "I need to delete them.", id: "a" },
+      { wait: "approval_request", status: "completed" },
+      { tool: "rm -rf build" },
+      { said: "Deleted; 2 GB free.", id: "c" },
+    ]);
+    expect(shownIds(projection(finished))).toEqual(["y", "a", "c"]);
+  });
+
+  it("keeps the text shown with an earlier card when a later wait comes", () => {
+    const value = projection(
+      turn("waiting", [
+        { said: "Which branch?", id: "a" },
+        { wait: "user_input_request", status: "completed" },
+        { tool: "git checkout main" },
+        { said: "On main. Delete the old tag?", id: "b" },
+        { wait: "approval_request" },
+      ]),
+    );
+    expect(shownIds(value)).toEqual(["a", "b"]);
+  });
+
+  it("a bookkeeping step before the wait does not cut the text before it", () => {
+    const value = projection(
+      turn("waiting", [
+        { tool: "ls" },
+        { said: "Two folders to remove.", id: "a" },
+        { named: "mcp__t3-code__update_work_record" },
+        { wait: "approval_request" },
+      ]),
+    );
+    expect(shownIds(value)).toEqual(["a"]);
   });
 });
 

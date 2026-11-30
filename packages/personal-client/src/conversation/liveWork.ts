@@ -2,6 +2,8 @@ import {
   LIVE_STATUS_STEP_TYPES,
   liveStatusLine,
   liveStatusText,
+  MASK_INPUT_MAX_CHARS,
+  capMaskInput,
   maskCommandText,
   orchestrationV2RunWorkStartedAt,
   type OrchestrationV2Run,
@@ -211,17 +213,27 @@ function typeLabel(type: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** A work row is one line: more than this of a step's text is never shown or read. */
+const WORK_ROW_MAX_CHARS = 4_000;
+
 function stepForItem(item: OrchestrationV2TurnItem): WorkStep | null {
   switch (item.type) {
     case "reasoning": {
-      const line = maskCommandText(liveThoughtLine(item.text));
+      // A thought accumulates for the whole turn: only its start is read.
+      const line = maskCommandText(liveThoughtLine(capMaskInput(item.text)), {
+        max: WORK_ROW_MAX_CHARS,
+      });
       return isPlaceholderLine(line)
         ? null
         : { kind: "thinking", id: item.id, line, status: stepStatus(item.status) };
     }
     case "command_execution": {
       // Word for word, but never a credential: the row shows `GH_TOKEN=[hidden] gh pr list`.
-      const label = maskCommandText(commandStepLabel(item.input));
+      // Capped before it is read: a 60 KB heredoc costs no more than a page of text.
+      const label = maskCommandText(
+        commandStepLabel(capMaskInput(item.input, MASK_INPUT_MAX_CHARS)),
+        { max: WORK_ROW_MAX_CHARS },
+      );
       return isPlaceholderLine(label)
         ? null
         : { kind: "command", id: item.id, label, status: stepStatus(item.status) };
@@ -238,7 +250,7 @@ function stepForItem(item: OrchestrationV2TurnItem): WorkStep | null {
         : { kind: "file", id: item.id, label, status: stepStatus(item.status) };
     }
     case "subagent": {
-      const title = maskCommandText(item.title?.trim() ?? "");
+      const title = maskCommandText(item.title?.trim() ?? "", { max: WORK_ROW_MAX_CHARS });
       return {
         kind: "tool",
         id: item.id,

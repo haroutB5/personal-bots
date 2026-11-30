@@ -46,12 +46,7 @@ import {
   runLiveStatus,
   runWork,
 } from "@hbots/personal-client/conversation/liveWork";
-import {
-  NO_BATCHED_REPLIES,
-  batchReplies,
-  replyLiveLine,
-  shownMessages,
-} from "@hbots/personal-client/conversation/batchedReplies";
+import { replyLiveLine, shownMessages } from "@hbots/personal-client/conversation/batchedReplies";
 import {
   chatSettingsArchiveInput,
   chatSettingsSheet,
@@ -80,6 +75,7 @@ import type { ChatEnvironment } from "../chat/chatEnvironment";
 import type { FileOpenRequest } from "../chat/fileOpenRequest";
 import { useThreadDetailView, useThreadRef } from "../chat/chatEnvironment";
 import { useRepliesStreamed } from "../chat/replySetting";
+import { useBatchedReplies } from "../chat/useBatchedReplies";
 import { useBotShells } from "../personal/useBotShells";
 import { holdChat, takeChatTap } from "../personal/chatOpenIntent";
 import { takeChatOpenReport } from "../personal/chatOpenPerf";
@@ -296,13 +292,7 @@ export function ChatScreen({
   const showToolSteps = sharedPreferencesFromProfile(profile.data).showToolSteps;
   // Replies in one go unless Settings > Chat > "Show replies as they're written" is on.
   const repliesStreamed = useRepliesStreamed();
-  const batched = useMemo(
-    () =>
-      repliesStreamed || view.projection === null
-        ? NO_BATCHED_REPLIES
-        : batchReplies(view.projection),
-    [repliesStreamed, view.projection],
-  );
+  const batched = useBatchedReplies(view.projection, repliesStreamed);
   const items = useMemo(
     () =>
       thread === null

@@ -3,6 +3,8 @@ import * as NodeCrypto from "node:crypto";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  MASK_INPUT_MAX_CHARS,
+  capMaskInput,
   hideSecretLikeRuns,
   liveStatusLine,
   liveStatusText,
@@ -87,6 +89,37 @@ const LEAKS: ReadonlyArray<readonly [name: string, text: string, secret: string]
     "awsk3y9",
   ],
   ["aws configure set a session token", "aws configure set aws_session_token tok77 ", "tok77"],
+  // Review of 6b1e669dc286 (P2 5): more tools that take a password on the command line.
+  ["a compact JSON password", '{"password":"pwjs2"}', "pwjs2"],
+  ["mongo -p", "mongo -u admin -p mongopw7 app", "mongopw7"],
+  ["mongosh -p", "mongosh mongodb://db.example -u a -p mongopw8", "mongopw8"],
+  ["az login -p", "az login -u me@example.com -p azpw9", "azpw9"],
+  [
+    "az login --service-principal -p",
+    "az login --service-principal -u app -p azsp4 --tenant t",
+    "azsp4",
+  ],
+  ["smbclient -U user%password", "smbclient //files/share -U svc%smbpw3", "smbpw3"],
+  ["lftp -u user,password", "lftp -u deploy,lftppw6 sftp://files.example", "lftppw6"],
+  ["htpasswd -b", "htpasswd -b .htpasswd alice htpw5", "htpw5"],
+  ["htpasswd -cb", "htpasswd -cb /etc/nginx/.htpasswd bob htpw6", "htpw6"],
+  ["htpasswd -nb (no file)", "htpasswd -nb carol htpw7", "htpw7"],
+  [
+    "npm config set _authToken with a space",
+    "npm config set //registry.npmjs.org/:_authToken npmtk8",
+    "npmtk8",
+  ],
+  ["an .npmrc _authToken=", "echo //npm.example/:_authToken=npmtk9 >> .npmrc", "npmtk9"],
+  ["-H x-auth", 'curl -H "x-auth: xauth4" https://api.example', "xauth4"],
+  ["-H x-auth with a scheme", 'curl -H "X-Auth: Token xauth5" https://api.example', "xauth5"],
+  ["-H x-api-key", "curl -H 'x-api-key: xkey6' https://api.example", "xkey6"],
+  ["ssh-keygen -N", "ssh-keygen -t ed25519 -N sshkpw1 -f ~/.ssh/ci", "sshkpw1"],
+  ["ssh-keygen -P (old passphrase)", "ssh-keygen -p -P oldkpw2 -N newkpw3 -f k", "oldkpw2"],
+  ["ssh-keygen -N, the new one", "ssh-keygen -p -P oldkpw2 -N newkpw3 -f k", "newkpw3"],
+  ["openssl -k", "openssl enc -aes-256-cbc -k oslpw4 -in a -out b", "oslpw4"],
+  ["openssl -pass pass:", "openssl enc -d -aes-256-cbc -pass pass:oslpw5 -in b", "oslpw5"],
+  ["openssl -passin pass:", "openssl pkcs12 -in c.p12 -passin pass:oslpw6 -nodes", "oslpw6"],
+  ["openssl -passout pass:", "openssl pkcs12 -export -passout pass:oslpw7 -out c.p12", "oslpw7"],
 ];
 
 /**
@@ -124,6 +157,11 @@ const READABLE: ReadonlyArray<readonly [name: string, text: string]> = [
   ["mysql with a prompt", "mysql -u root -p app_db"],
   ["ssh on a port", "ssh -p 2222 host"],
   ["docker run with a port", "docker run -p8080:80 nginx"],
+  ["ssh-keygen with no passphrase", "ssh-keygen -t ed25519 -N '' -f ~/.ssh/ci"],
+  ["htpasswd that prompts", "htpasswd -c /etc/nginx/.htpasswd alice"],
+  ["mongosh with no password", "mongosh mongodb://db.example/app --quiet"],
+  ["openssl with a key file", "openssl x509 -in cert.pem -noout -subject"],
+  ["lftp without a user", "lftp sftp://files.example"],
 ];
 
 /** Ordinary words that must read the same after masking. */
@@ -204,6 +242,75 @@ describe("secret redaction table (1.67.73)", () => {
       expect(performance.now() - started).toBeLessThan(500);
     },
   );
+
+  // Review of 6b1e669dc286 (P2 5): a masked JSON body stays JSON.
+  it.each([
+    ['{"password":"pw"}', { password: "[hidden]" }],
+    ['{"password": "pw-json-1", "user": "ana"}', { password: "[hidden]", user: "ana" }],
+    ['{"token":"abc","db":{"api_key":"k9"}}', { token: "[hidden]", db: { api_key: "[hidden]" } }],
+    ['{"client_secret":"","n":1}', { client_secret: "[hidden]", n: 1 }],
+  ])("keeps %s valid JSON", (text, parsed) => {
+    const out = maskCommandText(text);
+    expect(JSON.parse(out)).toEqual(parsed);
+    expect(hideSecretLikeRuns(text)).toBe(out);
+  });
+
+  // Review of 6b1e669dc286 (P2 3): the curl -u rule rescanned an unclosed quote from each `:`,
+  // so 60 KB of `curl -u "a:a:…` took a second on the phone's JS thread.
+  it("masks 60 KB of an unclosed curl -u quote full of colons in under 20 ms", () => {
+    const text = `curl -u "${"a:".repeat(30_000)}`;
+    expect(text.length).toBeGreaterThanOrEqual(60_000);
+    maskCommandText(text.slice(0, 1_000)); // warm the patterns
+    for (const max of [undefined, Number.POSITIVE_INFINITY]) {
+      const started = performance.now();
+      maskCommandText(text, { max });
+      expect(performance.now() - started, `max ${String(max)}`).toBeLessThan(20);
+    }
+  });
+
+  it.each([
+    '-H "x-auth: ',
+    "-H 'x-api-key:",
+    '"password":',
+    "'token': '",
+    "htpasswd -b ",
+    "openssl -k ",
+    "ssh-keygen -N ",
+    "smbclient -U a%",
+    "lftp -u a,",
+    "npm config set //r/:_authToken ",
+    "_auth=",
+    "-pass pass:",
+    "mongosh -p ",
+  ])("masks a 64 KB run of the new pattern %j in one pass", (unit) => {
+    const text = unit.repeat(Math.ceil((64 * 1024) / unit.length));
+    const started = performance.now();
+    maskCommandText(text, { max: Number.POSITIVE_INFINITY });
+    hideSecretLikeRuns(text, { max: Number.POSITIVE_INFINITY });
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it("cuts a huge text before masking it, dropping the word the cut lands in", () => {
+    const secret = `GH${"x".repeat(30)}`;
+    const text = `${"word ".repeat(10)}${secret}`;
+    const cut = capMaskInput(text, 60);
+    expect(cut).toBe(`${"word ".repeat(10).trimEnd()}…`);
+    expect(cut).not.toContain("GH");
+    expect(capMaskInput("short", 60)).toBe("short");
+    expect(maskCommandText("a".repeat(MASK_INPUT_MAX_CHARS + 10)).length).toBeLessThanOrEqual(
+      MASK_INPUT_MAX_CHARS,
+    );
+  });
+
+  // A list of fields masked one by one keeps every field whole (a limit is never an index).
+  it("masks a list field by field", () => {
+    const fields = ["git diff -- packages/a/src/b.ts", "DB_PASSWORD=pw1 run", "ls"];
+    expect(fields.map((field) => maskCommandText(field))).toEqual([
+      "git diff -- packages/a/src/b.ts",
+      "[hidden] run",
+      "ls",
+    ]);
+  });
 
   it("is idempotent", () => {
     for (const [, text] of LEAKS) {

@@ -38,6 +38,10 @@ interface SecretPattern {
   readonly keepPrefix?: true;
   /** A match this says is ordinary text stays as it is. */
   readonly unless?: (match: string) => boolean;
+  /** With `keepPrefix`: a quoted value keeps its quotes ("password": "[hidden]"), so JSON stays JSON. */
+  readonly keepQuotes?: true;
+  /** Rewrites the whole match itself (for a command whose password is a positional word). */
+  readonly rewrite?: (match: string) => string;
 }
 
 const isUpper = (code: number) => code >= 65 && code <= 90;
@@ -143,6 +147,35 @@ function isPlainPath(run: string): boolean {
   return parts >= 2;
 }
 
+/**
+ * `htpasswd` with its batch password hidden: with a `-b` flag the password is the third word
+ * after the flags (file, user, password), or the second with `-n` (no file). Without `-b`
+ * it prompts, and the line stays as it is.
+ */
+function hideHtpasswdPassword(command: string): string {
+  const words = command.split(/([ \t]+)/u);
+  let flags = "";
+  let positional = 0;
+  let batch: number | null = null;
+  for (let index = 2; index < words.length; index += 2) {
+    const word = words[index]!;
+    if (positional === 0 && word.startsWith("-") && word.length > 1) {
+      flags += word.slice(1);
+      continue;
+    }
+    if (batch === null) {
+      if (!flags.includes("b")) return command;
+      batch = flags.includes("n") ? 2 : 3;
+    }
+    positional += 1;
+    if (positional === batch) {
+      words[index] = HIDDEN;
+      return words.join("");
+    }
+  }
+  return command;
+}
+
 /** Where a command's words run on: up to the next `;`, `&`, `|` or line, 200 at most. */
 const SAME_COMMAND = String.raw`[^\n;&|]{0,200}?`;
 
@@ -178,6 +211,72 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
       "g",
     ),
   },
+  // A header given to curl or wget whose name says it carries a credential: the whole value
+  // up to the closing quote, since one can hold spaces (-H "X-Auth: Bearer x").
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])(?:-H|--header)\s*(?<q>["'])\s*(?:x-[A-Za-z0-9-]{0,64}?(?:auth|key|token|secret|session|signature|passw(?:or)?d)[A-Za-z0-9-]{0,64}|(?:proxy-)?authorization|cookie)\s*:\s*)[^"'\n]*(?=\k<q>)`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
+  // openssl's pass phrase: -pass pass:x, -passin pass:x, -passout pass:x, and -k x.
+  {
+    pattern: new RegExp(String.raw`(?<keep>(?<![\w-])-pass(?:in|out)?\s+pass:)${VALUE}`, "g"),
+    keepPrefix: true,
+  },
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])openssl\b${SAME_COMMAND}\s-k\s+)(?!-)${VALUE}`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  // ssh-keygen's new (-N) and old (-P) passphrase, both on one line (the command is looked
+  // back for, so each flag matches); an empty one ('' or "") stays readable.
+  {
+    pattern: new RegExp(
+      String.raw`(?<=(?<![\w-])ssh-keygen\b${SAME_COMMAND})(?<keep>\s-[NP]\s*)(?!-|''|"")${VALUE}`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  // smbclient -U user%password, lftp -u user,password.
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])smbclient\b${SAME_COMMAND}\s(?:-U\s*|--user(?:=|\s+))["']?[^\s%'"]+%)[^\s'"]+`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])lftp\b${SAME_COMMAND}\s-u\s+["']?[^\s,'"]+,)[^\s'"]+`,
+      "g",
+    ),
+    keepPrefix: true,
+  },
+  // htpasswd -b (batch): the password is a word after the file and user (after the user
+  // alone with -n). Read word by word, since nothing marks it.
+  {
+    pattern: /(?<![\w-])htpasswd(?:[ \t]+[^\s;&|]+){1,12}/g,
+    rewrite: hideHtpasswdPassword,
+  },
+  // npm's registry auth: npm config set //host/:_authToken x, and _authToken=x in an .npmrc.
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])(?:npm|pnpm|yarn)\s+config\s+set\s+[^\s=]{0,256}?(?<![A-Za-z0-9])_(?:authToken|auth|password)\s+)(?!-)${VALUE}`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![A-Za-z0-9])_(?:authToken|auth|password)\s*=\s*)${VALUE}`,
+      "gi",
+    ),
+    keepPrefix: true,
+  },
   // A flag and its value, with a space or `=`: --token [hidden], --client-secret=[hidden].
   {
     pattern: new RegExp(
@@ -187,7 +286,7 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
     keepPrefix: true,
   },
   // Short password flags of tools that take one: mysql -phunter2 (glued; `-p db` prompts),
-  // sshpass -p x, redis-cli -a x, docker login -p x.
+  // sshpass -p x, redis-cli -a x, mongosh -p x, docker login -p x, az login -p x.
   {
     pattern: new RegExp(
       String.raw`(?<keep>(?<![\w-])(?:mysql(?:dump|admin|import|check|show|sh|binlog)?|mariadb(?:-?(?:dump|admin|import|check))?)\b${SAME_COMMAND}\s-p)(?![\s-])${VALUE}`,
@@ -197,7 +296,7 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
   },
   {
     pattern: new RegExp(
-      String.raw`(?<keep>(?<![\w-])(?:sshpass\b${SAME_COMMAND}\s-p|redis-cli\b${SAME_COMMAND}\s-a|(?:docker|podman|nerdctl|buildah|skopeo|helm\s+registry)\s+login\b${SAME_COMMAND}\s-p)\s*)(?![\s-])${VALUE}`,
+      String.raw`(?<keep>(?<![\w-])(?:sshpass\b${SAME_COMMAND}\s-p|redis-cli\b${SAME_COMMAND}\s-a|mongo(?:sh|dump|restore|export|import|stat|top|files)?\b${SAME_COMMAND}\s-p|(?:docker|podman|nerdctl|buildah|skopeo|helm\s+registry|az)\s+login\b${SAME_COMMAND}\s-p)\s*)(?![\s-])${VALUE}`,
       "g",
     ),
     keepPrefix: true,
@@ -210,10 +309,11 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
     ),
     keepPrefix: true,
   },
-  // curl -u user:password.
+  // curl -u user:password. The user part takes no `:`, so an unclosed quote full of `a:` is
+  // read once (review of 6b1e669dc286: 60 KB of `curl -u "a:a:…` took a second).
   {
     pattern:
-      /(?<keep>(?<![\w-])(?:-u|--user)\s+)(?:"[^"\n]*:[^"\n]*"|'[^'\n]*:[^'\n]*'|[^\s:'"]+:[^\s'"]+)/g,
+      /(?<keep>(?<![\w-])(?:-u|--user)\s+)(?:"[^"\n:]*:[^"\n]*"|'[^'\n:]*:[^'\n]*'|[^\s:'"]+:[^\s'"]+)/g,
     keepPrefix: true,
   },
   // A query parameter that names a credential, in a link with or without a scheme.
@@ -222,12 +322,21 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
       /(?<keep>[?&][A-Za-z0-9_.-]{0,64}?(?:key|token|secret|passw(?:or)?d|pwd|pass|sig|signature|auth|credential|code|session)[A-Za-z0-9_.-]{0,64}=)[^&\s#'"`<>]+/gi,
     keepPrefix: true,
   },
+  // A quoted name in JSON or a dict: "password": "x" reads "password": "[hidden]", still JSON.
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<q>["'])(?=(?<name>[A-Za-z0-9_.-]+))\k<name>(?<=(?<![A-Za-z0-9])${SECRET_WORD}(?:[_.-][A-Za-z0-9]+)*)\k<q>\s*:\s*)${VALUE}`,
+      "gi",
+    ),
+    keepPrefix: true,
+    keepQuotes: true,
+  },
   // A name that holds a credential word: DB_PASSWORD=x, "password": "x", X-Api-Key: x.
   // The name is taken whole (a lookahead and its backreference never backtrack), then must
   // end in the word and its suffix parts, so a long a.b.c or token_token run costs one pass.
   {
     pattern: new RegExp(
-      String.raw`(?<![A-Za-z0-9_.-])(?=(?<name>[A-Za-z0-9_.-]+))\k<name>(?<=(?<![A-Za-z0-9])${SECRET_WORD}(?:[_.-][A-Za-z0-9]+)*)["']?\s*[=:]\s*${VALUE}`,
+      String.raw`(?<![A-Za-z0-9_.-])(?=(?<name>[A-Za-z0-9_.-]+))\k<name>(?<=(?<![A-Za-z0-9])${SECRET_WORD}(?:[_.-][A-Za-z0-9]+)*)["']?\s*[=:]\s*(?!(?<done>["']?)\[hidden\]\k<done>)${VALUE}`,
       "gi",
     ),
   },
@@ -273,34 +382,72 @@ export function plainLine(line: string): string {
 
 function redact(line: string): string {
   let out = line;
-  for (const { pattern, keepPrefix, unless } of SECRET_LIKE) {
-    out = unless
-      ? out.replace(pattern, (match: string) => (unless(match) ? match : HIDDEN))
-      : keepPrefix
-        ? out.replace(pattern, (...args) => {
-            const groups = args.at(-1) as { readonly keep?: string } | undefined;
-            return `${groups?.keep ?? ""}${HIDDEN}`;
-          })
-        : out.replace(pattern, HIDDEN);
+  for (const { pattern, keepPrefix, keepQuotes, unless, rewrite } of SECRET_LIKE) {
+    out = rewrite
+      ? out.replace(pattern, rewrite)
+      : unless
+        ? out.replace(pattern, (match: string) => (unless(match) ? match : HIDDEN))
+        : keepPrefix
+          ? out.replace(pattern, (...args) => {
+              const match = args[0] as string;
+              const groups = args.at(-1) as { readonly keep?: string } | undefined;
+              const keep = groups?.keep ?? "";
+              const quote = match.charAt(keep.length);
+              const quoted =
+                keepQuotes === true &&
+                (quote === '"' || quote === "'") &&
+                match.length - keep.length >= 2 &&
+                match.endsWith(quote);
+              return quoted ? `${keep}${quote}${HIDDEN}${quote}` : `${keep}${HIDDEN}`;
+            })
+          : out.replace(pattern, HIDDEN);
   }
   return out;
+}
+
+/** How much of one line a note or a live line reads: far more than either shows. */
+export const NOTE_LINE_READ_MAX_CHARS = 2_000;
+
+/**
+ * How much a mask reads. An object, not a number, so `list.map(maskCommandText)` cannot pass
+ * an index as the limit.
+ */
+export interface MaskOptions {
+  /** Characters read; more is cut first (`capMaskInput`). Default `MASK_INPUT_MAX_CHARS`. */
+  readonly max?: number | undefined;
+}
+
+/** The longest text one mask reads; a longer one is cut first (see `capMaskInput`). */
+export const MASK_INPUT_MAX_CHARS = 20_000;
+
+/**
+ * `text` cut to `max` characters before it is masked, so no pattern reads more than that.
+ * The cut drops the word it lands in (a secret cut short could no longer look like one)
+ * and ends in "…".
+ */
+export function capMaskInput(text: string, max: number = MASK_INPUT_MAX_CHARS): string {
+  if (text.length <= max) return text;
+  const head = text.slice(0, Math.max(0, max - 1));
+  const lastSpace = Math.max(head.lastIndexOf(" "), head.lastIndexOf("\n"), head.lastIndexOf("\t"));
+  return `${lastSpace < 0 ? "" : head.slice(0, lastSpace).trimEnd()}…`;
 }
 
 /** The marker a hidden run is replaced with. */
 export const PROGRESS_NOTE_HIDDEN = HIDDEN;
 
 /** `text` with every credential-looking run replaced by "[hidden]". */
-export function hideSecretLikeRuns(text: string): string {
-  return redact(text);
+export function hideSecretLikeRuns(text: string, options: MaskOptions = {}): string {
+  return redact(capMaskInput(text, options.max));
 }
 
 /**
  * A command or tool input as the phone may show it (the chat's work row, a tool step, an
  * approval card): word for word, except that every credential-looking run is "[hidden]".
- * Paths and hosts stay, so the owner can still read what runs.
+ * Paths and hosts stay, so the owner can still read what runs. Text past `options.max`
+ * characters is cut first, so a huge input costs no more than that to mask.
  */
-export function maskCommandText(text: string): string {
-  return redact(text);
+export function maskCommandText(text: string, options: MaskOptions = {}): string {
+  return redact(capMaskInput(text, options.max));
 }
 
 function clip(line: string, max: number): string {
@@ -311,7 +458,8 @@ function clip(line: string, max: number): string {
 /** One line as a note: plain, redacted, clipped; null when nothing readable is left. */
 function noteFromLine(raw: string, max: number): string | null {
   if (FENCE_OR_RULE.test(raw.trim())) return null;
-  const line = redact(plainLine(raw));
+  // A note is one short line: a long line is cut before it is read.
+  const line = redact(plainLine(capMaskInput(raw, NOTE_LINE_READ_MAX_CHARS)));
   return line.length > 0 && line !== HIDDEN ? clip(line, max) : null;
 }
 

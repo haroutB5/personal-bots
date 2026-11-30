@@ -61,15 +61,21 @@ describe("personalClaudeQueryOptions", () => {
       "PushNotification",
       "EnterWorktree",
       "ExitWorktree",
-      "EnterPlanMode",
-      "ExitPlanMode",
       "SendToProject",
       "SendToProjectContext",
       "DesignSync",
     ];
     const bot = withSwitches({}, () => personalClaudeQueryOptions(input("claude-sonnet-5-5")));
     for (const name of blocked) expect(bot.disallowedTools).toContain(name);
-    for (const name of ["Monitor", "TaskStop", "SendMessage", "ListAgents"]) {
+    // Plan mode can be set on a bot's thread, and ExitPlanMode is the only way out of it.
+    for (const name of [
+      "Monitor",
+      "TaskStop",
+      "SendMessage",
+      "ListAgents",
+      "EnterPlanMode",
+      "ExitPlanMode",
+    ]) {
       expect(bot.disallowedTools).not.toContain(name);
     }
     // A thread that is not a personal bot's keeps every built-in.

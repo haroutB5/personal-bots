@@ -39,14 +39,14 @@ describe("personalContextBudget: built-in tools", () => {
       "PushNotification",
       "EnterWorktree",
       "ExitWorktree",
-      "EnterPlanMode",
-      "ExitPlanMode",
       "SendToProject",
       "SendToProjectContext",
       "DesignSync",
     ]);
     // The tools bots do use stay available.
     for (const kept of [
+      "EnterPlanMode",
+      "ExitPlanMode",
       "Agent",
       "PowerShell",
       "ListAgents",

@@ -2,6 +2,7 @@ import {
   LIVE_STATUS_STEP_TYPES,
   REPLY_OWNER_WAIT_TYPES,
   REPLY_TOOL_STEP_TYPES,
+  isReplyBookkeepingTool,
   liveReplyLine,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -11,9 +12,9 @@ import {
 import * as DateTime from "effect/DateTime";
 
 /**
- * Replies in one go (the phone's default): a live turn's text stays out of the chat; at
- * the end the answer (text after the last tool step) shows and in-between lines move to
- * the steps view. Text before an owner wait shows with its card; failed turns show all.
+ * Replies in one go: a live turn's text stays out of the chat; at the end the answer (after
+ * the last non-bookkeeping tool step) shows, in-between lines go to the steps view, text
+ * since the last step before an owner wait shows with its card, failed turns show all.
  */
 
 type ProjectedRow = OrchestrationV2ThreadProjection["visibleTurnItems"][number];
@@ -23,9 +24,24 @@ export interface BatchedReplies {
   readonly hidden: ReadonlySet<string>;
   /** The hidden messages said between steps (or so far, while live): the steps view's lines. */
   readonly said: ReadonlySet<string>;
+  /**
+   * When a quiet live turn's text would show (epoch ms), so a screen can look again then;
+   * null when no turn is waiting to go quiet.
+   */
+  readonly revealAt: number | null;
 }
 
-export const NO_BATCHED_REPLIES: BatchedReplies = { hidden: new Set(), said: new Set() };
+export const NO_BATCHED_REPLIES: BatchedReplies = {
+  hidden: new Set(),
+  said: new Set(),
+  revealAt: null,
+};
+
+/**
+ * A turn still `running` with no step running, no text being written and nothing new for
+ * this long has likely lost its provider: its text so far shows as if it had finished.
+ */
+export const QUIET_RUN_REVEAL_MS = 90_000;
 
 function isLive(status: OrchestrationV2Run["status"]): boolean {
   return (
@@ -51,10 +67,20 @@ function itemMillis(item: OrchestrationV2TurnItem): number {
   return DateTime.toEpochMillis(item.startedAt ?? item.updatedAt);
 }
 
+/** A tool step that ends the text before it; bookkeeping tools (a note, a memory) do not. */
+function isAnswerBreak(item: OrchestrationV2TurnItem): boolean {
+  if (!REPLY_TOOL_STEP_TYPES.includes(item.type)) return false;
+  return !(item.type === "dynamic_tool" && isReplyBookkeepingTool(item.toolName));
+}
+
 interface RunMarks {
-  /** The newest tool step and owner wait of the run, by position. */
-  lastTool: ProjectedRow | null;
-  lastWait: ProjectedRow | null;
+  /** The run's answer-ending tool steps and owner waits, by position. */
+  readonly tools: ProjectedRow[];
+  readonly waits: ProjectedRow[];
+  /** Newest change to any of the run's rows (epoch ms). */
+  lastActivity: number;
+  /** A step of the run is pending or running, or a message row is still being written. */
+  busy: boolean;
 }
 
 interface MessagePlace {
@@ -80,12 +106,30 @@ function isBefore(
   return started != null && written <= DateTime.toEpochMillis(started);
 }
 
-/** Which assistant messages the chat leaves out, and which of those are in-between lines. */
-export function batchReplies(projection: OrchestrationV2ThreadProjection): BatchedReplies {
+function isUnsettled(status: OrchestrationV2TurnItem["status"]): boolean {
+  return status === "pending" || status === "running";
+}
+
+/**
+ * Which assistant messages the chat leaves out, and which of those are in-between lines.
+ * `nowMs` dates the quiet-turn rule; without it a live turn's text stays hidden.
+ */
+export function batchReplies(
+  projection: OrchestrationV2ThreadProjection,
+  nowMs?: number,
+): BatchedReplies {
   const runs = new Map<string, OrchestrationV2Run>();
   for (const run of projection.runs) runs.set(run.id, run);
   const places = new Map<string, MessagePlace>();
   const marks = new Map<string, RunMarks>();
+  const markOf = (runId: string): RunMarks => {
+    let mark = marks.get(runId);
+    if (mark === undefined) {
+      mark = { tools: [], waits: [], lastActivity: 0, busy: false };
+      marks.set(runId, mark);
+    }
+    return mark;
+  };
   for (const row of projection.visibleTurnItems) {
     const item = row.item;
     if (item.type === "assistant_message") {
@@ -95,20 +139,13 @@ export function batchReplies(projection: OrchestrationV2ThreadProjection): Batch
       });
     }
     if (item.runId === null) continue;
-    const isTool = REPLY_TOOL_STEP_TYPES.includes(item.type);
-    const isWait = REPLY_OWNER_WAIT_TYPES.includes(item.type);
-    if (!isTool && !isWait) continue;
-    let mark = marks.get(item.runId);
-    if (mark === undefined) {
-      mark = { lastTool: null, lastWait: null };
-      marks.set(item.runId, mark);
+    const mark = markOf(item.runId);
+    mark.lastActivity = Math.max(mark.lastActivity, DateTime.toEpochMillis(item.updatedAt));
+    if (isUnsettled(item.status) || (item.type === "assistant_message" && item.streaming)) {
+      mark.busy = true;
     }
-    if (isTool && (mark.lastTool === null || row.position > mark.lastTool.position)) {
-      mark.lastTool = row;
-    }
-    if (isWait && (mark.lastWait === null || row.position > mark.lastWait.position)) {
-      mark.lastWait = row;
-    }
+    if (isAnswerBreak(item)) mark.tools.push(row);
+    if (REPLY_OWNER_WAIT_TYPES.includes(item.type)) mark.waits.push(row);
   }
 
   const byRun = new Map<string, OrchestrationV2ConversationMessage[]>();
@@ -129,24 +166,48 @@ export function batchReplies(projection: OrchestrationV2ThreadProjection): Batch
     else list.push(message);
   }
 
+  let revealAt: number | null = null;
   for (const [runId, messages] of byRun) {
     const run = runs.get(runId)!;
-    const mark = marks.get(runId) ?? { lastTool: null, lastWait: null };
-    // Text before the newest question or approval shows with its card.
-    const lastWait = mark.lastWait;
-    const pending =
-      lastWait === null
-        ? messages
-        : messages.filter((message) => !isBefore(message, places.get(message.id), lastWait));
+    const mark = marks.get(runId) ?? { tools: [], waits: [], lastActivity: 0, busy: false };
+    const byPosition = (a: ProjectedRow, b: ProjectedRow) => a.position - b.position;
+    const tools = mark.tools.toSorted(byPosition);
+    // Text said since the last step before a question or approval shows with that card;
+    // earlier chatter stays in the steps view.
+    const windows = mark.waits.map((wait) => ({
+      wait,
+      after: tools.findLast((tool) => tool.position < wait.position) ?? null,
+    }));
+    const withCard = (message: OrchestrationV2ConversationMessage): boolean => {
+      const place = places.get(message.id);
+      return windows.some(
+        ({ wait, after }) =>
+          isBefore(message, place, wait) && (after === null || !isBefore(message, place, after)),
+      );
+    };
+    const pending = messages.filter((message) => !withCard(message));
     if (pending.length === 0) continue;
     if (isLive(run.status)) {
-      for (const message of pending) {
-        hidden.add(message.id);
-        said.add(message.id);
+      const quietSince = Math.max(
+        mark.lastActivity,
+        ...messages.map((message) => DateTime.toEpochMillis(message.updatedAt)),
+      );
+      const canGoQuiet =
+        run.status === "running" && !mark.busy && !messages.some((message) => message.streaming);
+      const quiet = canGoQuiet && nowMs !== undefined && nowMs - quietSince >= QUIET_RUN_REVEAL_MS;
+      if (!quiet) {
+        if (canGoQuiet) {
+          const at = quietSince + QUIET_RUN_REVEAL_MS;
+          revealAt = revealAt === null ? at : Math.min(revealAt, at);
+        }
+        for (const message of pending) {
+          hidden.add(message.id);
+          said.add(message.id);
+        }
+        continue;
       }
-      continue;
     }
-    const lastTool = mark.lastTool;
+    const lastTool = tools.at(-1) ?? null;
     let answer =
       lastTool === null
         ? pending
@@ -154,8 +215,10 @@ export function batchReplies(projection: OrchestrationV2ThreadProjection): Batch
     // Codex marks its answer; anything else after the last step was commentary.
     const marked = answer.filter((message) => places.get(message.id)?.finalAnswer === true);
     if (marked.length > 0) answer = marked;
-    // Nothing after the last step (a bot that answers, then saves a note): the last message.
-    if (answer.length === 0) answer = [pending.at(-1)!];
+    // Nothing after the last step (a bot that answers, then runs one more tool): its last
+    // message, unless that one already shows with a card.
+    const newest = messages.at(-1)!;
+    if (answer.length === 0 && pending.includes(newest)) answer = [newest];
     const shown = new Set(answer.map((message) => message.id));
     for (const message of pending) {
       if (shown.has(message.id)) continue;
@@ -163,7 +226,7 @@ export function batchReplies(projection: OrchestrationV2ThreadProjection): Batch
       said.add(message.id);
     }
   }
-  return hidden.size === 0 ? NO_BATCHED_REPLIES : { hidden, said };
+  return hidden.size === 0 ? NO_BATCHED_REPLIES : { hidden, said, revealAt };
 }
 
 /** The messages the chat shows: every message but the hidden ones. */

@@ -36,14 +36,11 @@ import {
 } from "@hbots/personal-client/conversation/groupModel";
 import { mergePersonalGroups } from "@hbots/personal-client/groups/personalGroups";
 import { groupRunWork } from "@hbots/personal-client/conversation/liveWork";
-import {
-  NO_BATCHED_REPLIES,
-  batchReplies,
-  shownMessages,
-} from "@hbots/personal-client/conversation/batchedReplies";
+import { batchReplies, shownMessages } from "@hbots/personal-client/conversation/batchedReplies";
 
 import { useThreadDetailView, useThreadRef } from "../chat/chatEnvironment";
 import { useRepliesStreamed } from "../chat/replySetting";
+import { useBatchedReplies } from "../chat/useBatchedReplies";
 import { MessageList } from "../chat/MessageList";
 import { useChatCards } from "../chat/useChatCards";
 import { useNow } from "../chat/useNow";
@@ -138,13 +135,7 @@ export function GroupConversationScreen({
   // Replies in one go unless Settings > Chat > "Show replies as they're written" is on: a
   // member's mirrored reply shows once written.
   const repliesStreamed = useRepliesStreamed();
-  const batched = useMemo(
-    () =>
-      repliesStreamed || view.projection === null
-        ? NO_BATCHED_REPLIES
-        : batchReplies(view.projection),
-    [repliesStreamed, view.projection],
-  );
+  const batched = useBatchedReplies(view.projection, repliesStreamed);
   const items = useMemo(
     () =>
       thread === null
