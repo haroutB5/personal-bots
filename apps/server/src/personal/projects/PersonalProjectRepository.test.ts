@@ -1,4 +1,4 @@
-import { PersonalBotId, PersonalProjectId, ThreadId } from "@t3tools/contracts";
+import { PersonalBotId, PersonalProjectId, PersonalTaskId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -731,7 +731,11 @@ describe("PersonalProjectRepository closing rules (1.67.76)", () => {
       yield* sql`UPDATE personal_tasks SET status = ${status} WHERE task_id = ${taskId}`;
     });
 
-  const chat = (threadId: string, archivedAt: string | null) =>
+  const chat = (
+    threadId: string,
+    archivedAt: string | null,
+    autoArchivedAt: string | null = null,
+  ) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* sql`
@@ -745,8 +749,10 @@ describe("PersonalProjectRepository closing rules (1.67.76)", () => {
         )
       `;
       yield* sql`
-        INSERT INTO personal_bot_threads (thread_id, bot_id, created_at, archived_at)
-        VALUES (${threadId}, ${LEAD}, '2026-11-15T08:00:00.000Z', ${archivedAt})
+        INSERT INTO personal_bot_threads (
+          thread_id, bot_id, created_at, archived_at, auto_archived_at
+        )
+        VALUES (${threadId}, ${LEAD}, '2026-11-15T08:00:00.000Z', ${archivedAt}, ${autoArchivedAt})
       `;
     });
 
@@ -791,12 +797,26 @@ describe("PersonalProjectRepository closing rules (1.67.76)", () => {
         "still has 1 task running or queued: 9cfc0c8f (waiting for user)",
       );
 
+      // The caller's own running task (the lead's chat) does not hold it back.
+      const ownTask = yield* Effect.flip(
+        projects.update({
+          leadBotId: LEAD,
+          threadId: null,
+          name: "Matchday basketball",
+          close: "done",
+          exceptTaskId: PersonalTaskId.make("queued-task"),
+        }),
+      );
+      expect(ownTask.message).toContain("9cfc0c8f (waiting for user)");
       yield* setStatus("9cfc0c8f-running", "completed");
+      yield* setStatus("queued-task", "running");
+      expect((yield* projects.get(goal.projectId))?.state.kind).toBe("open");
       const done = yield* projects.update({
         leadBotId: LEAD,
         threadId: null,
         name: "Matchday basketball",
         close: "done",
+        exceptTaskId: PersonalTaskId.make("queued-task"),
       });
       expect(done.state.kind).toBe("done");
 
@@ -822,6 +842,7 @@ describe("PersonalProjectRepository closing rules (1.67.76)", () => {
       const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
       yield* chat("thread-archived", "2026-11-29T10:00:00.000Z");
       yield* chat("thread-open", null);
+      yield* chat("thread-auto", "2026-11-29T10:00:00.000Z", "2026-11-29T10:00:00.000Z");
       const finished = yield* projects.update({
         leadBotId: LEAD,
         threadId: thread("thread-archived"),
@@ -848,6 +869,13 @@ describe("PersonalProjectRepository closing rules (1.67.76)", () => {
         name: "Live chat goal",
         steps: [{ label: "Build", state: "doing" }],
       });
+      // A task chat the sweep auto-archived: the lead may have moved on, the goal stays.
+      const onTaskChat = yield* projects.update({
+        leadBotId: LEAD,
+        threadId: thread("thread-auto"),
+        name: "Last updated from a task chat",
+        steps: [{ label: "Build", state: "doing" }],
+      });
       const noChat = yield* projects.update({
         leadBotId: LEAD,
         threadId: null,
@@ -868,6 +896,7 @@ describe("PersonalProjectRepository closing rules (1.67.76)", () => {
       expect(yield* stateOf(doneButRunning.projectId)).toBe("dropped");
       expect(yield* stateOf(live.projectId)).toBe("open");
       expect(yield* stateOf(noChat.projectId)).toBe("open");
+      expect(yield* stateOf(onTaskChat.projectId)).toBe("open");
 
       // A second run (the next start) finds nothing and changes nothing.
       const before = yield* projects.get(overdue.projectId);

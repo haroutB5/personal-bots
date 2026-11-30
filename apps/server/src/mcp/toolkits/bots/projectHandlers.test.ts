@@ -58,6 +58,8 @@ function harness(input: {
   readonly requestProjectId?: string;
   readonly delegateFails?: boolean;
   readonly tasks?: ReadonlyArray<FakeTask>;
+  /** The task the lead's own chat runs, as taskForThread finds it. */
+  readonly leadTask?: string;
 }) {
   const delegated: Array<PersonalTaskDelegateInput> = [];
   const store = new Map((input.tasks ?? []).map((task) => [task.taskId, task]));
@@ -73,7 +75,12 @@ function harness(input: {
       Layer.mock(PersonalTaskService)({
         resolveCallerTask: () =>
           Effect.succeed({ taskId: "task-lead", projectId: snapshot } as never),
-        taskForThread: () => Effect.succeed(Option.none()),
+        taskForThread: () =>
+          Effect.succeed(
+            input.leadTask === undefined
+              ? Option.none()
+              : Option.some({ taskId: input.leadTask } as never),
+          ),
         get: ({ taskId }) => {
           const task = store.get(taskId);
           if (task !== undefined) return Effect.succeed({ task } as never);
@@ -216,6 +223,39 @@ describe("update_project", () => {
         expect(yield* why()).toBe("Why it matters");
         yield* call("update_project", { name: "Kino", why: "" });
         expect(yield* why()).toBeNull();
+      }),
+    );
+  });
+});
+
+describe("update_project close done (1.67.76)", () => {
+  it.effect("the lead's own running task does not hold back done; another task does", () => {
+    const { run, call } = harness({ lead: true, leadTask: "task-lead-chat" });
+    return run(
+      Effect.gen(function* () {
+        yield* call("update_project", { name: "Kino", steps: STEPS });
+        const sql = yield* SqlClient.SqlClient;
+        const insert = (taskId: string, status: string) => sql`
+          INSERT INTO personal_tasks (
+            task_id, root_task_id, bot_id, thread_id, title, objective, status, source,
+            idempotency_key, depth, max_depth, max_children, project_id, created_at, updated_at
+          )
+          SELECT ${taskId}, ${taskId}, 'bot-builder', ${`thread-${taskId}`}, 'Task', 'Do it.',
+            ${status}, 'delegation', ${taskId}, 1, 3, 5, project_id,
+            '2026-11-15T08:00:00.000Z', '2026-11-15T08:00:00.000Z'
+          FROM personal_projects WHERE name = 'Kino'
+        `;
+        yield* insert("task-lead-chat", "running");
+        yield* insert("task-builder", "running");
+        const refused = yield* Effect.flip(call("update_project", { name: "Kino", close: "done" }));
+        expect(JSON.stringify(refused)).toContain("still has 1 task running or queued: task-bui");
+        yield* sql`UPDATE personal_tasks SET status = 'completed' WHERE task_id = 'task-builder'`;
+        const done = yield* call("update_project", { name: "Kino", close: "done" });
+        expect(done).not.toContain("still has");
+        const rows = yield* sql<{ readonly state: string }>`
+          SELECT state FROM personal_projects WHERE name = 'Kino'
+        `;
+        expect(rows).toEqual([{ state: "done" }]);
       }),
     );
   });

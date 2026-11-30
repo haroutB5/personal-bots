@@ -1065,6 +1065,14 @@ it.live("archiving a chat closes its open goals: done when finished, else droppe
     expect(again?.state.kind === "open" ? null : again?.state.closedAt).toEqual(
       after.overdue?.state.kind === "open" ? null : after.overdue?.state.closedAt,
     );
+
+    // The task sweep's auto-archive keeps the chat's goals open.
+    yield* service.archiveThread({ threadId: kept, archived: true, keepGoals: true });
+    const autoArchived = yield* Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      return yield* projects.get(goals.elsewhere.projectId);
+    }).pipe(Effect.provide(PersonalProjectRepository.layer));
+    expect(autoArchived?.state.kind).toBe("open");
   }).pipe(Effect.provide(makeTestLayer(context)));
 });
 

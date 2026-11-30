@@ -303,6 +303,8 @@ export class PersonalBotService extends Context.Service<
     readonly archiveThread: (input: {
       readonly threadId: ThreadId;
       readonly archived: boolean;
+      /** The task sweep's auto-archive: the chat's goals stay open. */
+      readonly keepGoals?: boolean;
     }) => Effect.Effect<PersonalBotThread, PersonalBotsError>;
     /**
      * Link changes have no orchestration event: the archive lives on the
@@ -972,7 +974,7 @@ export const make = Effect.gen(function* () {
               return yield* notFound(`Personal bot thread '${input.threadId}' was not found.`);
             }
             yield* stopArchivedSession(input.threadId);
-            yield* closeArchivedChatGoals(input.threadId);
+            if (input.keepGoals !== true) yield* closeArchivedChatGoals(input.threadId);
             return updated.value;
           }),
         );

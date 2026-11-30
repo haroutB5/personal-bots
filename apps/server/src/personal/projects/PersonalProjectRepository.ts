@@ -11,6 +11,7 @@ import {
   PERSONAL_PROJECT_CHATS_MAX,
   PERSONAL_PROJECT_WHY_MAX,
   PERSONAL_TASK_TERMINAL_STATUSES,
+  PersonalTaskId,
   PersonalTaskStatus,
   PersonalBotId,
   PersonalProjectId,
@@ -81,6 +82,8 @@ export interface PersonalProjectUpdateInput {
   /** One plain line on why the goal matters; null or "" clears it; absent keeps it. */
   readonly why?: string | null;
   readonly close?: PersonalProjectClose;
+  /** The caller's own running task: it does not hold back a close as done. */
+  readonly exceptTaskId?: PersonalTaskId | null;
 }
 
 const ProjectDbRow = Schema.Struct({
@@ -282,6 +285,8 @@ export class PersonalProjectRepository extends Context.Service<
      * Closes the open goals whose own chat is archived (its bot link has
      * archived_at): as done when every step is done and no linked task can
      * still move, else as dropped. With a thread id, only that chat's goals.
+     * A chat the task sweep auto-archived keeps its goals: a goal follows the
+     * chat it was last updated from, often a task chat the lead moves on from.
      * Idempotent: a closed goal is never touched again.
      */
     readonly closeForArchivedChats: (input?: {
@@ -368,11 +373,12 @@ const make = Effect.gen(function* () {
   const history: PersonalProjectRepository["Service"]["history"] = (projectId) =>
     selectById(projectId).pipe(Effect.map((rows) => rows[0]?.history ?? []));
 
-  const unfinishedLinkedTasks = (projectId: PersonalProjectId) =>
+  const unfinishedLinkedTasks = (projectId: PersonalProjectId, exceptTaskId: string | null) =>
     sql<{ readonly taskId: string; readonly status: string }>`
       SELECT task_id AS "taskId", status AS "status"
       FROM personal_tasks
       WHERE project_id = ${projectId} AND ${sql.in("status", TASK_UNFINISHED_STATUSES)}
+        AND (${exceptTaskId} IS NULL OR task_id IS NOT ${exceptTaskId})
       ORDER BY created_at, task_id
     `.pipe(Effect.mapError(sqlFailure("read")));
 
@@ -442,7 +448,10 @@ const make = Effect.gen(function* () {
               return created;
             }
             if (input.close === "done") {
-              const unfinished = yield* unfinishedLinkedTasks(existing.project.projectId);
+              const unfinished = yield* unfinishedLinkedTasks(
+                existing.project.projectId,
+                input.exceptTaskId ?? null,
+              );
               if (unfinished.length > 0) {
                 return yield* fail(unfinishedTasksProblem(existing.project.name, unfinished));
               }
@@ -565,7 +574,8 @@ const make = Effect.gen(function* () {
           AND p.thread_id IS NOT NULL
           AND (${threadId} IS NULL OR p.thread_id = ${threadId})
           AND p.thread_id IN (
-            SELECT b.thread_id FROM personal_bot_threads b WHERE b.archived_at IS NOT NULL
+            SELECT b.thread_id FROM personal_bot_threads b
+            WHERE b.archived_at IS NOT NULL AND b.auto_archived_at IS NULL
           )
         RETURNING project_id AS "projectId", name AS "name", state AS "state"
       `.pipe(Effect.mapError(sqlFailure("close")));

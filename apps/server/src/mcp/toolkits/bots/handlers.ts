@@ -837,11 +837,15 @@ const make = Effect.gen(function* () {
         const caller = yield* callerBot();
         if (!caller.lead) return yield* toolError(PROJECTS_LEAD_ONLY);
         const attach = yield* tasksToAttach(caller, input.name, input.taskIds ?? [], input.close);
+        const running = yield* tasks
+          .taskForThread({ threadId: caller.threadId })
+          .pipe(Effect.orElseSucceed(() => Option.none()));
         const project = yield* projects
           .update({
             leadBotId: caller.botId,
             threadId: caller.threadId,
             name: input.name,
+            exceptTaskId: Option.isSome(running) ? running.value.taskId : null,
             ...(input.steps === undefined
               ? {}
               : {
@@ -857,9 +861,6 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(readable));
         if (project.state.kind === "open") {
-          const running = yield* tasks
-            .taskForThread({ threadId: caller.threadId })
-            .pipe(Effect.orElseSucceed(() => Option.none()));
           if (Option.isSome(running)) {
             yield* tasks
               .linkProject({ taskId: running.value.taskId, projectId: project.projectId })

@@ -137,7 +137,7 @@ export const make = Effect.gen(function* () {
         [threadId, threadId],
       );
       if (openWork !== undefined && Boolean(openWork.open)) return false;
-      yield* bots.archiveThread({ threadId, archived: true });
+      yield* bots.archiveThread({ threadId, archived: true, keepGoals: true });
       const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
       yield* sql`
         UPDATE personal_bot_threads
