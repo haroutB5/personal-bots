@@ -5,6 +5,7 @@ import { setRecentsBlanked } from "../platform/secureStorage";
 import { createLockController, type LockView } from "./appLock";
 import { authenticate } from "./deviceAuth";
 import { currentLock, loadLock, subscribeLock } from "./lockSetting";
+import { useNativeBackBlocker } from "../shell/nativeBackRuntime";
 
 /** The lock for a signed-in session; see {@link createLockController}. */
 export function useAppLock(): LockView & {
@@ -34,6 +35,8 @@ export function useAppLock(): LockView & {
   }, [controller]);
 
   const { locked } = view;
+  // The lock screen takes Back (it leaves the app), so the chat under it must not pop natively.
+  useNativeBackBlocker(locked);
   useEffect(() => {
     if (!locked) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {

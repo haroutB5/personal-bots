@@ -26,6 +26,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { tokens } from "../shell/tokens";
+import { useNativeBackBlocker } from "../shell/nativeBackRuntime";
 import { CallStage } from "./CallStage";
 import { CallWorkCard } from "./CallWorkCard";
 import type { CallErrorCopy } from "./callErrorCopy";
@@ -64,6 +65,8 @@ export function VoiceCallScreen({
   const call = view.call;
   const state = view.snapshot.state;
 
+  // The call screen takes Back (it minimises the call): the chat under it must not pop natively.
+  useNativeBackBlocker(true);
   useEffect(() => {
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
       onMinimise();

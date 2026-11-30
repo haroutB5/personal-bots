@@ -14,3 +14,10 @@ android {
     versionName '0.0.1'
   }
 }
+
+dependencies {
+  // Native-first Back (1.67.75) pops a chat through react-native-screens' own dismissal.
+  implementation project(':react-native-screens')
+  // OnBackPressedCallback; the app already ships a newer androidx.activity, which Gradle keeps.
+  implementation 'androidx.activity:activity:1.8.0'
+}

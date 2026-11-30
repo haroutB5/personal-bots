@@ -170,9 +170,11 @@ class ChatPerf:
             after = [f for f in frames if f["startMs"] >= fm[0]]
             if after:
                 res["toFirstFrameMs"] = round(after[0]["doneMs"] - m0, 1)
-        delivered = [t for t, tag, msg in lines if tag == "HBotsBack" and t >= m0]
+        delivered = [(t, msg) for t, tag, msg in lines if tag == "HBotsBack" and t >= m0]
         if delivered:
-            res["deliveredMs"] = round(delivered[0] - m0, 1)
+            res["deliveredMs"] = round(delivered[0][0] - m0, 1)
+            # "native pop" (the chat slides out without waiting on JS) or "to js" (handed on).
+            res["backPath"] = "native" if "native pop" in delivered[0][1] else "js"
         return res
 
     # ---- the probe ----
@@ -219,6 +221,8 @@ class ChatPerf:
     def brief(self, x):
         s = x.get("stats", {})
         extra = ""
+        if x.get("backPath"):
+            extra += f" path {x['backPath']}"
         for k in ("toNativeMs", "toFirstFrameMs", "deliveredMs", "longestGapMs", "tapToContentMs", "fromTapMs"):
             if x.get(k) is not None:
                 extra += f" {k} {x[k]}"
@@ -340,6 +344,9 @@ class ChatPerf:
                 if vals:
                     st[key] = vals
                     st[key + "Median"] = round(statistics.median(vals), 1)
+            paths = [run[kind]["backPath"] for run in self.out["runs"] if run[kind].get("backPath")]
+            if paths:
+                st["backPath"] = paths
             out[kind] = st
         out["layout"] = {k: self.out["layout"][k] for k in ("maxMovePx", "statusChanges", "statusHeights")}
         return out

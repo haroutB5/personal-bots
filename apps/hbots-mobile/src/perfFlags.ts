@@ -28,7 +28,9 @@ export type AndroidPerfOptimization =
   /** Ask for big socket frames in 48 KB parts, and count arriving frames as a live socket (nativeSession.ts, socketWatchdog.ts). */
   | "android-socket-frame-parts"
   /** A chat opens with only the rows that cover the screen; the rest render after the slide (chat/openWindow.ts). */
-  | "android-chat-open-window";
+  | "android-chat-open-window"
+  /** Back pops a focused chat natively at once instead of waiting for JS (shell/nativeBack.ts). */
+  | "android-native-back";
 
 let off: ReadonlySet<string> = new Set();
 const watchers = new Set<() => void>();

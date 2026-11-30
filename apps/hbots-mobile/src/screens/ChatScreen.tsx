@@ -104,6 +104,7 @@ import type { MessageListHandle } from "../chat/MessageList";
 import { useChatCards } from "../chat/useChatCards";
 import { ChatStatusText } from "../chat/ChatStatusText";
 import { useOpenSettled } from "../shell/useOpenSettled";
+import { useNativeBackTarget } from "../shell/useNativeBack";
 import { PermissionCard } from "../notifications/PermissionCard";
 import { permissionCardStore } from "../notifications/permissionCardRuntime";
 import { pendingQuestionRequests } from "@hbots/personal-client/conversation/questionCards";
@@ -210,6 +211,8 @@ export function ChatScreen({
   const openedAt = useRef(performance.now());
   const openLogged = useRef(false);
   const openSettled = useOpenSettled();
+  const screenRef = useRef<View | null>(null);
+  useNativeBackTarget(screenRef);
   const openStagesNoted = useRef({ body: false, commit: false });
   const keyboard = useKeyboardInset();
   const [composerHeight, setComposerHeight] = useState(0);
@@ -830,7 +833,7 @@ export function ChatScreen({
     noteScreenStage(threadId, "body", performance.now());
   }
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
+    <View ref={screenRef} style={[styles.screen, { paddingTop: insets.top }]}>
       <ServerUpdateBanner native={native} />
       {searchOpen ? (
         <View style={styles.searchHeader}>
