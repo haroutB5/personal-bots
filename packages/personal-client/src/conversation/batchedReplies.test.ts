@@ -5,9 +5,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
-  REPLY_BOOKKEEPING_TOOLS,
   WRITING_REPLY_LINE,
-  isReplyBookkeepingTool,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -18,6 +16,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   QUIET_RUN_REVEAL_MS,
+  REPLY_BOOKKEEPING_TOOLS,
+  isReplyBookkeepingTool,
   batchReplies,
   replyLiveLine,
   shownMessages,
@@ -537,23 +537,69 @@ describe("replies in one go: bookkeeping tools do not end the answer", () => {
     expect(shownIds(done)).toEqual(["b"]);
   });
 
-  it("knows the bookkeeping tools by any provider's spelling of the name", () => {
+  it("knows our server's bookkeeping tools by any provider's spelling of the name", () => {
     expect(REPLY_BOOKKEEPING_TOOLS).toContain("update_work_record");
     for (const name of [
+      // Claude
       "mcp__t3-code__update_work_record",
-      "t3-code.save_memory",
-      "forget_memory",
       "mcp__t3-code__update_project",
       "mcp__t3-code__notify_user",
       "mcp__t3-code__cast_vote",
+      // Codex
+      "t3-code.save_memory",
+      "t3-code-direct.update_work_record",
+      "forget_memory",
+      // ACP
+      "t3-code · update_work_record",
+      "mcp_t3-code_save_memory",
+      // OpenCode, and OpenCode 2's per-thread server name
+      "t3-code_update_work_record",
+      "t3-code-thread_opencode2-adapter_update_work_record",
+      "t3-code_update_work_record completed",
+      // The providers' own to-do lists, bare
       "TodoWrite",
       "update_plan",
     ]) {
       expect(isReplyBookkeepingTool(name), name).toBe(true);
     }
-    for (const name of ["mcp__t3-code__read_pages", "Bash", "save_memory_dump", "", null]) {
+    for (const name of [
+      "mcp__linear__update_project",
+      "linear.update_project",
+      "linear_update_project",
+      "mcp__notion__save_memory",
+      "mcp__other__TodoWrite",
+      "mcp__t3-code__read_pages",
+      "t3-code_read_pages",
+      "Bash",
+      "save_memory_dump",
+      "",
+      null,
+    ]) {
       expect(isReplyBookkeepingTool(name), String(name)).toBe(false);
     }
+  });
+
+  it("ends the answer at another server's update_project", () => {
+    const done = projection(
+      turn("completed", [
+        { said: "Let me file it.", id: "a" },
+        { named: "mcp__linear__update_project" },
+        { said: "Filed as LIN-42.", id: "b" },
+      ]),
+    );
+    expect(shownIds(done)).toEqual(["b"]);
+  });
+
+  it("keeps the answer before OpenCode's update_work_record", () => {
+    const done = projection(
+      turn("completed", [
+        { tool: "rg" },
+        { said: "Here is the fix.", id: "a" },
+        { named: "t3-code_update_work_record" },
+        { said: "Saved.", id: "b" },
+      ]),
+    );
+    expect(shownIds(done)).toEqual(["a", "b"]);
   });
 });
 
@@ -563,25 +609,48 @@ describe("replies in one go: a turn that never settles", () => {
       ...value.turnItems.map((item) => DateTime.toEpochMillis(item.updatedAt)),
       ...value.messages.map((message) => DateTime.toEpochMillis(message.updatedAt)),
     );
-
-  it(`shows a quiet running turn's answer after ${String(QUIET_RUN_REVEAL_MS / 1000)} s`, () => {
-    const stuck = projection(
+  const stuckTurn = () =>
+    projection(
       turn("running", [
         { said: "Let me check.", id: "x" },
         { tool: "read the log" },
         { said: "Found it: the cron runs twice.", id: "a" },
       ]),
     );
-    const last = lastActivity(stuck);
+
+  it(`shows a quiet running turn's answer after ${String(QUIET_RUN_REVEAL_MS / 1000)} s`, () => {
+    const stuck = stuckTurn();
+    const event = 5_000_000;
     expect(shownIds(stuck)).toEqual([]);
-    const early = batchReplies(stuck, last + QUIET_RUN_REVEAL_MS - 1);
+    const early = batchReplies(stuck, {
+      nowMs: event + QUIET_RUN_REVEAL_MS - 1,
+      lastEventAtMs: event,
+    });
     expect(shownMessages(stuck.messages, early)).toEqual([]);
-    expect(early.revealAt).toBe(last + QUIET_RUN_REVEAL_MS);
-    const late = batchReplies(stuck, last + QUIET_RUN_REVEAL_MS);
+    expect(early.revealAt).toBe(event + QUIET_RUN_REVEAL_MS);
+    const late = batchReplies(stuck, { nowMs: event + QUIET_RUN_REVEAL_MS, lastEventAtMs: event });
     expect(shownMessages(stuck.messages, late).map((message) => message.id as string)).toEqual([
       "a",
     ]);
     expect([...late.said]).toEqual(["x"]);
+  });
+
+  // Review of 5d5189a49a8a (item 3): quiet was server time against the phone's clock, so a
+  // phone running 10 minutes fast showed a live turn's text at once.
+  it("times the quiet on the phone's clock, whatever the server's times say", () => {
+    const stuck = stuckTurn();
+    const server = lastActivity(stuck);
+    for (const skew of [10 * 60_000, -10 * 60_000, 0]) {
+      const event = server + skew;
+      const soon = batchReplies(stuck, { nowMs: event + 1_000, lastEventAtMs: event });
+      expect(soon.hidden.has("a"), `skew ${String(skew)}`).toBe(true);
+      expect(soon.revealAt, `skew ${String(skew)}`).toBe(event + QUIET_RUN_REVEAL_MS);
+      const quiet = batchReplies(stuck, {
+        nowMs: event + QUIET_RUN_REVEAL_MS,
+        lastEventAtMs: event,
+      });
+      expect(quiet.hidden.has("a"), `skew ${String(skew)}`).toBe(false);
+    }
   });
 
   it("keeps waiting while a step runs, text is still being written, or the turn waits on the owner", () => {
@@ -603,7 +672,8 @@ describe("replies in one go: a turn that never settles", () => {
       ]),
     );
     for (const value of [stepRunning, writing]) {
-      const batched = batchReplies(value, lastActivity(value) + hour);
+      const event = lastActivity(value);
+      const batched = batchReplies(value, { nowMs: event + hour, lastEventAtMs: event });
       expect(batched.hidden.has("a")).toBe(true);
       expect(batched.revealAt).toBeNull();
     }

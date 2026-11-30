@@ -1,8 +1,8 @@
 import {
   NOTE_LINE_READ_MAX_CHARS,
   PROGRESS_NOTE_HIDDEN,
-  capMaskInput,
   hideSecretLikeRuns,
+  maskWithin,
   plainLine,
 } from "./personalProgressNote.ts";
 
@@ -74,13 +74,17 @@ export function liveStatusText(
 ): string | null {
   if (typeof raw !== "string") return null;
   for (const candidate of raw.split(/\r?\n/)) {
-    const reduced = hideSecretLikeRuns(
-      plainLine(capMaskInput(candidate, NOTE_LINE_READ_MAX_CHARS))
-        .replace(LINK, linkHost)
-        .replace(EMAIL, PROGRESS_NOTE_HIDDEN)
-        .replace(PATH_LIKE, pathTail),
+    // A long line is masked, then cut (`maskWithin`): a cut made first can leave a secret's
+    // quote open, and no pattern takes an open quote.
+    const reduced = maskWithin(candidate, NOTE_LINE_READ_MAX_CHARS, (part) =>
+      hideSecretLikeRuns(
+        plainLine(part)
+          .replace(LINK, linkHost)
+          .replace(EMAIL, PROGRESS_NOTE_HIDDEN)
+          .replace(PATH_LIKE, pathTail),
+      ),
     ).trim();
-    if (reduced.length === 0 || reduced === PROGRESS_NOTE_HIDDEN) continue;
+    if (reduced.length === 0 || reduced === PROGRESS_NOTE_HIDDEN || reduced === "…") continue;
     return clip(reduced, max);
   }
   return null;
@@ -142,39 +146,6 @@ export const REPLY_TOOL_STEP_TYPES: ReadonlyArray<string> = [
   "web_search",
   "subagent",
 ];
-
-/**
- * Bookkeeping tools: steps that show the owner nothing (a note, a memory, a ping, a to-do list).
- * One of these after the answer ("Here is the fix… [update_work_record] Saved.") does not end
- * the answer: the answer starts after the last step that is not one of these. Bare names; a
- * provider's `mcp__server__name` or `server.name` form and any case or `_`/`-` spelling match.
- */
-export const REPLY_BOOKKEEPING_TOOLS: ReadonlyArray<string> = [
-  "update_work_record",
-  "save_memory",
-  "forget_memory",
-  "update_project",
-  "notify_user",
-  "cast_vote",
-  "todo_write",
-  "update_plan",
-];
-
-const normalToolName = (name: string): string => name.toLowerCase().replaceAll(/[\s_-]/gu, "");
-
-const BOOKKEEPING_NAMES: ReadonlySet<string> = new Set(REPLY_BOOKKEEPING_TOOLS.map(normalToolName));
-
-/** True for a tool in `REPLY_BOOKKEEPING_TOOLS`, by its bare name. */
-export function isReplyBookkeepingTool(toolName: string | null | undefined): boolean {
-  if (typeof toolName !== "string") return false;
-  const trimmed = toolName.trim();
-  const bare = trimmed.startsWith("mcp__")
-    ? trimmed.split("__").slice(2).join("__")
-    : /^[a-z0-9_-]+\.[a-z0-9_]+$/iu.test(trimmed)
-      ? trimmed.slice(trimmed.indexOf(".") + 1)
-      : trimmed;
-  return BOOKKEEPING_NAMES.has(normalToolName(bare));
-}
 
 /** Turn items that wait on the owner: the text before one shows with its card. */
 export const REPLY_OWNER_WAIT_TYPES: ReadonlyArray<string> = [

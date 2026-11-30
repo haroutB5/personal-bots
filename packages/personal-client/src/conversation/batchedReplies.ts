@@ -2,13 +2,13 @@ import {
   LIVE_STATUS_STEP_TYPES,
   REPLY_OWNER_WAIT_TYPES,
   REPLY_TOOL_STEP_TYPES,
-  isReplyBookkeepingTool,
   liveReplyLine,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import { resolveT3McpServerToolName } from "@t3tools/shared/t3McpToolPresentation";
 import * as DateTime from "effect/DateTime";
 
 /**
@@ -25,7 +25,8 @@ export interface BatchedReplies {
   /** The hidden messages said between steps (or so far, while live): the steps view's lines. */
   readonly said: ReadonlySet<string>;
   /**
-   * When a quiet live turn's text would show (epoch ms), so a screen can look again then;
+   * When a quiet live turn's text would show (epoch ms, on the `QuietClock`'s clock), so a
+   * screen can look again then;
    * null when no turn is waiting to go quiet.
    */
   readonly revealAt: number | null;
@@ -67,6 +68,37 @@ function itemMillis(item: OrchestrationV2TurnItem): number {
   return DateTime.toEpochMillis(item.startedAt ?? item.updatedAt);
 }
 
+/**
+ * Our server's tools that show the owner nothing: one after the answer does not end it. Any
+ * provider's spelling of our server counts (`mcp__t3-code__x`, `t3-code.x`, `t3-code_x`);
+ * another server's tool of the same name (`mcp__linear__update_project`) does not.
+ */
+export const REPLY_BOOKKEEPING_TOOLS: ReadonlyArray<string> = [
+  "update_work_record",
+  "save_memory",
+  "forget_memory",
+  "update_project",
+  "notify_user",
+  "cast_vote",
+];
+
+/** The providers' own to-do lists (Claude's TodoWrite, Codex's update_plan), by bare name only. */
+export const REPLY_BOOKKEEPING_BUILTINS: ReadonlyArray<string> = ["TodoWrite", "update_plan"];
+
+const BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set(REPLY_BOOKKEEPING_TOOLS);
+const builtinName = (name: string): string => name.toLowerCase().replaceAll(/[\s_-]/gu, "");
+const BOOKKEEPING_BUILTINS: ReadonlySet<string> = new Set(
+  REPLY_BOOKKEEPING_BUILTINS.map(builtinName),
+);
+
+/** True for one of our server's bookkeeping tools, or a provider's own to-do list. */
+export function isReplyBookkeepingTool(toolName: string | null | undefined): boolean {
+  if (typeof toolName !== "string") return false;
+  const trimmed = toolName.trim();
+  if (BOOKKEEPING_BUILTINS.has(builtinName(trimmed))) return true;
+  return resolveT3McpServerToolName(trimmed, BOOKKEEPING_TOOLS) !== null;
+}
+
 /** A tool step that ends the text before it; bookkeeping tools (a note, a memory) do not. */
 function isAnswerBreak(item: OrchestrationV2TurnItem): boolean {
   if (!REPLY_TOOL_STEP_TYPES.includes(item.type)) return false;
@@ -77,8 +109,6 @@ interface RunMarks {
   /** The run's answer-ending tool steps and owner waits, by position. */
   readonly tools: ProjectedRow[];
   readonly waits: ProjectedRow[];
-  /** Newest change to any of the run's rows (epoch ms). */
-  lastActivity: number;
   /** A step of the run is pending or running, or a message row is still being written. */
   busy: boolean;
 }
@@ -120,12 +150,22 @@ function finishedBefore(tool: ProjectedRow, wait: ProjectedRow): boolean {
 }
 
 /**
+ * The phone's own clock for the quiet-turn rule: both times are the phone's (epoch ms), so a
+ * phone whose clock runs fast or slow against the server's still waits the full quiet time.
+ */
+export interface QuietClock {
+  readonly nowMs: number;
+  /** When the chat last received an event (a new projection). */
+  readonly lastEventAtMs: number;
+}
+
+/**
  * Which assistant messages the chat leaves out, and which of those are in-between lines.
- * `nowMs` dates the quiet-turn rule; without it a live turn's text stays hidden.
+ * `clock` dates the quiet-turn rule; without it a live turn's text stays hidden.
  */
 export function batchReplies(
   projection: OrchestrationV2ThreadProjection,
-  nowMs?: number,
+  clock?: QuietClock,
 ): BatchedReplies {
   const runs = new Map<string, OrchestrationV2Run>();
   for (const run of projection.runs) runs.set(run.id, run);
@@ -134,7 +174,7 @@ export function batchReplies(
   const markOf = (runId: string): RunMarks => {
     let mark = marks.get(runId);
     if (mark === undefined) {
-      mark = { tools: [], waits: [], lastActivity: 0, busy: false };
+      mark = { tools: [], waits: [], busy: false };
       marks.set(runId, mark);
     }
     return mark;
@@ -149,7 +189,6 @@ export function batchReplies(
     }
     if (item.runId === null) continue;
     const mark = markOf(item.runId);
-    mark.lastActivity = Math.max(mark.lastActivity, DateTime.toEpochMillis(item.updatedAt));
     if (isUnsettled(item.status) || (item.type === "assistant_message" && item.streaming)) {
       mark.busy = true;
     }
@@ -178,7 +217,7 @@ export function batchReplies(
   let revealAt: number | null = null;
   for (const [runId, messages] of byRun) {
     const run = runs.get(runId)!;
-    const mark = marks.get(runId) ?? { tools: [], waits: [], lastActivity: 0, busy: false };
+    const mark = marks.get(runId) ?? { tools: [], waits: [], busy: false };
     const byPosition = (a: ProjectedRow, b: ProjectedRow) => a.position - b.position;
     const tools = mark.tools.toSorted(byPosition);
     // Text said since the last step that finished before a question or approval shows with
@@ -198,16 +237,17 @@ export function batchReplies(
     const pending = messages.filter((message) => !withCard(message));
     if (pending.length === 0) continue;
     if (isLive(run.status)) {
-      const quietSince = Math.max(
-        mark.lastActivity,
-        ...messages.map((message) => DateTime.toEpochMillis(message.updatedAt)),
-      );
+      // Quiet is timed on the phone's clock from the chat's last event, never against the
+      // server's times: a phone running fast would show the text early.
       const canGoQuiet =
         run.status === "running" && !mark.busy && !messages.some((message) => message.streaming);
-      const quiet = canGoQuiet && nowMs !== undefined && nowMs - quietSince >= QUIET_RUN_REVEAL_MS;
+      const quiet =
+        canGoQuiet &&
+        clock !== undefined &&
+        clock.nowMs - clock.lastEventAtMs >= QUIET_RUN_REVEAL_MS;
       if (!quiet) {
-        if (canGoQuiet) {
-          const at = quietSince + QUIET_RUN_REVEAL_MS;
+        if (canGoQuiet && clock !== undefined) {
+          const at = clock.lastEventAtMs + QUIET_RUN_REVEAL_MS;
           revealAt = revealAt === null ? at : Math.min(revealAt, at);
         }
         for (const message of pending) {

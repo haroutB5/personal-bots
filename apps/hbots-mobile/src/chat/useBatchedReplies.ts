@@ -6,21 +6,37 @@ import {
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import { useEffect, useMemo, useState } from "react";
 
+// When this phone first saw each projection: one per event, so its time is the chat's last event.
+const firstSeenAt = new WeakMap<object, number>();
+
+function receivedAtMs(projection: object): number {
+  const seen = firstSeenAt.get(projection);
+  if (seen !== undefined) return seen;
+  const now = Date.now();
+  firstSeenAt.set(projection, now);
+  return now;
+}
+
 /**
- * Replies in one go for a chat screen: what the chat leaves out. The clock is read on mount
- * and again when a quiet live turn is due to show its text (one timer, none otherwise).
+ * Replies in one go for a chat screen: what the chat leaves out. Quiet is timed on the phone's
+ * own clock from the chat's last event (a new projection), never against server times, so a
+ * phone whose clock runs fast does not show a live turn's text early. One timer at most.
  */
 export function useBatchedReplies(
   projection: OrchestrationV2ThreadProjection | null,
   repliesStreamed: boolean,
 ): BatchedReplies {
+  const lastEventAtMs = projection === null ? 0 : receivedAtMs(projection);
   const [checkedAt, setCheckedAt] = useState(() => Date.now());
   const batched = useMemo(
     () =>
       repliesStreamed || projection === null
         ? NO_BATCHED_REPLIES
-        : batchReplies(projection, checkedAt),
-    [repliesStreamed, projection, checkedAt],
+        : batchReplies(projection, {
+            nowMs: Math.max(checkedAt, lastEventAtMs),
+            lastEventAtMs,
+          }),
+    [repliesStreamed, projection, checkedAt, lastEventAtMs],
   );
   const revealAt = batched.revealAt;
   useEffect(() => {

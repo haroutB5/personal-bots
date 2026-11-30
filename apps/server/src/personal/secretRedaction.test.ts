@@ -3,12 +3,13 @@ import * as NodeCrypto from "node:crypto";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  MASK_CUT_MARGIN_CHARS,
   MASK_INPUT_MAX_CHARS,
-  capMaskInput,
   hideSecretLikeRuns,
   liveStatusLine,
   liveStatusText,
   maskCommandText,
+  maskWithin,
   progressNoteFromReasoning,
   progressNoteFromToolTitle,
 } from "@t3tools/contracts";
@@ -113,6 +114,23 @@ const LEAKS: ReadonlyArray<readonly [name: string, text: string, secret: string]
   ["-H x-auth", 'curl -H "x-auth: xauth4" https://api.example', "xauth4"],
   ["-H x-auth with a scheme", 'curl -H "X-Auth: Token xauth5" https://api.example', "xauth5"],
   ["-H x-api-key", "curl -H 'x-api-key: xkey6' https://api.example", "xkey6"],
+  // Review of 5d5189a49a8a (item 5): header names read part by part.
+  ["-H api-key", 'curl -H "Api-Key: apik7" https://api.example', "apik7"],
+  ["-H x-auth-token", 'curl -H "X-Auth-Token: xat8" https://api.example', "xat8"],
+  ["-H x-goog-api-key", "curl -H 'X-Goog-Api-Key: goog9' https://api.example", "goog9"],
+  ["-H x-amz-security-token", 'curl -H "x-amz-security-token: amz10" x', "amz10"],
+  ["-H x-hub-signature-256", 'curl -H "X-Hub-Signature-256: sha256=hub11" x', "hub11"],
+  ["-H proxy-authorization", 'curl -H "Proxy-Authorization: Basic pxy12" x', "pxy12"],
+  ["-H cookie", 'curl -H "Cookie: sid=ck13; theme=dark" https://x.example', "ck13"],
+  // The Authorization rule takes one word; the header rule runs first and takes them all.
+  [
+    "-H authorization, a value with spaces",
+    'curl -H "Authorization: Bearer one two3 three4" https://x.example',
+    "two3",
+  ],
+  ["an .npmrc _auth=", "echo //npm.example/:_auth=npmau14 >> .npmrc", "npmau14"],
+  ["npm_config__auth=", "npm_config__auth=npmau15 npm publish", "npmau15"],
+  ["a line-start _auth=", "_auth=npmau16", "npmau16"],
   ["ssh-keygen -N", "ssh-keygen -t ed25519 -N sshkpw1 -f ~/.ssh/ci", "sshkpw1"],
   ["ssh-keygen -P (old passphrase)", "ssh-keygen -p -P oldkpw2 -N newkpw3 -f k", "oldkpw2"],
   ["ssh-keygen -N, the new one", "ssh-keygen -p -P oldkpw2 -N newkpw3 -f k", "newkpw3"],
@@ -162,6 +180,12 @@ const READABLE: ReadonlyArray<readonly [name: string, text: string]> = [
   ["mongosh with no password", "mongosh mongodb://db.example/app --quiet"],
   ["openssl with a key file", "openssl x509 -in cert.pem -noout -subject"],
   ["lftp without a user", "lftp sftp://files.example"],
+  // Review of 5d5189a49a8a (item 5): only a credential header's value is hidden.
+  ["a keyboard header", 'curl -H "x-keyboard-layout: us" https://api.example'],
+  ["a request id header", "curl -H 'X-Request-Id: 42' -H 'Accept: application/json' x"],
+  ["a cache key header with key inside a word", 'curl -H "X-Monkey-Business: yes" x'],
+  ["a property named _auth in code", "config._auth = value"],
+  ["a private _auth field", "this._auth = makeAuth(options)"],
 ];
 
 /** Ordinary words that must read the same after masking. */
@@ -290,16 +314,26 @@ describe("secret redaction table (1.67.73)", () => {
     expect(performance.now() - started).toBeLessThan(500);
   });
 
-  it("cuts a huge text before masking it, dropping the word the cut lands in", () => {
+  it("cuts a huge text after masking it, dropping the word the cut lands in", () => {
     const secret = `GH${"x".repeat(30)}`;
     const text = `${"word ".repeat(10)}${secret}`;
-    const cut = capMaskInput(text, 60);
+    const cut = maskWithin(text, 60, maskCommandText);
     expect(cut).toBe(`${"word ".repeat(10).trimEnd()}…`);
     expect(cut).not.toContain("GH");
-    expect(capMaskInput("short", 60)).toBe("short");
+    expect(maskWithin("short", 60, maskCommandText)).toBe("short");
     expect(maskCommandText("a".repeat(MASK_INPUT_MAX_CHARS + 10)).length).toBeLessThanOrEqual(
       MASK_INPUT_MAX_CHARS,
     );
+  });
+
+  // Without the open-quote check the margin alone would show a quoted secret longer than it.
+  it("masks past the cut, and cuts back to before a quote still open where reading stops", () => {
+    const pad = `${"word ".repeat(10)}`;
+    const seen = maskWithin(`${pad}PASSWORD="two words" ok then more`, 70, maskCommandText);
+    expect(seen).toBe(`${pad}[hidden] ok then…`);
+    const long = `"${"plum ".repeat(MASK_CUT_MARGIN_CHARS)}"`;
+    expect(maskWithin(`${pad}PASSWORD=${long}`, 60, maskCommandText)).toBe(`${pad.trimEnd()}…`);
+    expect(maskWithin(`${pad}echo ${long}`, 70, maskCommandText)).toBe(`${pad}echo "plum plum…`);
   });
 
   // A list of fields masked one by one keeps every field whole (a limit is never an index).

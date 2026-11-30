@@ -1,4 +1,5 @@
 import {
+  toolApprovalCutLine,
   toolApprovalLabel,
   toolApprovalPreview,
   type ToolApprovalCardItem,
@@ -35,6 +36,7 @@ export function ToolApprovalCard({
   const label = toolApprovalLabel(card);
   const preview = card.detail === null ? null : toolApprovalPreview(card.detail, expanded);
   const long = card.detail !== null && toolApprovalPreview(card.detail, false).truncated;
+  const cutLine = toolApprovalCutLine(card);
 
   const decide = async (decision: Decision) => {
     if (context.environmentId === null || responding !== null) return;
@@ -77,6 +79,11 @@ export function ToolApprovalCard({
         >
           <Text style={styles.toggle}>{expanded ? "Show less" : "Show all"}</Text>
         </Pressable>
+      ) : null}
+      {cutLine !== null ? (
+        <Text style={cardStyles.secondary} testID="tool-approval-cut">
+          {cutLine}
+        </Text>
       ) : null}
       {card.reason !== null ? <Text style={cardStyles.secondary}>{card.reason}</Text> : null}
       {!card.answerable ? (

@@ -176,6 +176,13 @@ function hideHtpasswdPassword(command: string): string {
   return command;
 }
 
+/**
+ * One part of a header name (between `-`) that says the header carries a credential:
+ * Authorization, Proxy-Authorization, Cookie, X-Api-Key, Api-Key, X-Auth-Token, X-Auth,
+ * X-Amz-Security-Token, X-Hub-Signature-256, X-Session-Id. A whole part, never a piece of one.
+ */
+const HEADER_SECRET_PART = String.raw`(?:authorization|auth|authtoken|token|secret|password|passwd|pass|apikey|key|session|sessionid|signature|credentials?|cookie)`;
+
 /** Where a command's words run on: up to the next `;`, `&`, `|` or line, 200 at most. */
 const SAME_COMMAND = String.raw`[^\n;&|]{0,200}?`;
 
@@ -189,6 +196,17 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
   // short), so a long dotted run is read once, not again from each of its letters.
   {
     pattern: /(?<keep>(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/?#@'"`<>]+(?=@)/gi,
+    keepPrefix: true,
+  },
+  // A header given to curl or wget whose name is a credential's: the whole value up to the
+  // closing quote, since one can hold spaces (-H "Authorization: Bearer x"). Before the
+  // Authorization rule, which takes one word. The name is read part by part (between `-`),
+  // and one part must be a credential word, so -H "x-keyboard-layout: us" stays readable.
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])(?:-H|--header)\s*(?<q>["'])\s*(?:[A-Za-z0-9]+-){0,8}?${HEADER_SECRET_PART}(?:-[A-Za-z0-9]+){0,8}\s*:\s*)[^"'\n]*(?=\k<q>)`,
+      "gi",
+    ),
     keepPrefix: true,
   },
   // An Authorization header with its scheme: "Authorization: Basic dXNlcjpwYXNz".
@@ -210,15 +228,6 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
       String.raw`\b(?:[Bb]asic|BASIC)\s+${tokenish(BASIC_CHARS)}[${BASIC_CHARS}]{4,}={0,2}`,
       "g",
     ),
-  },
-  // A header given to curl or wget whose name says it carries a credential: the whole value
-  // up to the closing quote, since one can hold spaces (-H "X-Auth: Bearer x").
-  {
-    pattern: new RegExp(
-      String.raw`(?<keep>(?<![\w-])(?:-H|--header)\s*(?<q>["'])\s*(?:x-[A-Za-z0-9-]{0,64}?(?:auth|key|token|secret|session|signature|passw(?:or)?d)[A-Za-z0-9-]{0,64}|(?:proxy-)?authorization|cookie)\s*:\s*)[^"'\n]*(?=\k<q>)`,
-      "gi",
-    ),
-    keepPrefix: true,
   },
   // openssl's pass phrase: -pass pass:x, -passin pass:x, -passout pass:x, and -k x.
   {
@@ -262,7 +271,8 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
     pattern: /(?<![\w-])htpasswd(?:[ \t]+[^\s;&|]+){1,12}/g,
     rewrite: hideHtpasswdPassword,
   },
-  // npm's registry auth: npm config set //host/:_authToken x, and _authToken=x in an .npmrc.
+  // npm's registry auth: npm config set //host/:_authToken x, and _authToken=x in an .npmrc
+  // (//host/:_auth=x, npm_config__auth=x). Not a property in code: config._auth = value.
   {
     pattern: new RegExp(
       String.raw`(?<keep>(?<![\w-])(?:npm|pnpm|yarn)\s+config\s+set\s+[^\s=]{0,256}?(?<![A-Za-z0-9])_(?:authToken|auth|password)\s+)(?!-)${VALUE}`,
@@ -272,7 +282,7 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
   },
   {
     pattern: new RegExp(
-      String.raw`(?<keep>(?<![A-Za-z0-9])_(?:authToken|auth|password)\s*=\s*)${VALUE}`,
+      String.raw`(?<keep>(?<![A-Za-z0-9.])_(?:authToken|auth|password)\s*=\s*)${VALUE}`,
       "gi",
     ),
     keepPrefix: true,
@@ -413,23 +423,54 @@ export const NOTE_LINE_READ_MAX_CHARS = 2_000;
  * an index as the limit.
  */
 export interface MaskOptions {
-  /** Characters read; more is cut first (`capMaskInput`). Default `MASK_INPUT_MAX_CHARS`. */
+  /** Characters shown; a longer text is cut (`maskWithin`). Default `MASK_INPUT_MAX_CHARS`. */
   readonly max?: number | undefined;
 }
 
-/** The longest text one mask reads; a longer one is cut first (see `capMaskInput`). */
+/** The longest text one mask shows; a longer one is cut (see `maskWithin`). */
 export const MASK_INPUT_MAX_CHARS = 20_000;
 
+/** How far past a cut a mask reads, so a secret the cut lands in is seen whole. */
+export const MASK_CUT_MARGIN_CHARS = 512;
+
+/** Endings tried where reading stops: a quote still open there may hold a secret. */
+const OPEN_QUOTE_ENDINGS = ['"', "'"] as const;
+
+const isSpace = (code: number) => code === 32 || code === 10 || code === 9 || code === 13;
+
 /**
- * `text` cut to `max` characters before it is masked, so no pattern reads more than that.
- * The cut drops the word it lands in (a secret cut short could no longer look like one)
- * and ends in "…".
+ * `mask(text)`, cut to `max` characters, such that no cut can show a secret. The mask runs
+ * first, on the text up to a little past the cut (`MASK_CUT_MARGIN_CHARS`), so a secret the
+ * cut lands in is seen whole and hidden; then the masked text is cut. A quoted value longer
+ * than that margin is still open where reading stops (`PASSWORD="correct horse…`), and no
+ * pattern takes an open quote: so the cut keeps only what masks the same way however that
+ * quote would end, which cuts back to before a secret's quote. The word the cut lands in goes
+ * too, and the text ends in "…". Costs three masks of `max` plus the margin, and only for a
+ * text longer than `max`.
+ *
+ * Every cut of text that a mask then reads goes through here: a cut made before masking
+ * (review of 5d5189a49a8a) left `{"password": "correct horse…` with an open quote that no
+ * pattern matched, so it showed.
  */
-export function capMaskInput(text: string, max: number = MASK_INPUT_MAX_CHARS): string {
-  if (text.length <= max) return text;
-  const head = text.slice(0, Math.max(0, max - 1));
-  const lastSpace = Math.max(head.lastIndexOf(" "), head.lastIndexOf("\n"), head.lastIndexOf("\t"));
-  return `${lastSpace < 0 ? "" : head.slice(0, lastSpace).trimEnd()}…`;
+export function maskWithin(text: string, max: number, mask: (window: string) => string): string {
+  if (text.length <= max) return mask(text);
+  const window = text.slice(0, max + MASK_CUT_MARGIN_CHARS);
+  const masked = mask(window);
+  let same = Math.min(Math.max(0, max - 1), masked.length);
+  for (const ending of OPEN_QUOTE_ENDINGS) {
+    const closed = mask(window + ending);
+    let at = 0;
+    while (at < same && masked.charCodeAt(at) === closed.charCodeAt(at)) at += 1;
+    same = at;
+  }
+  // The word the cut lands in goes; one that ends right at the cut stays. At the end of the
+  // masked text the cut is where reading stopped, inside the text's next word or not.
+  const next = same < masked.length ? masked.charCodeAt(same) : text.charCodeAt(window.length);
+  let end = same;
+  if (!Number.isNaN(next) && !isSpace(next)) {
+    while (end > 0 && !isSpace(masked.charCodeAt(end - 1))) end -= 1;
+  }
+  return `${masked.slice(0, end).trimEnd()}…`;
 }
 
 /** The marker a hidden run is replaced with. */
@@ -437,17 +478,17 @@ export const PROGRESS_NOTE_HIDDEN = HIDDEN;
 
 /** `text` with every credential-looking run replaced by "[hidden]". */
 export function hideSecretLikeRuns(text: string, options: MaskOptions = {}): string {
-  return redact(capMaskInput(text, options.max));
+  return maskWithin(text, options.max ?? MASK_INPUT_MAX_CHARS, redact);
 }
 
 /**
  * A command or tool input as the phone may show it (the chat's work row, a tool step, an
  * approval card): word for word, except that every credential-looking run is "[hidden]".
  * Paths and hosts stay, so the owner can still read what runs. Text past `options.max`
- * characters is cut first, so a huge input costs no more than that to mask.
+ * characters is cut (`maskWithin`), so a huge input costs little more than that to mask.
  */
 export function maskCommandText(text: string, options: MaskOptions = {}): string {
-  return redact(capMaskInput(text, options.max));
+  return maskWithin(text, options.max ?? MASK_INPUT_MAX_CHARS, redact);
 }
 
 function clip(line: string, max: number): string {
@@ -458,9 +499,9 @@ function clip(line: string, max: number): string {
 /** One line as a note: plain, redacted, clipped; null when nothing readable is left. */
 function noteFromLine(raw: string, max: number): string | null {
   if (FENCE_OR_RULE.test(raw.trim())) return null;
-  // A note is one short line: a long line is cut before it is read.
-  const line = redact(plainLine(capMaskInput(raw, NOTE_LINE_READ_MAX_CHARS)));
-  return line.length > 0 && line !== HIDDEN ? clip(line, max) : null;
+  // A note is one short line: a long line is masked, then cut, never cut and then masked.
+  const line = maskWithin(raw, NOTE_LINE_READ_MAX_CHARS, (part) => redact(plainLine(part)));
+  return line.length > 0 && line !== HIDDEN && line !== "…" ? clip(line, max) : null;
 }
 
 /**

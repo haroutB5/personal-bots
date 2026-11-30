@@ -777,3 +777,37 @@ describe("runLiveStatus", () => {
     expect(line).toBe("Running: Read id_ed25519");
   });
 });
+
+// Review of 5d5189a49a8a (item 1): a work row was cut before it was masked, so a cut inside a
+// quoted secret showed its first words. The row's 4,000-character cut, landing on each
+// character of the value in turn.
+describe("a work row never shows a secret its cut lands in", () => {
+  const value = "zebrafjord quillmoss tarnwhistle";
+  const pieces = ["zeb", "qui", "tar"];
+  const rowCut = 4_000;
+  const label = (input: string, kind: "command" | "thinking") => {
+    const step =
+      kind === "command" ? command("c", input, "running") : reasoning("t", input, "running");
+    const work = runWork(projection([run("running")], [step]));
+    if (work.phase !== "working" || work.current === null) return "";
+    return "label" in work.current ? work.current.label : work.current.line;
+  };
+  it.each([
+    ['NAME="value"', 'PASSWORD="'],
+    ["JSON password", '{"password": "'],
+    ["curl -u", 'curl -u "admin:'],
+  ] as const)("%s, as a command and as a thought", (_name, before) => {
+    for (const kind of ["command", "thinking"] as const) {
+      for (let offset = 0; offset <= value.length; offset += 1) {
+        const pad = rowCut - 1 - before.length - offset;
+        const filler = `${"word ".repeat(Math.ceil(pad / 5)).slice(0, pad - 1)} `;
+        const shown = label(`${filler}${before}${value}" ok${" tail".repeat(5_000)}`, kind);
+        expect(shown.length, `${kind} ${String(offset)}`).toBeGreaterThan(rowCut - 200);
+        expect(
+          pieces.filter((piece) => shown.includes(piece)),
+          `${kind} ${String(offset)}`,
+        ).toEqual([]);
+      }
+    }
+  });
+});

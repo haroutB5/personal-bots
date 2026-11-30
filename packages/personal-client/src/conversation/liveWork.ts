@@ -3,8 +3,8 @@ import {
   liveStatusLine,
   liveStatusText,
   MASK_INPUT_MAX_CHARS,
-  capMaskInput,
   maskCommandText,
+  maskWithin,
   orchestrationV2RunWorkStartedAt,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -220,19 +220,19 @@ function stepForItem(item: OrchestrationV2TurnItem): WorkStep | null {
   switch (item.type) {
     case "reasoning": {
       // A thought accumulates for the whole turn: only its start is read.
-      const line = maskCommandText(liveThoughtLine(capMaskInput(item.text)), {
-        max: WORK_ROW_MAX_CHARS,
-      });
+      const line = maskWithin(item.text, MASK_INPUT_MAX_CHARS, (part) =>
+        maskCommandText(liveThoughtLine(part), { max: WORK_ROW_MAX_CHARS }),
+      );
       return isPlaceholderLine(line)
         ? null
         : { kind: "thinking", id: item.id, line, status: stepStatus(item.status) };
     }
     case "command_execution": {
       // Word for word, but never a credential: the row shows `GH_TOKEN=[hidden] gh pr list`.
-      // Capped before it is read: a 60 KB heredoc costs no more than a page of text.
-      const label = maskCommandText(
-        commandStepLabel(capMaskInput(item.input, MASK_INPUT_MAX_CHARS)),
-        { max: WORK_ROW_MAX_CHARS },
+      // Masked, then cut (`maskWithin`): a 60 KB heredoc costs little more than 20 KB of text,
+      // and the cut never leaves a secret's quote open.
+      const label = maskWithin(item.input, MASK_INPUT_MAX_CHARS, (part) =>
+        maskCommandText(commandStepLabel(part), { max: WORK_ROW_MAX_CHARS }),
       );
       return isPlaceholderLine(label)
         ? null

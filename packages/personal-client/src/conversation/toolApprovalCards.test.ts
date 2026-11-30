@@ -14,7 +14,9 @@ import { describe, expect, it } from "vite-plus/test";
 import { placeToolApprovalCards, type ConversationItem } from "./conversationModel.ts";
 import {
   deriveToolApprovalCards,
+  TOOL_APPROVAL_DETAIL_MAX_CHARS,
   TOOL_APPROVAL_PREVIEW_CHARS,
+  toolApprovalCutLine,
   toolApprovalLabel,
   toolApprovalPreview,
 } from "./toolApprovalCards.ts";
@@ -83,6 +85,7 @@ describe("deriveToolApprovalCards", () => {
         requestKind: "command",
         detail: "pgrep -a 'qemu-system|netsimd'; echo exit=$?",
         reason: "Unsure",
+        detailCutChars: 0,
         appName: null,
         answerable: true,
         supportsFeedback: true,
@@ -114,6 +117,44 @@ describe("deriveToolApprovalCards", () => {
       path,
       `${diff} && mysql -p[hidden] -e 'x' && echo [hidden]`,
     ]);
+  });
+
+  // Review of 5d5189a49a8a (item 4): a command past 20,000 characters was cut with no word of
+  // it, so the owner approved a command they could not read to its end.
+  it("keeps the whole masked command, a long one too", () => {
+    const body = Array.from({ length: 1_500 }, (_, index) => `echo step-${String(index)};`).join(
+      " ",
+    );
+    const command = `${body} curl -u admin:adm1npw https://x.example`;
+    expect(command.length).toBeGreaterThan(20_000);
+    const [card] = deriveToolApprovalCards({
+      runtimeRequests: [request("r1")],
+      turnItems: [approvalItem("r1", command, "Unsure")],
+    });
+    expect(card?.detail).toBe(`${body} curl -u [hidden] https://x.example`);
+    expect(card?.detailCutChars).toBe(0);
+    expect(toolApprovalCutLine(card!)).toBeNull();
+    expect(toolApprovalPreview(card!.detail!, true).text).toBe(card?.detail);
+  });
+
+  it("says how much of a command too long to read it leaves out", () => {
+    const extra = 51_234;
+    const command =
+      `${"ls -la /tmp && ".repeat(Math.ceil((TOOL_APPROVAL_DETAIL_MAX_CHARS + extra) / 15))}`.slice(
+        0,
+        TOOL_APPROVAL_DETAIL_MAX_CHARS + extra,
+      );
+    const [card] = deriveToolApprovalCards({
+      runtimeRequests: [request("r1")],
+      turnItems: [approvalItem("r1", command.trim(), "Unsure")],
+    });
+    const cut = command.trim().length - TOOL_APPROVAL_DETAIL_MAX_CHARS;
+    expect(card?.detailCutChars).toBe(cut);
+    expect(card!.detail!.length).toBeLessThanOrEqual(TOOL_APPROVAL_DETAIL_MAX_CHARS);
+    expect(card!.detail!.endsWith("…")).toBe(true);
+    expect(toolApprovalCutLine(card!)).toBe(
+      `Command cut: ${cut.toLocaleString("en-US")} more characters not shown`,
+    );
   });
 
   it("drops the card once the request resolves in any way", () => {
