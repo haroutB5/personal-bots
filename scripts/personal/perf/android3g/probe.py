@@ -255,8 +255,9 @@ class Probe:
         return self.window(res, t0p)
 
     def live_line(self, s, words):
-        """The chat header's live line (replies in one go, 1.67.73): drawn above the composer, its text or label holds the words."""
-        return next((x for x in s.nodes if s.drawn(x) and (words in x.text or words in x.desc) and x.text != words), None)
+        """The chat header's status line ("<state> · <live line>", replies in one go, 1.67.73) holding the words. Only the
+        header at the top of the screen: an older turn's text still in the chat must not count (runs 2+ matched it in 0.11 s)."""
+        return next((x for x in s.nodes if s.drawn(x) and " · " in x.text and words in x.text and x.box[3] <= s.height * 0.2), None)
 
     def send(self, n):
         """In the open chat, send SLOW4 m<n>: ends when the bot's first words ("Working on the slow job.") show, as a bubble
