@@ -419,6 +419,7 @@ function Shell({ props }: { readonly props: AppShellProps }) {
                   onEditBot={(botId) => navigation.navigate("BotEdit", { botId })}
                   onOpenRoutine={(routineId) => navigation.navigate("Routine", { routineId })}
                   onOpenComputer={() => navigation.navigate("Tabs", chatComputerTarget())}
+                  onOpenMemory={() => navigation.navigate("Memory")}
                   onOpenSecureScreen={(screen) => openSecureScreen(navigation, screen)}
                 />
               </>

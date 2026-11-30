@@ -152,6 +152,7 @@ export function ChatScreen({
   onEditBot,
   onOpenRoutine,
   onOpenComputer,
+  onOpenMemory,
   onOpenSecureScreen,
 }: {
   readonly native: NativePersonal;
@@ -165,6 +166,8 @@ export function ChatScreen({
   readonly onEditBot: (botId: string) => void;
   readonly onOpenRoutine: (routineId: string) => void;
   readonly onOpenComputer: () => void;
+  /** The Memory screen, where the rules limit is shown in full. */
+  readonly onOpenMemory: () => void;
   /** Opens a new login or API key form, for a secret kept out of a message. */
   readonly onOpenSecureScreen: (screen: SecureScreen) => void;
 }) {
@@ -1097,7 +1100,12 @@ export function ChatScreen({
           </View>
         ) : (
           <>
-            {cards.rulesUsage === null ? null : <RulesUsageCard usage={cards.rulesUsage} />}
+            <RulesUsageCard
+              usage={cards.rulesUsage}
+              threadId={threadId}
+              kv={native.client.ports.kv}
+              onOpenMemory={onOpenMemory}
+            />
             <RiseIn enabled={enteredVia === "chip"} style={styles.riseHost}>
               <MessageList
                 threadId={threadId}
