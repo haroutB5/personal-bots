@@ -1,0 +1,83 @@
+{
+  "about": "Android chat perf budgets (1.67.75), read by chatperf-check.mjs against a chat-perf probe report (verify-hbots-android VERIFY_PROBE=chat-perf, its chat-perf.json). Lab only: laptop emulator FindX9Pro-QA (API 36 x86_64, 1080x2355 at 480 dpi, dark, animations on, swiftshader), a live PERFLIVE150 turn, 24 PERFDOC reports, 5 cycles of open, scroll, back. max = slowest cycle x (1 + headroom), at least slowest + slack; budgets only go down. ui frame times are not budgeted: the emulator's software GPU stalls the main thread (README, Android chat perf).",
+  "machine": "laptop emulator FindX9Pro-QA, perf-run.sh in qa/hbots-16775",
+  "seededFrom": "qa/hbots-16775/perf/rc4-1, rc4-2, rc4-3 (1.67.75 at 3ce09a2885's code)",
+  "metrics": {
+    "open.toNativeMsMedian": {
+      "max": 318.5,
+      "headroom": 0.3,
+      "slack": 30,
+      "observed": [189.0, 175.0, 162.0],
+      "unit": "ms",
+      "what": "tap (input mark) to the native slide starting, median of the cycles",
+      "cycles": "open.toNativeMs"
+    },
+    "open.tapToContentMsMedian": {
+      "max": 500.5,
+      "headroom": 0.3,
+      "slack": 30,
+      "observed": [289.0, 193.0, 213.0],
+      "unit": "ms",
+      "what": "tap to the chat-open line (content committed), median",
+      "cycles": "open.tapToContentMs"
+    },
+    "open.appP99": {
+      "max": 52.3,
+      "headroom": 0.5,
+      "slack": 5,
+      "observed": [34.9, 33.8, 33.5],
+      "unit": "ms",
+      "what": "app work per frame (input+animation+layout) during open, p99"
+    },
+    "back.toNativeMsMedian": {
+      "max": 133.5,
+      "headroom": 0.5,
+      "slack": 30,
+      "observed": [21.0, 21.0, 16.0],
+      "unit": "ms",
+      "what": "Back key to the native slide starting, median",
+      "cycles": "back.toNativeMs"
+    },
+    "back.toFirstFrameMsMedian": {
+      "max": 231.9,
+      "headroom": 0.3,
+      "slack": 30,
+      "observed": [63.4, 60.6, 65.0],
+      "unit": "ms",
+      "what": "Back key to the first frame of the slide, median",
+      "cycles": "back.toFirstFrameMs"
+    },
+    "scroll.appP99": {
+      "max": 24.9,
+      "headroom": 0.5,
+      "slack": 5,
+      "observed": [10.8, 16.6, 9.8],
+      "unit": "ms",
+      "what": "app work per frame while scrolling, p99"
+    },
+    "layout.maxMovePx.statusHeight": {
+      "max": 0,
+      "headroom": 0,
+      "slack": 0,
+      "observed": [0, 0, 0],
+      "unit": "px",
+      "what": "header status height change during the live turn"
+    },
+    "layout.maxMovePx.listTop": {
+      "max": 0,
+      "headroom": 0,
+      "slack": 0,
+      "observed": [0, 0, 0],
+      "unit": "px",
+      "what": "list top move during the live turn"
+    },
+    "layout.maxMovePx.anchorTop": {
+      "max": 0,
+      "headroom": 0,
+      "slack": 0,
+      "observed": [0, 0, 0],
+      "unit": "px",
+      "what": "first text under the header, move during the live turn"
+    }
+  }
+}

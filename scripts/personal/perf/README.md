@@ -252,6 +252,62 @@ Evidence: `qa/hbots-optimise/cold-start/merge/BUILD.md`,
 `qa/hbots-optimise/cold-start/verify/VERIFY-cold-start.md`,
 `qa/hbots-optimise/stream/logs/bundle-trunk.log`.
 
+### Android chat perf (1.67.75)
+
+The chat-perf probe (`VERIFY_PROBE=chat-perf` in verify-hbots-android) seeds
+24 heavy reports into Developer, starts a 150 s live streamed turn
+(`PERFLIVE150`), then runs 5 cycles of open the chat, fling-scroll it, and
+Back out, reading `dumpsys gfxinfo framestats` around each step. It writes
+`chat-perf.json` into the evidence folder. Every number is lab only: laptop
+emulator FindX9Pro-QA (API 36 x86_64, 1080x2355 at 480 dpi, dark, animations
+on, swiftshader, 60 fps so the frame budget is 16.7 ms).
+
+Two per-frame times are reported, and only one is budgeted:
+
+- `app` = DrawStart - HandleInputStart: input, animation (Fabric mounts land
+  here) and layout. This is the app's own work, and it is what the budgets
+  gate.
+- `ui` = SyncQueued - IntendedVsync. On this emulator it also holds
+  RenderThread stalls in eglSwapBuffers (swiftshader); atrace showed a 269 ms
+  `postAndWait` waiting on a 227 ms `eglSwapBuffers`. Spikes of 200 to 330 ms
+  show on 1.67.74 and 1.67.75 alike, so `ui` is reported and not gated.
+
+Stage marks: `toNativeMs` is the tap (or Back key) to the first frame of the
+native slide, `toFirstFrameMs` adds that frame's draw, and `tapToContentMs` is
+the tap to the chat-open line once the content is committed. `layout.maxMovePx`
+is the largest move of the header status, list top and first text under the
+header across the live turn's status changes.
+
+`chatperf-check.mjs` reads `chatperf-budget.json` (same rules as
+`slow3g-check.mjs`: a ceiling, only down, `--ratchet` lowers a beaten budget to
+the slowest cycle plus headroom):
+
+```bash
+node scripts/personal/perf/chatperf-check.mjs --report <evidence>/chat-perf.json
+node scripts/personal/perf/chatperf-check.mjs --report <evidence>/chat-perf.json --ratchet
+```
+
+| Budget                          | max   | 1.67.75 observed (3 runs) | 1.67.74 (ab-base1, ab-base2) |
+| ------------------------------- | ----- | ------------------------- | ---------------------------- |
+| `open.toNativeMsMedian`         | 318.5 | 189, 175, 162             | 615, 593                     |
+| `open.tapToContentMsMedian`     | 500.5 | 289, 193, 213             | 830, 784                     |
+| `open.appP99`                   | 52.3  | 34.9, 33.8, 33.5          | 6.3, 12.0                    |
+| `back.toNativeMsMedian`         | 133.5 | 21, 21, 16                | 261, 121                     |
+| `back.toFirstFrameMsMedian`     | 231.9 | 63.4, 60.6, 65.0          | 284.5, 156.7                 |
+| `scroll.appP99`                 | 24.9  | 10.8, 16.6, 9.8           | 6.3, 8.6                     |
+| `layout.maxMovePx.statusHeight` | 0     | 0, 0, 0                   | 30, 0 (no height change)     |
+| `layout.maxMovePx.listTop`      | 0     | 0, 0, 0                   | 30, 0                        |
+| `layout.maxMovePx.anchorTop`    | 0     | 0, 0, 0                   | 30, 0                        |
+
+`open.appP99` is higher on 1.67.75 by design: the open window renders 8 rows
+before the slide and grows the kept rows back to 24 one per 48 ms after it, so
+the app work moves from one 600 ms stall before the slide into small steps
+after it. The budget keeps those steps from growing. ab-base1 fails 7 budgets
+and ab-base2 fails 2; the three 1.67.75 runs pass all 9. Runner:
+`qa/hbots-16775/perf-run.sh <apk> <tag>` (`VERIFY_PERF_TRACE=1` adds an atrace
+per scroll, `VERIFY_PB_PERF_OFF` passes kill switches). Evidence:
+`qa/hbots-16775/perf/`.
+
 ## Kill switches
 
 Every optimization that changes when work happens is on by default and can be
@@ -295,6 +351,8 @@ unreachable one, leaves everything on. Names live in
 | `android-socket-ping-30s`        | OkHttp pings each WebSocket every 30 s instead of 15 s. OkHttp drops a socket whose pong is not back by the next ping, and on 3G a pong waits behind any big frame still arriving: about 700 KB of backlog at 384 kbit/s killed the chat socket mid-download. A silent link is still noticed within 30 to 60 s, well inside a voice call's 2-minute quiet timer. Set natively at each connect (SocketPing.kt). Off: 15 s for the sockets opened next.                                                                                                                                                                            |
 | `android-cold-connection-gate`   | OkHttp gave every call that started before a host's first connection was up a connection of its own, then kept the first HTTP/2 one and closed the rest after their TLS handshakes: four of them per cold start on 3G (723 B up, about 3 KB down each). The shared client now holds such a call until the other's connection is up, so it takes that one; it goes anyway when the call ahead ends without one, when it is canceled, or after 3 s. WebSocket upgrades, the HTTP/1.1 preconnect, plain HTTP and a host that answered HTTP/1.1 are never held (ColdConnectionGate.kt). Off: every call connects at once, as before. |
 | `android-socket-frame-parts`     | On 3G a big socket frame took 20 s or more to arrive whole, with nothing else getting through, so the phone's 4 s probe and 5 s RPC ping took the busy socket for dead: with a 1.3 MB reply it reconnected every 36 s and fetched the reply again each time. The phone now asks for big frames in 48 KB parts (`frameParts`, as the web app does) and counts each part as a sign of life: the RPC ping allows 15 s of silence, and a late probe is waited for while frames keep arriving (15 s without one, or 120 s in all). Off: whole frames, the 5 s ping and the 4 s probe, as before.                                      |
+| `android-chat-open-window`       | Opening a chat rendered its 24 newest rows before the slide could start: about 320 ms of JS and 270 ms of mounting on a live turn, 660 ms from tap to the slide (emulator). The chat now renders only the rows that cover the screen plus one (`chat/openWindow.ts`, at most 24) and keeps the list window at one screen until the slide ends (`useOpenSettled`), then fills in as before. Off: 24 rows and the full window at once, as before.                                                                                                                                                                                  |
+| `android-native-back`            | Back (key or swipe) went to JS, which popped the chat once its thread was free: 167 ms median on a live turn, often far more. A focused chat now registers its screen with the native `HbotsWindow` module, which pops it through react-native-screens on the UI thread at once; React Navigation follows on `onDismissed`. Anything else (a sheet, the lock screen, a call, a chat that is not the top screen) goes to JS as before. Off: every Back goes to JS, as before.                                                                                                                                                     |
 
 ## Send prep (session prewarm)
 
