@@ -262,10 +262,14 @@ export class PersonalTaskService extends Context.Service<
       readonly taskId: PersonalTaskId;
       readonly patch: WorkRecordPatch;
     }) => Effect.Effect<PersonalTaskWorkRecord, PersonalTasksError>;
-    /** Puts a task without a project into `projectId` and publishes it. A linked task keeps its project. */
+    /**
+     * Puts a task without a project into `projectId` and publishes it. A linked task keeps its
+     * project, unless `replaceClosed` and that project is closed: then it moves.
+     */
     readonly linkProject: (input: {
       readonly taskId: PersonalTaskId;
       readonly projectId: PersonalProjectId;
+      readonly replaceClosed?: boolean;
     }) => Effect.Effect<void, PersonalTasksError>;
     /**
      * The bot's notify_user call for a running task: whether the finished run

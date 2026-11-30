@@ -496,6 +496,61 @@ const make = Effect.gen(function* () {
   });
 
   /**
+   * The tasks update_project was asked to attach: each must be an unfinished
+   * task of a bot on the lead's own team, and not already in another open
+   * goal. Anything else refuses the whole call before it writes.
+   */
+  const tasksToAttach = Effect.fn("BotsToolkit.tasksToAttach")(function* (
+    caller: { readonly botId: PersonalBotId; readonly team: string },
+    name: string,
+    taskIds: ReadonlyArray<PersonalTask["taskId"]>,
+    close: "done" | "dropped" | undefined,
+  ) {
+    const ids = [...new Set(taskIds)];
+    if (ids.length === 0) return [];
+    if (ids.length > 8) return yield* toolError("Attach at most 8 tasks in one call.");
+    if (close !== undefined) {
+      return yield* toolError("Attach tasks to an open goal: leave out taskIds when you close it.");
+    }
+    const open = yield* teamOpenTasks(caller.team);
+    const attach: Array<PersonalTask> = [];
+    for (const taskId of ids) {
+      const task = open.find((entry) => entry.taskId === taskId);
+      if (task === undefined) {
+        const detail = yield* tasks.get({ taskId }).pipe(Effect.option);
+        const bot = Option.isSome(detail)
+          ? (yield* listBots).find((entry) => entry.botId === detail.value.task.botId)
+          : undefined;
+        if (Option.isSome(detail) && bot !== undefined && isBotOnTeam(bot, caller.team)) {
+          return yield* toolError(
+            `Task ${taskId} has already ended (${detail.value.task.status}). Only unfinished tasks join a goal.`,
+          );
+        }
+        return yield* toolError(
+          `Task ${taskId} is not an unfinished task of a bot on your team. Find your team's tasks with list_tasks.`,
+        );
+      }
+      const current = task.projectId ?? null;
+      if (current !== null) {
+        const goal = yield* projects.get(current).pipe(Effect.mapError(readable));
+        const sameGoal =
+          goal !== null &&
+          goal.leadBotId === caller.botId &&
+          goal.name.toLowerCase() === name.trim().toLowerCase();
+        if (goal !== null && goal.state.kind === "open" && !sameGoal) {
+          return yield* toolError(
+            goal.leadBotId === caller.botId
+              ? `Task ${taskId} is already in your open goal "${goal.name}". Close that goal first, or leave the task there.`
+              : `Task ${taskId} is already in another lead's open goal.`,
+          );
+        }
+      }
+      attach.push(task);
+    }
+    return attach;
+  });
+
+  /**
    * A finished task steer_task may reopen that {@link reachableTask} does not
    * reach (the request that delegated it is over, so the caller's chat now
    * works in a newer tree). It must have ended within {@link REOPEN_WINDOW_MS}
@@ -781,6 +836,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const caller = yield* callerBot();
         if (!caller.lead) return yield* toolError(PROJECTS_LEAD_ONLY);
+        const attach = yield* tasksToAttach(caller, input.name, input.taskIds ?? [], input.close);
         const project = yield* projects
           .update({
             leadBotId: caller.botId,
@@ -808,6 +864,16 @@ const make = Effect.gen(function* () {
             yield* tasks
               .linkProject({ taskId: running.value.taskId, projectId: project.projectId })
               .pipe(Effect.ignore);
+          }
+          // Named tasks were checked above: unfinished, on the lead's team, in no open goal.
+          for (const task of attach) {
+            yield* tasks
+              .linkProject({
+                taskId: task.taskId,
+                projectId: project.projectId,
+                replaceClosed: true,
+              })
+              .pipe(Effect.mapError(readable));
           }
         }
         const open = yield* projects.listOpenForLead(caller.botId).pipe(Effect.mapError(readable));

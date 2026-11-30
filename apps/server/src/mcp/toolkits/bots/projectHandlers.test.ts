@@ -43,12 +43,26 @@ const STEPS = [
   { label: "Release", state: "todo" as const },
 ];
 
+const SCOUT = PersonalBotId.make("bot-scout");
+
+/** A task as the handler reads it from list/get: only the fields it uses. */
+interface FakeTask {
+  readonly taskId: string;
+  readonly botId: PersonalBotId;
+  readonly status: string;
+  projectId: string | null;
+}
+
 function harness(input: {
   readonly lead: boolean;
   readonly requestProjectId?: string;
   readonly delegateFails?: boolean;
+  readonly tasks?: ReadonlyArray<FakeTask>;
 }) {
   const delegated: Array<PersonalTaskDelegateInput> = [];
+  const store = new Map((input.tasks ?? []).map((task) => [task.taskId, task]));
+  const linked: Array<{ readonly taskId: string; readonly replaceClosed: boolean }> = [];
+  const terminal = new Set(["completed", "failed", "interrupted", "cancelled"]);
   // The request's goal as stored; the caller's snapshot of it is taken before any link.
   let requestProjectId: string | null = input.requestProjectId ?? null;
   const snapshot = requestProjectId;
@@ -60,8 +74,25 @@ function harness(input: {
         resolveCallerTask: () =>
           Effect.succeed({ taskId: "task-lead", projectId: snapshot } as never),
         taskForThread: () => Effect.succeed(Option.none()),
-        get: () =>
-          Effect.succeed({ task: { taskId: "task-lead", projectId: requestProjectId } } as never),
+        get: ({ taskId }) => {
+          const task = store.get(taskId);
+          if (task !== undefined) return Effect.succeed({ task } as never);
+          return input.tasks === undefined
+            ? Effect.succeed({
+                task: { taskId: "task-lead", projectId: requestProjectId },
+              } as never)
+            : Effect.fail(new PersonalTasksError({ message: "No such task." }));
+        },
+        list: () =>
+          Effect.succeed({
+            tasks: [...store.values()].filter((task) => !terminal.has(task.status)),
+          } as never),
+        linkProject: ({ taskId, projectId, replaceClosed }) =>
+          Effect.sync(() => {
+            linked.push({ taskId, replaceClosed: replaceClosed === true });
+            const task = store.get(taskId);
+            if (task !== undefined) task.projectId = projectId;
+          }),
         delegate: (request) =>
           Effect.suspend(() => {
             if (input.delegateFails === true) {
@@ -81,7 +112,11 @@ function harness(input: {
         getThreadLink: () => Effect.succeed(Option.some({ botId: LEAD } as never)),
         getBotById: () => Effect.succeed(Option.some(bot(LEAD, "Poteto", input.lead))),
         listBots: () =>
-          Effect.succeed([bot(LEAD, "Poteto", input.lead), bot(BUILDER, "Builder", false)]),
+          Effect.succeed([
+            bot(LEAD, "Poteto", input.lead),
+            bot(BUILDER, "Builder", false),
+            { ...bot(SCOUT, "Scout", false), team: "other" },
+          ]),
       }),
     ),
     Layer.provide(Layer.mock(PersonalSecretService)({})),
@@ -129,7 +164,7 @@ function harness(input: {
         }),
       ),
     );
-  return { delegated, run, call };
+  return { delegated, linked, store, run, call };
 }
 
 describe("update_project", () => {
@@ -181,6 +216,123 @@ describe("update_project", () => {
         expect(yield* why()).toBe("Why it matters");
         yield* call("update_project", { name: "Kino", why: "" });
         expect(yield* why()).toBeNull();
+      }),
+    );
+  });
+});
+
+describe("update_project taskIds (1.67.76)", () => {
+  const tasks = (): ReadonlyArray<FakeTask> => [
+    { taskId: "task-other-chat", botId: BUILDER, status: "running", projectId: null },
+    { taskId: "task-queued", botId: BUILDER, status: "queued", projectId: null },
+    { taskId: "task-finished", botId: BUILDER, status: "completed", projectId: null },
+    { taskId: "task-scout", botId: SCOUT, status: "running", projectId: null },
+  ];
+  const projectIdOf = (name: string) =>
+    Effect.gen(function* () {
+      const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+      return (yield* projects.findOpen({ leadBotId: LEAD, name }))?.projectId ?? null;
+    });
+
+  it.effect("links unfinished tasks of the lead's team from other chats", () => {
+    const { run, call, linked, store } = harness({ lead: true, tasks: tasks() });
+    return run(
+      Effect.gen(function* () {
+        yield* call("update_project", {
+          name: "Matchday basketball",
+          steps: STEPS,
+          taskIds: ["task-other-chat", "task-queued", "task-other-chat"],
+        });
+        const goal = yield* projectIdOf("Matchday basketball");
+        expect(linked).toEqual([
+          { taskId: "task-other-chat", replaceClosed: true },
+          { taskId: "task-queued", replaceClosed: true },
+        ]);
+        expect(store.get("task-other-chat")?.projectId).toBe(goal);
+        // Naming them again on the same goal is fine.
+        yield* call("update_project", { name: "matchday BASKETBALL", taskIds: ["task-queued"] });
+        expect(linked).toHaveLength(3);
+      }),
+    );
+  });
+
+  it.effect(
+    "refuses another team's task, a finished task and an unknown id, writing nothing",
+    () => {
+      const { run, call, linked } = harness({ lead: true, tasks: tasks() });
+      return run(
+        Effect.gen(function* () {
+          const otherTeam = yield* Effect.flip(
+            call("update_project", { name: "Goal A", steps: STEPS, taskIds: ["task-scout"] }),
+          );
+          expect(otherTeam).toMatchObject({
+            reason:
+              "Task task-scout is not an unfinished task of a bot on your team. Find your team's tasks with list_tasks.",
+          });
+          const finished = yield* Effect.flip(
+            call("update_project", {
+              name: "Goal A",
+              steps: STEPS,
+              taskIds: ["task-other-chat", "task-finished"],
+            }),
+          );
+          expect(finished).toMatchObject({
+            reason:
+              "Task task-finished has already ended (completed). Only unfinished tasks join a goal.",
+          });
+          const unknown = yield* Effect.flip(
+            call("update_project", { name: "Goal A", steps: STEPS, taskIds: ["task-nope"] }),
+          );
+          expect((unknown as { readonly reason: string }).reason).toContain(
+            "Task task-nope is not an unfinished task",
+          );
+          expect(linked).toEqual([]);
+          expect(yield* projectIdOf("Goal A")).toBeNull();
+        }),
+      );
+    },
+  );
+
+  it.effect("refuses a task already in another open goal, and taskIds with a close", () => {
+    const { run, call, linked } = harness({ lead: true, tasks: tasks() });
+    return run(
+      Effect.gen(function* () {
+        yield* call("update_project", { name: "First", steps: STEPS, taskIds: ["task-queued"] });
+        const moved = yield* Effect.flip(
+          call("update_project", { name: "Second", steps: STEPS, taskIds: ["task-queued"] }),
+        );
+        expect(moved).toMatchObject({
+          reason:
+            'Task task-queued is already in your open goal "First". Close that goal first, or leave the task there.',
+        });
+        const closing = yield* Effect.flip(
+          call("update_project", { name: "First", close: "dropped", taskIds: ["task-other-chat"] }),
+        );
+        expect(closing).toMatchObject({
+          reason: "Attach tasks to an open goal: leave out taskIds when you close it.",
+        });
+        expect(linked.map((entry) => entry.taskId)).toEqual(["task-queued"]);
+      }),
+    );
+  });
+
+  it.effect("a task whose goal was closed moves into the new goal", () => {
+    const { run, call, linked, store } = harness({ lead: true, tasks: tasks() });
+    return run(
+      Effect.gen(function* () {
+        yield* call("update_project", { name: "Closed early", steps: STEPS });
+        const closedGoal = yield* projectIdOf("Closed early");
+        store.get("task-other-chat")!.projectId = closedGoal;
+        yield* call("update_project", { name: "Closed early", close: "dropped" });
+        yield* call("update_project", {
+          name: "Matchday basketball",
+          steps: STEPS,
+          taskIds: ["task-other-chat"],
+        });
+        expect(linked).toEqual([{ taskId: "task-other-chat", replaceClosed: true }]);
+        expect(store.get("task-other-chat")?.projectId).toBe(
+          yield* projectIdOf("Matchday basketball"),
+        );
       }),
     );
   });

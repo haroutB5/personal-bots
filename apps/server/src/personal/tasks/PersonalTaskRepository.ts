@@ -238,11 +238,15 @@ export class PersonalTaskRepository extends Context.Service<
      * Writes every mutable column of `task`, only while the row still has
      * `expectedStatus`. Returns whether the row was written.
      */
-    /** Puts a task without a project into `projectId`; false when it already had one. */
+    /**
+     * Puts a task without a project into `projectId`; false when it already had one.
+     * With `replaceClosed`, a task whose project is closed (or gone) moves too.
+     */
     readonly linkProject: (input: {
       readonly taskId: PersonalTaskId;
       readonly projectId: PersonalProjectId;
       readonly now: DateTime.Utc;
+      readonly replaceClosed?: boolean;
     }) => Effect.Effect<boolean, PersonalTaskRepositoryError>;
     readonly writeTask: (
       task: PersonalTask,
@@ -671,7 +675,17 @@ export const make = Effect.gen(function* () {
       sql`
         UPDATE personal_tasks
         SET project_id = ${input.projectId}, updated_at = ${iso(input.now)}
-        WHERE task_id = ${input.taskId} AND project_id IS NULL
+        WHERE task_id = ${input.taskId}
+          AND (
+            project_id IS NULL
+            OR (
+              ${input.replaceClosed === true ? 1 : 0} = 1
+              AND project_id IS NOT ${input.projectId}
+              AND project_id NOT IN (
+                SELECT project_id FROM personal_projects WHERE state = 'open'
+              )
+            )
+          )
         RETURNING task_id AS "taskId"
       `,
     ).pipe(Effect.map((rows) => rows.length > 0));

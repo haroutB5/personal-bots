@@ -250,23 +250,27 @@ export const UpdateProjectInput = Schema.Struct({
     )
       .check(Schema.isMinLength(1), Schema.isMaxLength(8))
       .annotate({
-        description:
-          "1 to 8 steps in order; replaces the list. Required to create. Mark the current one 'doing'.",
+        description: "1 to 8 steps in order; replaces the list. Current one 'doing'.",
       }),
   ),
   minutesLeft: Schema.optional(
     Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10_080 }))).annotate({
-      description: "Minutes until it ships, 1 to 10080. null clears; left out keeps.",
+      description: "Minutes to ship. null clears; absent keeps.",
     }),
   ),
   why: Schema.optional(
     Schema.NullOr(Schema.String.check(Schema.isMaxLength(PERSONAL_PROJECT_WHY_MAX))).annotate({
-      description: "Why this goal matters, one plain line. Empty string clears; left out keeps.",
+      description: "Why it matters, one plain line. Empty clears; absent keeps.",
     }),
   ),
   close: Schema.optional(
     Schema.Literals(["done", "dropped"]).annotate({
-      description: "'done' when it shipped, 'dropped' when it stopped.",
+      description: "'done' once shipped and none of its tasks runs; 'dropped' if stopped.",
+    }),
+  ),
+  taskIds: Schema.optional(
+    Schema.Array(PersonalTaskId).annotate({
+      description: "Unfinished tasks of your team to add.",
     }),
   ),
 });
@@ -725,7 +729,7 @@ const UpdateWorkRecordTool = Tool.make("update_work_record", {
   .annotate(Tool.OpenWorld, false);
 
 const UpdateProjectTool = Tool.make("update_project", {
-  description: `${LEAD_ONLY} The user sees a project's steps, your estimate and who works on it. Update it when a step moves or the estimate changes; close it when it ships or stops. The same name updates, never duplicates. This call also links the task you are running.`,
+  description: `${LEAD_ONLY} The user sees its steps, estimate and workers. Update when a step or the estimate moves; close when it ships or stops. Same name updates. Links your running task and any taskIds.`,
   parameters: UpdateProjectInput,
   success: UpdateProjectResult,
   failure: BotsToolFailure,
