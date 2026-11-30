@@ -36,6 +36,7 @@ import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.t
 import type { ClaudeModelCatalog } from "../provider/ClaudeModelCatalog.ts";
 import { buildCodexAdditionalContext } from "../provider/CodexDeveloperInstructions.ts";
 import { personalBotSystemInstructions } from "./personalBotInstructions.ts";
+import { PERSONAL_BOT_DISALLOWED_TOOLS } from "./personalContextBudget.ts";
 import { personalClaudeQueryOptions } from "./providerHooks/claudeQueryOptions.ts";
 
 const SERVED = toolNamesRegisteredBy(McpHttpServer.layerRegistrations);
@@ -294,6 +295,23 @@ describe("personal tool registrations", () => {
         ...entry,
         hasBackgroundWait: provider === BACKGROUND_WAIT_PROVIDER,
       }).map((name) => `${provider}: ${name}`),
+    );
+    expect(problems).toEqual([]);
+  });
+
+  // 1.67.73 takes these built-ins away from a bot's Claude session (personalContextBudget.ts),
+  // so no bot prompt may name one, not even to say "don't": e.g. a reminder is create_routine,
+  // never CronCreate.
+  it.each(
+    CASES.map(
+      (entry) =>
+        [`${entry.kind} device=${entry.hasDevice} browser=${entry.hasPreview}`, entry] as const,
+    ),
+  )("names no disallowed built-in in a %s bot's prompt, for any provider", (_label, entry) => {
+    const problems = Object.entries(promptsFor(entry)).flatMap(([provider, text]) =>
+      PERSONAL_BOT_DISALLOWED_TOOLS.filter((name) =>
+        new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(text),
+      ).map((name) => `${provider}: ${name}`),
     );
     expect(problems).toEqual([]);
   });
