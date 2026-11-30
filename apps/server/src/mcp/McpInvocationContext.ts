@@ -23,6 +23,8 @@ const ALL_MCP_CAPABILITIES = [
   "pull-requests",
   "bots",
   "personal",
+  // The session's provider holds a run open for t3_background_wait (Claude only).
+  "background-wait",
 ] as const;
 export type McpCapability = (typeof ALL_MCP_CAPABILITIES)[number];
 

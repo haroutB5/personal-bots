@@ -135,7 +135,7 @@ export const closeNote = (result: DeviceService.DeviceCloseResult, deviceId?: st
   const [first] = result.notConfirmed;
   if (first === undefined) return `Closed ${subject}.`;
   const what = first.step === "shutdown" ? "power-off" : "session release";
-  return `Closed ${subject}. The device helper did not confirm the ${what} of ${first.deviceId} (${first.reason}); it is most likely already gone. Call device_list to check, and do not retry the close.`;
+  return `Closed ${subject}. The device helper did not confirm the ${what} of ${first.deviceId} (${first.reason}), so it may still be running. Call device_list to check; closing again here finds nothing open.`;
 };
 
 const mapLocateErrors = <A, R>(

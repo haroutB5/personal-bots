@@ -21,10 +21,11 @@ export const layer = McpToolAccess.toLayer(ToolSearchToolkit, {
         personalBot === undefined
           ? undefined
           : (toolName: string) =>
-              McpToolExposure.isToolListedForPersonalBot(toolName, personalBot, {
-                hasDevice: scope.capabilities.has("device"),
-                hasPreview: scope.capabilities.has("preview"),
-              });
+              McpToolExposure.isToolListedForPersonalBot(
+                toolName,
+                personalBot,
+                McpToolExposure.personalBotListingOptions(scope.capabilities),
+              );
       return { tools: yield* exposure.search(scope.thread.providerSessionId, query, filter) };
     }),
   ),
@@ -51,10 +52,11 @@ export const layer = McpToolAccess.toLayer(ToolSearchToolkit, {
       }
       if (
         scope.personalBot !== undefined &&
-        !McpToolExposure.isToolListedForPersonalBot(name, scope.personalBot, {
-          hasDevice: scope.capabilities.has("device"),
-          hasPreview: scope.capabilities.has("preview"),
-        })
+        !McpToolExposure.isToolListedForPersonalBot(
+          name,
+          scope.personalBot,
+          McpToolExposure.personalBotListingOptions(scope.capabilities),
+        )
       ) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",

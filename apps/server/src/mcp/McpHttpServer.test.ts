@@ -2337,6 +2337,22 @@ it("isToolListedForPersonalBot hides T3 desktop IDE tools and inapplicable lead/
     true,
   );
   expect(McpHttpServer.isToolListedForPersonalBot("html_render", member)).toBe(true);
+  // t3_background_wait is Claude only, and a session says so with its capability.
+  expect(McpHttpServer.isToolListedForPersonalBot("t3_background_wait", member)).toBe(false);
+  expect(
+    McpHttpServer.isToolListedForPersonalBot(
+      "t3_background_wait",
+      member,
+      McpToolExposure.personalBotListingOptions(new Set(["bots", "personal"])),
+    ),
+  ).toBe(false);
+  expect(
+    McpHttpServer.isToolListedForPersonalBot(
+      "t3_background_wait",
+      member,
+      McpToolExposure.personalBotListingOptions(new Set(["bots", "personal", "background-wait"])),
+    ),
+  ).toBe(true);
   expect(McpHttpServer.isToolListedForPersonalBot("t3_thread_list", member)).toBe(false);
   expect(McpHttpServer.isToolListedForPersonalBot("t3_project_create", member)).toBe(false);
   expect(McpHttpServer.isToolListedForPersonalBot("schedule_task", member)).toBe(false);

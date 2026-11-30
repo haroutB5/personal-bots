@@ -2,18 +2,23 @@
  * A personal bot is never told to use a tool it cannot list: the served
  * registrations (`McpHttpServer.layerRegistrations`) against every prompt each
  * kind of bot gets, for each provider. The 29b9d2fb99 merge broke both sides.
+ * Each provider's prompt is built from the same builders its adapter calls,
+ * in the adapter's order (Antigravity and OpenCode v2 included).
  */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { describe, expect, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ANTIGRAVITY_DEFAULT_MODEL, ProviderInstanceId } from "@t3tools/contracts";
 import {
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  withBotInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import { ADVERTISED_TOOLKITS } from "../mcp/advertisedTools.ts";
@@ -100,6 +105,9 @@ const botPrompt = (kind: BotKind) =>
     lead: kind.lead,
   });
 
+/** The provider whose bots list t3_background_wait ("background-wait" capability). */
+const BACKGROUND_WAIT_PROVIDER = "claudeAgent";
+
 /** What each provider that runs bots puts in a bot session's instructions. */
 const promptsFor = (
   kind: BotKind & { readonly hasDevice: boolean; readonly hasPreview: boolean },
@@ -141,6 +149,17 @@ const promptsFor = (
   );
   const runtime = (harness: string) =>
     buildRuntimeInstructions({ harness, pullRequestLinking: false });
+  // ACP adapter (provider-acp adapter.ts): T3's notes on the prompt, then the runtime notes
+  // with the bot's instructions. ACP always adds the browser section.
+  const acpPrompt = t3AcpPromptWithInstructions({
+    prompt: "hi",
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: kind.hasDevice,
+      personalBot: true,
+    },
+  });
   return {
     claudeAgent:
       typeof systemPrompt === "object" && systemPrompt !== null && "append" in systemPrompt
@@ -166,20 +185,35 @@ const promptsFor = (
       runtime("Cursor"),
       persona,
     ].join("\n\n"),
+    // OpenCode v2 (provider-opencode v2/adapter.ts): runtime notes with the bot's
+    // instructions, then T3's orchestration prompt, as one instructions entry.
+    opencode2: [
+      withBotInstructions(
+        buildRuntimeInstructions({
+          harness: "OpenCode",
+          model: "gpt-5.5",
+          pullRequestLinking: false,
+        }),
+        persona,
+      ),
+      t3OrchestrationSystemPrompt(true, kind.hasDevice, true) ?? "",
+    ].join("\n\n"),
     // ACP always adds the browser section, so it is checked with the browser on.
     ...(kind.hasPreview
       ? {
-          acp: [
-            t3AcpPromptWithInstructions({
-              prompt: "hi",
-              state: {
-                interactionMode: "default",
-                hasT3Mcp: true,
-                hasDeviceTools: kind.hasDevice,
-                personalBot: true,
-              },
-            }),
-            persona,
+          acp: [acpPrompt, persona].join("\n\n"),
+          // Antigravity runs on the ACP adapter with runtimeHarness "Antigravity"; a bot's
+          // session gets no PULL_REQUEST_LINKING_INSTRUCTIONS append (AntigravityAdapterV2).
+          antigravity: [
+            acpPrompt,
+            withBotInstructions(
+              buildRuntimeInstructions({
+                harness: "Antigravity",
+                model: ANTIGRAVITY_DEFAULT_MODEL,
+                pullRequestLinking: false,
+              }),
+              persona,
+            ),
           ].join("\n\n"),
         }
       : {}),
@@ -231,12 +265,22 @@ describe("personal tool registrations", () => {
     expect(advertised.filter((name) => !SERVED.includes(name))).toEqual([]);
   });
 
-  it("lists the desktop tools and t3_background_wait to every kind of bot", () => {
-    for (const visibility of CASES) {
-      const visible = personalVisibleToolNames(visibility);
-      expect(DESKTOP_TOOLS.filter((name) => !visible.includes(name))).toEqual([]);
-      expect(visible).toContain("t3_background_wait");
+  it("lists the desktop tools to every kind of bot, and t3_background_wait to Claude bots only", () => {
+    for (const entry of CASES) {
+      for (const hasBackgroundWait of [false, true]) {
+        const visible = personalVisibleToolNames({ ...entry, hasBackgroundWait });
+        expect(DESKTOP_TOOLS.filter((name) => !visible.includes(name))).toEqual([]);
+        expect(visible.includes("t3_background_wait")).toBe(hasBackgroundWait);
+      }
     }
+  });
+
+  it("covers every provider that runs bots, Antigravity and OpenCode v2 included", () => {
+    const withBrowser = CASES.find((entry) => entry.hasPreview);
+    expect(withBrowser).toBeDefined();
+    expect(Object.keys(promptsFor(withBrowser!)).sort()).toEqual(
+      ["acp", "antigravity", "claudeAgent", "codex", "cursor", "opencode", "opencode2"].sort(),
+    );
   });
 
   it.each(
@@ -246,7 +290,10 @@ describe("personal tool registrations", () => {
     ),
   )("names only tools a %s bot can list, in every provider's prompt", (_label, entry) => {
     const problems = Object.entries(promptsFor(entry)).flatMap(([provider, text]) =>
-      unlistable(namedTools(text), entry).map((name) => `${provider}: ${name}`),
+      unlistable(namedTools(text), {
+        ...entry,
+        hasBackgroundWait: provider === BACKGROUND_WAIT_PROVIDER,
+      }).map((name) => `${provider}: ${name}`),
     );
     expect(problems).toEqual([]);
   });

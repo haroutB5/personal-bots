@@ -64,6 +64,8 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { PersonalTurnContext } from "../personal/turnContext/PersonalTurnContext.ts";
 
+/** ClaudeAdapterV2's driver kind; importing the adapter here would pull in its SDK. */
+const CLAUDE_DRIVER = "claudeAgent";
 const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
@@ -576,6 +578,12 @@ export const layerWithOptions = (
                   capabilities.add("bots");
                   capabilities.add("personal");
                 }
+                // Only Claude holds a run open for t3_background_wait; other bots never list it.
+                const backgroundWait = yield* registry.get(providerInstanceId).pipe(
+                  Effect.map((adapter) => adapter.driver === CLAUDE_DRIVER),
+                  Effect.orElseSucceed(() => false),
+                );
+                if (backgroundWait) capabilities.add("background-wait");
                 const externalMcpDefs =
                   personalBot &&
                   Option.isSome(personalTurnContext) &&
@@ -622,6 +630,7 @@ export const layerWithOptions = (
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     resolved.capabilities.has("device") === deviceToolsAvailable &&
                     resolved.capabilities.has("bots") === personalBot &&
+                    resolved.capabilities.has("background-wait") === backgroundWait &&
                     // A credential issued while the lineage read failed is replaced once it works.
                     (resolved.thread.subagent === true) === subagent
                   ) {

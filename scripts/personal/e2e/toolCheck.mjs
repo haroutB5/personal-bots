@@ -3,7 +3,12 @@
 // what the bots are told to use. Only a throwaway server: never the live one.
 //
 //   node scripts/personal/e2e/toolCheck.mjs --origin <url> --pair <pairing link> \
-//     --pid-dir <throwaway root>/fake-pids --bin <release>/apps/server/dist/bin.mjs --out <dir>
+//     --pid-dir <throwaway root>/fake-pids --bin <release>/apps/server/dist/bin.mjs --out <dir> \
+//     [--desktop]
+//
+// --desktop also has the lead call computer_screenshot, computer_cursor_position and
+// computer_release. Those act on the real desktop of the machine running the throwaway server
+// (a screenshot of whatever is on screen), so the step is off unless asked for.
 //
 // Kinds: lead (Assistant's chat), member (Researcher's chat), task (a Developer task the
 // Researcher delegates), routine (an event routine fired by its webhook), group (a group chat with
@@ -31,6 +36,7 @@ const { values: flags } = NodeUtil.parseArgs({
     "pid-dir": { type: "string" },
     bin: { type: "string" },
     out: { type: "string" },
+    desktop: { type: "boolean", default: false },
   },
 });
 for (const name of ["origin", "pair", "pid-dir", "out"]) {
@@ -40,6 +46,12 @@ const origin = flags.origin.replace(/\/$/, "");
 const pidDir = flags["pid-dir"];
 const out = flags.out;
 NodeFS.mkdirSync(out, { recursive: true });
+const desktop = flags.desktop === true;
+if (desktop) {
+  console.warn(
+    "WARNING: --desktop: the lead bot takes a real screenshot of this machine's desktop and reads its cursor. Close anything private on screen.",
+  );
+}
 
 const DESKTOP = [
   "computer_screenshot",
@@ -149,8 +161,10 @@ try {
 
   note("lead: Assistant's chat");
   await newChatOnBotScreen(page, origin, "Assistant", `Tool check lead ${run}`);
-  // Only the lead looks at the real desktop (screenshot, cursor position, then computer_release).
-  await say(page, "MCPPROBE lead +desktop", /MCPPROBE lead (listed|failed)/);
+  // With --desktop only, the lead looks at the real desktop (screenshot, cursor position, then
+  // computer_release). Every kind still lists the computer_* tools either way.
+  note(desktop ? "lead: desktop step on (--desktop)" : "lead: desktop step skipped (no --desktop)");
+  await say(page, `MCPPROBE lead${desktop ? " +desktop" : ""}`, /MCPPROBE lead (listed|failed)/);
   reports.lead = await waitForReport("lead", 10_000);
 
   note("routine: an event routine from the Assistant, fired by its webhook");
@@ -228,7 +242,7 @@ NodeFS.writeFileSync(NodePath.join(out, "tool-check.json"), JSON.stringify(resul
 const md = [
   "# Live tool check",
   "",
-  `Throwaway server ${origin}, ${new Date().toISOString()}. Each bot kind listed its MCP tools and called the harmless read-only ones (fake CLI MCPPROBE).`,
+  `Throwaway server ${origin}, ${new Date().toISOString()}. Each bot kind listed its MCP tools and called the harmless read-only ones (fake CLI MCPPROBE). Desktop step: ${desktop ? "on (--desktop): the lead called computer_screenshot, computer_cursor_position and computer_release on the real desktop" : "skipped (no --desktop): no computer_* tool was called"}.`,
   "",
   "| Kind | Listed | Called | Refused | Problems |",
   "| --- | --- | --- | --- | --- |",

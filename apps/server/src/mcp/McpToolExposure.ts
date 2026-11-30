@@ -44,7 +44,8 @@ export const PERSONAL_BOT_DIRECT_TOOLS: ReadonlySet<string> = new Set([
 /**
  * T3 desktop IDE tools personal bots never call, hidden from their tools/list,
  * tool_search and tool_call. Not t3_background_wait: a Claude bot's prompt
- * marks background work with it, so its task stays Working until that ends.
+ * marks background work with it, so its task stays Working until that ends
+ * (BACKGROUND_WAIT_TOOL, listed only with the "background-wait" capability).
  */
 const PERSONAL_BOT_HIDDEN_DESKTOP_TOOLS: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",
@@ -108,6 +109,9 @@ const TEAM_LEAD_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
 
 const GROUP_CHAT_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set(["call_vote", "cast_vote"]);
 
+/** Claude only: no other provider holds a run open for it, so other bots never list it. */
+export const BACKGROUND_WAIT_TOOL = "t3_background_wait";
+
 const DEVICE_MCP_TOOLS: ReadonlySet<string> = new Set([
   "device_list",
   "device_open",
@@ -136,13 +140,30 @@ export const missingRequiredCapabilityForTool = (
   return null;
 };
 
+export interface PersonalBotListingOptions {
+  readonly hasDevice?: boolean;
+  readonly hasPreview?: boolean;
+  /** The session's provider is Claude, the one that supports t3_background_wait. */
+  readonly hasBackgroundWait?: boolean;
+}
+
+/** What tools/list, tool_search and tool_call read from a bot session's capabilities. */
+export const personalBotListingOptions = (
+  capabilities: ReadonlySet<McpCapability> | undefined,
+): PersonalBotListingOptions => ({
+  hasDevice: capabilities?.has("device") === true,
+  hasPreview: capabilities?.has("preview") === true,
+  hasBackgroundWait: capabilities?.has("background-wait") === true,
+});
+
 export const isToolListedForPersonalBot = (
   toolName: string,
   bot: McpPersonalBotScope,
-  options?: { readonly hasDevice?: boolean; readonly hasPreview?: boolean },
+  options?: PersonalBotListingOptions,
 ): boolean => {
   if (PERSONAL_BOT_HIDDEN_DESKTOP_TOOLS.has(toolName)) return false;
   if (options?.hasDevice !== true && DEVICE_MCP_TOOLS.has(toolName)) return false;
+  if (options?.hasBackgroundWait !== true && toolName === BACKGROUND_WAIT_TOOL) return false;
   if (options?.hasPreview === false && toolName.startsWith("preview_")) return false;
   if (!bot.isLead && TEAM_LEAD_ONLY_MCP_TOOLS.has(toolName)) return false;
   if (!bot.isGroup && GROUP_CHAT_ONLY_MCP_TOOLS.has(toolName)) return false;

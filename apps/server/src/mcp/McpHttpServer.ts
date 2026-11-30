@@ -1709,10 +1709,11 @@ const layerDeferredListing = McpServer.visibility(
       const personalBot = scope?.personalBot;
       if (
         personalBot !== undefined &&
-        !isToolListedForPersonalBot(target, personalBot, {
-          hasDevice: scope?.capabilities.has("device") === true,
-          hasPreview: scope?.capabilities.has("preview") === true,
-        })
+        !isToolListedForPersonalBot(
+          target,
+          personalBot,
+          McpToolExposure.personalBotListingOptions(scope?.capabilities),
+        )
       ) {
         return false;
       }

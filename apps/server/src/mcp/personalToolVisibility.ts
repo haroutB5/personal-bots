@@ -56,13 +56,16 @@ export interface PersonalToolVisibility {
   readonly bot: McpPersonalBotScope;
   readonly hasDevice: boolean;
   readonly hasPreview: boolean;
+  /** A Claude bot (the "background-wait" capability). */
+  readonly hasBackgroundWait: boolean;
 }
 
-/** The widest bot: a lead in a group, with browser and device tools on. */
+/** The widest bot: a Claude lead in a group, with browser and device tools on. */
 export const WIDEST_PERSONAL_VISIBILITY: PersonalToolVisibility = {
   bot: { isLead: true, isGroup: true },
   hasDevice: true,
   hasPreview: true,
+  hasBackgroundWait: true,
 };
 
 /** The registered tools `tools/list` shows this bot, tool_search and tool_call included. */
@@ -73,6 +76,7 @@ export const personalVisibleToolNames = (
     isToolListedForPersonalBot(name, visibility.bot, {
       hasDevice: visibility.hasDevice,
       hasPreview: visibility.hasPreview,
+      hasBackgroundWait: visibility.hasBackgroundWait,
     }),
   ),
   TOOL_SEARCH,

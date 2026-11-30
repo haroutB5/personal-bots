@@ -120,7 +120,7 @@ describe("closeNote", () => {
     );
   });
 
-  it("names an unconfirmed step and tells the agent not to retry", () => {
+  it("names an unconfirmed step, says the device may still run and points to device_list", () => {
     const note = closeNote(
       {
         closed: 1,
@@ -129,6 +129,8 @@ describe("closeNote", () => {
       "emulator-5554",
     );
     expect(note).toContain("did not confirm the power-off of emulator-5554 (hub offline)");
-    expect(note).toContain("do not retry the close");
+    expect(note).toContain("so it may still be running");
+    expect(note).toContain("Call device_list to check");
+    expect(note).not.toContain("already gone");
   });
 });

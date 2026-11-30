@@ -467,6 +467,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
     readonly spawnBeforeOpen?: boolean;
     readonly scopeCloseReached?: Deferred.Deferred<void>;
+    readonly driver?: ProviderDriverKind;
   } = {},
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -489,7 +490,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   );
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: ProviderInstanceId.make("codex"),
-    driver: CODEX_DRIVER,
+    driver: options.driver ?? CODEX_DRIVER,
     getCapabilities: () => Effect.succeed(options.capabilities ?? CodexCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (input) =>
@@ -653,6 +654,7 @@ function layerTest(input: {
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly personalTurnContextLayer?: Layer.Layer<PersonalTurnContext>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
+  readonly driver?: ProviderDriverKind;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -697,6 +699,7 @@ function layerTest(input: {
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
       ...(input.archive === undefined ? {} : { archive: input.archive }),
       ...(input.spawnBeforeOpen === undefined ? {} : { spawnBeforeOpen: input.spawnBeforeOpen }),
+      ...(input.driver === undefined ? {} : { driver: input.driver }),
       ...(input.scopeCloseReached === undefined
         ? {}
         : { scopeCloseReached: input.scopeCloseReached }),
@@ -820,6 +823,7 @@ function runBrowserAccessScenario(input: {
   readonly projectExists?: boolean;
   readonly delegatedBy?: ThreadId;
   readonly personalBot?: boolean;
+  readonly driver?: ProviderDriverKind;
 }) {
   return Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -869,6 +873,7 @@ function runBrowserAccessScenario(input: {
           idleTimeoutMs: 1_000,
           mcpConfigs,
           projectServiceLayer: layerProjectService,
+          ...(input.driver === undefined ? {} : { driver: input.driver }),
           ...(input.personalBot === undefined
             ? {}
             : {
@@ -5541,6 +5546,27 @@ it.effect.each([true, false] as const)(
       });
       assert.equal(config?.capabilities?.has("bots"), personalBot);
       assert.equal(config?.capabilities?.has("personal"), personalBot);
+    }),
+);
+
+// t3_background_wait is Claude only: other bots must not list it (McpToolExposure).
+it.effect.each([
+  ["claudeAgent", true],
+  ["codex", false],
+  ["opencode", false],
+  ["antigravity", false],
+] as const)(
+  "ProviderSessionManagerV2 grants background-wait only to a Claude session (%s)",
+  ([driver, expected]) =>
+    Effect.gen(function* () {
+      const config = yield* runBrowserAccessScenario({
+        enableAgentBrowserAccess: false,
+        projectOverride: false,
+        personalBot: true,
+        driver: ProviderDriverKind.make(driver),
+      });
+      assert.isDefined(config);
+      assert.equal(config?.capabilities?.has("background-wait"), expected);
     }),
 );
 
