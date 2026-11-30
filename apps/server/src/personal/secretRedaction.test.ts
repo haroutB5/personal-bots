@@ -399,6 +399,26 @@ describe("secret redaction table (1.67.73)", () => {
     expect(maskCommandText("{'token': 'abc', 'user': 'ana'}")).toBe(
       "{'token': '[hidden]', 'user': 'ana'}",
     );
+    expect(maskCommandText("PASSWORD='it'sXsecret'")).toBe("[hidden]");
+    expect(maskCommandText("echo 'a' 'b'")).toBe("echo 'a' 'b'");
+    expect(maskCommandText("git commit -m 'don't stop'")).toBe("git commit -m 'don't stop'");
+  });
+
+  // Review of 32a41959ab68: 'a'b is a shell joining two words, and reading on from there took
+  // the next value's opening quote as the closing one, so that value showed.
+  it("does not read a joined 'a'b on into the next value", () => {
+    expect(maskCommandText("API_TOKEN='a'b && GH_TOKEN='s3cr3t value'")).toBe(
+      "[hidden]b && [hidden]",
+    );
+    expect(maskCommandText("FOO='a'b BAR='Zq secretKx' baz")).toBe("[hidden]b [hidden] baz");
+    expect(maskCommandText("{'token': 'a'b, 'secret': 'Zq secretKx'}")).not.toContain("Zq");
+    // A double-quoted value the longer reading would cut in two.
+    expect(maskCommandText(`A_TOKEN='a'b PASSWORD="Zq x' Kx"`)).not.toContain("Kx");
+    // A value an earlier rule hid with the longer reading, which 1.67.73's quote reached past.
+    expect(maskCommandText("PASSWORD='a/ZqsecretKx/a{ && \n--token 'Zq603a9dsKx'axt'}")).toBe(
+      "[hidden]}",
+    );
+    expect(maskCommandText("TITLE='Rock'n'Roll' DB_PASS='Zq secret Kx'")).toBe("[hidden] [hidden]");
   });
 
   it("hides a password piped to sudo -S", () => {
@@ -413,6 +433,22 @@ describe("secret redaction table (1.67.73)", () => {
     );
     // Echo into sudo without -S is plain text.
     expect(maskCommandText("echo yes | sudo tee /etc/x")).toBe("echo yes | sudo tee /etc/x");
+    expect(maskCommandText("yes | sudo apt install x")).toBe("yes | sudo apt install x");
+    // Review of 32a41959ab68: sudo by its path or through env, yes, and a here-string.
+    expect(maskCommandText("echo hunter2 | /usr/bin/sudo -S true")).toBe(
+      "echo [hidden] | /usr/bin/sudo -S true",
+    );
+    expect(maskCommandText("echo hunter2 | env sudo -S true")).toBe(
+      "echo [hidden] | env sudo -S true",
+    );
+    expect(maskCommandText("yes hunter2 | sudo -S true")).toBe("yes [hidden] | sudo -S true");
+    expect(maskCommandText("sudo -S apt update <<< hunter2")).toBe(
+      "sudo -S apt update <<< [hidden]",
+    );
+    expect(maskCommandText("sudo -S apt update <<< 'hun ter2' && ls")).toBe(
+      "sudo -S apt update <<< [hidden] && ls",
+    );
+    expect(maskCommandText("sudo apt update <<< yes")).toBe("sudo apt update <<< yes");
     const started = performance.now();
     maskCommandText("echo ".repeat(13_000), { max: Number.POSITIVE_INFINITY });
     expect(performance.now() - started).toBeLessThan(500);

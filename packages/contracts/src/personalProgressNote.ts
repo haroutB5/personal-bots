@@ -20,12 +20,20 @@ const HIDDEN = "[hidden]";
  * separator. `[hidden]` itself is such a run, so masking twice changes nothing. A quoted
  * string may span lines (KEY="line1⏎line2"); in double quotes and in a shell's ANSI-C quotes
  * ($'s3cret pass') a backslash escapes the next character, so "ab\"cd efgh" is one value.
- * Single quotes escape nothing, as in a shell; but an apostrophe between two letters does not
- * end one (DATA='{"note": "it's fine"}' hid only up to "it'", 1.67.74), and when no quote
- * closes after it the value ends where it did before. The alternatives never overlap, so a
- * long or unclosed quote costs one pass.
+ * Single quotes escape nothing, as in a shell; but an apostrophe between two letters may not
+ * end one (DATA='{"note": "it's fine"}' hid only up to "it'", 1.67.74). That longer reading
+ * (`SQ_APOSTROPHE`) is taken only on one line, with any double quotes in it closed, and up to
+ * a quote that reads as a closing one: not after `=`, `:`, `$`, a space, a bracket or a
+ * separator, and before a space, a separator, a bracket or the end. Otherwise the value ends
+ * at the next quote, as in 1.67.73: `'a'b` is a shell joining two words, and
+ * API_TOKEN='a'b && GH_TOKEN='s3cr3t value' must hide both values (review of 32a41959ab68,
+ * which showed the second). `redact` also hides whatever 1.67.73's reading hides. The
+ * alternatives other than the two single-quote readings never overlap, so a long or unclosed
+ * quote costs one or two passes.
  */
-const VALUE = String.raw`(?:\$'(?:[^'\\]|\\[^])*'|\$?"(?:[^"\\]|\\[^])*"|'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|[^\s"',;&|]+)`;
+const APOSTROPHE = String.raw`(?<=[A-Za-z])'(?=[A-Za-z])`;
+const SQ_APOSTROPHE = String.raw`'(?=[^'\n]*[A-Za-z]'[A-Za-z])(?:[^'"\n]|"(?:[^"'\n]|${APOSTROPHE})*"|${APOSTROPHE})*(?<![\s=:,(\[{$|;&<>])'(?=[\s,;&|)}\]>"]|$)`;
+const VALUE = String.raw`(?:\$'(?:[^'\\]|\\[^])*'|\$?"(?:[^"\\]|\\[^])*"|${SQ_APOSTROPHE}|'[^']*'|[^\s"',;&|]+)`;
 
 /** Words that name a credential, inside a longer name too (DB_PASSWORD, X-Api-Key). */
 const SECRET_WORD = String.raw`(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|credentials?|cookie|session[_-]?id)`;
@@ -48,6 +56,8 @@ interface SecretPattern {
   readonly keepQuotes?: true;
   /** Rewrites the whole match itself (for a command whose password is a positional word). */
   readonly rewrite?: (match: string) => string;
+  /** Left out of the plain reading (`PLAIN_SECRET_LIKE`): a rule 1.67.73 did not have. */
+  readonly widens?: true;
 }
 
 const isUpper = (code: number) => code >= 65 && code <= 90;
@@ -197,6 +207,12 @@ const HEADER_FLAG = String.raw`(?<![\w-])(?:-H|--header)\s*=?\s*`;
 /** Where a command's words run on: up to the next `;`, `&`, `|` or line, 200 at most. */
 const SAME_COMMAND = String.raw`[^\n;&|]{0,200}?`;
 
+/** sudo, by its path or through env: sudo, /usr/bin/sudo, env sudo, env -i A=b sudo. */
+const SUDO = String.raw`(?:env(?:\s+(?:-[A-Za-z]+|[A-Za-z_][A-Za-z0-9_]*=\S*))*\s+)?(?:/[\w.-]+)*/?sudo`;
+
+/** sudo's flag that reads the password from stdin: -S, a cluster with S in it (-kS), --stdin. */
+const SUDO_STDIN = String.raw`(?:-[A-Za-z]*S[A-Za-z]*|--stdin)(?![\w-])`;
+
 /**
  * Runs that look like a credential, blanked before a line is trimmed. Order matters: the
  * forms that keep a readable prefix (a link's scheme, a flag, a query name) run before the
@@ -332,14 +348,25 @@ const SECRET_LIKE: ReadonlyArray<SecretPattern> = [
     keepPrefix: true,
   },
   // A password piped to sudo's -S (--stdin): echo pw | sudo -S apt update, printf '%s\n' pw |
-  // sudo -kS x. What echo or printf prints, up to the pipe, at most 200 characters, so a long
-  // echo is read once (1.67.74; the password is in the echo, not a flag).
+  // sudo -kS x, yes pw | /usr/bin/sudo -S x, echo pw | env sudo -S x. What echo, printf or yes
+  // prints, up to the pipe, at most 200 characters, so a long echo is read once (1.67.74; the
+  // password is in the echo, not a flag).
   {
     pattern: new RegExp(
-      String.raw`(?<keep>(?<![\w-])(?:echo|printf)(?:\s+-[A-Za-z]+)*\s+)(?![\s|])[^\n;&|]{1,200}?(?=\s*\|\s*sudo\b${SAME_COMMAND}\s(?:-[A-Za-z]*S[A-Za-z]*|--stdin)(?![\w-]))`,
+      String.raw`(?<keep>(?<![\w-])(?:echo|printf|yes)(?:\s+-[A-Za-z]+)*\s+)(?![\s|])[^\n;&|]{1,200}?(?=\s*\|\s*${SUDO}\b${SAME_COMMAND}\s${SUDO_STDIN})`,
       "g",
     ),
     keepPrefix: true,
+    widens: true,
+  },
+  // The same password given as a here-string: sudo -S apt update <<< pw.
+  {
+    pattern: new RegExp(
+      String.raw`(?<keep>(?<![\w-])${SUDO}\b(?=[^\n;&|]{0,400}<<<)${SAME_COMMAND}\s${SUDO_STDIN}${SAME_COMMAND}<<<\s*)(?![\s<])${VALUE}`,
+      "g",
+    ),
+    keepPrefix: true,
+    widens: true,
   },
   // aws configure set aws_secret_access_key x (the value after a space, not `=`).
   {
@@ -437,15 +464,42 @@ function replacementFor(secret: SecretPattern, args: ReadonlyArray<unknown>): st
   return quoted ? `${keep}${quote}${HIDDEN}${quote}` : `${keep}${HIDDEN}`;
 }
 
-function redact(line: string): string {
+/**
+ * The rules as 1.67.73 read them: a single-quoted value ends at its next quote, and the rules
+ * it did not have (`widens`) are left out. The longer readings can take a quote that a later
+ * value opens or a double-quoted one holds, so a value 1.67.73 hid would show; `redact`
+ * hides what either reading hides (review of 32a41959ab68).
+ */
+const PLAIN_SECRET_LIKE: ReadonlyArray<SecretPattern> = SECRET_LIKE.filter(
+  (secret) => secret.widens !== true,
+).map((secret) => {
+  const source = secret.pattern.source.split(`${SQ_APOSTROPHE}|`).join("");
+  return source === secret.pattern.source
+    ? secret
+    : { ...secret, pattern: new RegExp(source, secret.pattern.flags) };
+});
+
+/** Text the two readings may mask differently: an apostrophe between letters, or sudo. */
+const READINGS_MAY_DIFFER = /[A-Za-z]'[A-Za-z]|sudo/;
+
+function redactWith(line: string, rules: ReadonlyArray<SecretPattern>): string {
   let out = line;
-  for (const secret of SECRET_LIKE) {
+  for (const secret of rules) {
     out =
       secret.unless || secret.keepPrefix || secret.rewrite
         ? out.replace(secret.pattern, (...args) => replacementFor(secret, args))
         : out.replace(secret.pattern, HIDDEN);
   }
   return out;
+}
+
+/**
+ * Every credential-looking run of `line` as "[hidden]". Most text masks the same in both
+ * readings and costs one pass of the rules; the rest is masked in both, and where the longer
+ * reading shows anything the plain one hides, each run either hides is hidden.
+ */
+function redact(line: string): string {
+  return READINGS_MAY_DIFFER.test(line) ? redactTracked(line).out : redactWith(line, SECRET_LIKE);
 }
 
 /** A run of masked text, `[at, at + length)`, that stands for `rawLength` characters of the text. */
@@ -456,22 +510,55 @@ interface MaskEdit {
 }
 
 /**
- * `redact(text)`'s runs, each with how long it was in `text`, so a place in the masked text
- * maps back to one in the text (`rawLengthAt`). Each pass's matches and the runs of the
- * passes before that they touch become one run. Only an approval card cut short needs this.
+ * Where in `match` its replacement hides text: between what the two share in front of the
+ * marker (a kept flag, a kept quote) and behind it. Null when nothing is hidden.
  */
-function redactTracked(text: string): { readonly out: string; readonly edits: MaskEdit[] } {
+function hiddenSpan(match: string, replacement: string): { from: number; to: number } | null {
+  const marker = replacement.indexOf(HIDDEN);
+  if (replacement === match || marker < 0) return null;
+  const tail = replacement.length - replacement.lastIndexOf(HIDDEN) - HIDDEN.length;
+  let from = 0;
+  while (from < marker && from < match.length && match[from] === replacement[from]) from += 1;
+  let back = 0;
+  while (
+    back < tail &&
+    back < match.length - from &&
+    match[match.length - 1 - back] === replacement[replacement.length - 1 - back]
+  ) {
+    back += 1;
+  }
+  return { from, to: match.length - back };
+}
+
+/**
+ * `redactWith(text, rules)`'s hidden runs, each with how long it was in `text`, so a place in
+ * the masked text maps back to one in the text (`rawLengthAt`). A run is only what a marker
+ * stands for, never the flag or quotes kept in front of it; a run a later pass's marker
+ * touches becomes part of that marker's run.
+ */
+function trackWith(
+  text: string,
+  rules: ReadonlyArray<SecretPattern>,
+): { readonly out: string; readonly edits: MaskEdit[] } {
   let out = text;
   let edits: MaskEdit[] = [];
-  for (const secret of SECRET_LIKE) {
+  for (const secret of rules) {
     const found: Array<{ readonly at: number; readonly length: number; readonly next: number }> =
       [];
     const replaced = out.replace(secret.pattern, (...args) => {
       const match = args[0] as string;
       const offset = args[typeof args.at(-1) === "string" ? args.length - 2 : args.length - 3];
-      const replacement = replacementFor(secret, args);
-      if (replacement !== match) {
-        found.push({ at: offset as number, length: match.length, next: replacement.length });
+      const replacement =
+        secret.unless || secret.keepPrefix || secret.rewrite
+          ? replacementFor(secret, args)
+          : HIDDEN;
+      const span = hiddenSpan(match, replacement);
+      if (span) {
+        found.push({
+          at: (offset as number) + span.from,
+          length: span.to - span.from,
+          next: replacement.length - span.from - (match.length - span.to),
+        });
       }
       return replacement;
     });
@@ -516,6 +603,59 @@ function redactTracked(text: string): { readonly out: string; readonly edits: Ma
     edits = merged;
   }
   return { out, edits };
+}
+
+/** The runs of `edits` as `[start, end)` in the text, in order. */
+function rawRuns(edits: ReadonlyArray<MaskEdit>): Array<[number, number]> {
+  const runs: Array<[number, number]> = [];
+  let shift = 0;
+  for (const edit of edits) {
+    const start = edit.at + shift;
+    runs.push([start, start + edit.rawLength]);
+    shift += edit.rawLength - edit.length;
+  }
+  return runs;
+}
+
+/**
+ * `redact(text)` with its runs (`trackWith`). Where the longer reading leaves any character
+ * the plain one hides showing, the text is masked again with each run of either reading, or
+ * of both where they touch, as one "[hidden]".
+ */
+function redactTracked(text: string): { readonly out: string; readonly edits: MaskEdit[] } {
+  const longer = trackWith(text, SECRET_LIKE);
+  if (!READINGS_MAY_DIFFER.test(text)) return longer;
+  const plain = trackWith(text, PLAIN_SECRET_LIKE);
+  const runs = rawRuns(longer.edits);
+  const plainRuns = rawRuns(plain.edits);
+  // Both lists are in order, so one walk finds a plain run no longer run holds.
+  let next = 0;
+  const covered = plainRuns.every(([start, end]) => {
+    if (end <= start) return true;
+    while (next < runs.length && runs[next]![1] < end) next += 1;
+    return next < runs.length && runs[next]![0] <= start;
+  });
+  if (covered) return longer;
+  const all = [...runs, ...plainRuns]
+    .filter(([start, end]) => end > start)
+    .sort((a, b) => a[0] - b[0]);
+  let out = "";
+  const edits: MaskEdit[] = [];
+  let at = 0;
+  for (let index = 0; index < all.length;) {
+    const start = all[index]![0];
+    let end = all[index]![1];
+    index += 1;
+    while (index < all.length && all[index]![0] <= end) {
+      end = Math.max(end, all[index]![1]);
+      index += 1;
+    }
+    out += text.slice(at, start);
+    edits.push({ at: out.length, length: HIDDEN.length, rawLength: end - start });
+    out += HIDDEN;
+    at = end;
+  }
+  return { out: out + text.slice(at), edits };
 }
 
 /** How many characters of the text the first `at` characters of its masked text stand for. */
