@@ -8,6 +8,7 @@ import {
   type Zoom,
   type ZoomSpace,
 } from "./liveZoom";
+import { diffTouches, type DesktopTouch } from "./desktopGestures";
 import { LiveZoomGesture, zoomTouchList, type ZoomTouch } from "./liveZoomGesture";
 
 const space: ZoomSpace = {
@@ -204,5 +205,69 @@ describe("zoomTouchList", () => {
     expect(h.gesture.active).toBe(false);
     expect(h.settled).toHaveLength(1);
     expect(h.zoom().scale).toBeCloseTo(3, 3);
+  });
+});
+
+describe("LiveZoomGesture.rebase (a turn or the keyboard mid-gesture)", () => {
+  it("carries a pinch on from the zoom drawn now: the next event does not jump", () => {
+    const h = harness(false);
+    h.gesture.touches([h.t(1, 150, 350), h.t(2, 210, 350)]);
+    h.gesture.touches([h.t(1, 120, 350), h.t(2, 240, 350)]);
+    const drawnNow = h.zoom();
+    h.gesture.rebase();
+    // The box changed: the same fingers now sit at other box points.
+    h.gesture.touches([h.t(1, 60, 200), h.t(2, 180, 200)]);
+    expect(h.zoom()).toEqual(drawnNow);
+    expect(h.gesture.pinching).toBe(true);
+    h.gesture.touches([h.t(1, 30, 200), h.t(2, 210, 200)]);
+    expect(h.zoom().scale).toBeCloseTo(drawnNow.scale * 1.5, 3);
+  });
+
+  it("keeps a watch-mode pan a pan, never a tap", () => {
+    const h = harness(true);
+    h.setZoom({ scale: 2.5, x: -270, y: -525 });
+    h.gesture.touches([h.t(1, 180, 350)]);
+    h.gesture.touches([h.t(1, 140, 350)]);
+    h.gesture.rebase();
+    h.gesture.touches([h.t(1, 140, 350)]);
+    h.gesture.touches([]);
+    h.advance(100);
+    h.tap(140, 350);
+    // The second tap alone must not toggle the zoom back to fit.
+    expect(h.zoom().scale).toBeCloseTo(2.5, 3);
+  });
+});
+
+describe("desktop touches after a pinch (stale lifted finger)", () => {
+  const raw = (identifier: number, x: number) => ({ identifier, locationX: x, locationY: 50 });
+  function recorder() {
+    const calls: string[] = [];
+    return {
+      calls,
+      recognizer: {
+        down: (touch: DesktopTouch) => calls.push(`down ${touch.id}`),
+        move: (touch: DesktopTouch) => calls.push(`move ${touch.id}`),
+        up: (touch: DesktopTouch) => calls.push(`up ${touch.id}`),
+      },
+    };
+  }
+
+  it("never turns the last finger's release into a new touch", () => {
+    const { calls, recognizer } = recorder();
+    // The pinch cleared the recognizer's fingers; Android still lists finger 2 as it lifts.
+    const known = new Map<number, DesktopTouch>();
+    diffTouches(recognizer, known, zoomTouchList([raw(2, 270)], [raw(2, 270)], "end"));
+    diffTouches(recognizer, known, zoomTouchList([raw(2, 270)], [raw(2, 270)], "release"));
+    expect(calls).toEqual([]);
+    expect(known.size).toBe(0);
+  });
+
+  it("still lifts a one-finger tap where it left", () => {
+    const { calls, recognizer } = recorder();
+    const known = new Map<number, DesktopTouch>();
+    diffTouches(recognizer, known, zoomTouchList([raw(0, 10)], [raw(0, 10)], "move"));
+    diffTouches(recognizer, known, zoomTouchList([raw(0, 10)], [raw(0, 10)], "end"));
+    diffTouches(recognizer, known, zoomTouchList([raw(0, 10)], [raw(0, 10)], "release"));
+    expect(calls).toEqual(["down 0", "up 0"]);
   });
 });

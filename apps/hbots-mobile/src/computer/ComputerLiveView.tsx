@@ -60,6 +60,7 @@ import {
   isZoomed,
   refitZoom,
   sameZoom,
+  screenInFrame,
   screenToFrame,
   zoomLabel,
   type FitAlign,
@@ -221,6 +222,8 @@ export function ComputerLiveView({
   const zoomSpaceRef = useRef<ZoomSpace | null>(null);
   const watchZoomRef = useRef<LiveZoomGesture | null>(null);
   const controlZoomRef = useRef<LiveZoomGesture | null>(null);
+  /** A PC drag that began on the black bars: none of it reaches the laptop. */
+  const dragOffPicture = useRef(false);
 
   const updateNotice = (next: string | null) => {
     if (noticeRef.current === next) return;
@@ -348,6 +351,9 @@ export function ComputerLiveView({
     if (after === null) return;
     const before = zoomSpaceRef.current;
     zoomSpaceRef.current = after;
+    // A pinch or pan under way carries on from the zoom drawn in the new box.
+    watchZoomRef.current?.rebase();
+    controlZoomRef.current?.rebase();
     if (before === null || !isZoomed(zoomRef.current)) return;
     const next = refitZoom(zoomRef.current, before, after);
     if (!sameZoom(next, zoomRef.current)) commitZoom(next);
@@ -370,6 +376,13 @@ export function ComputerLiveView({
   const point = (x: number, y: number) => {
     const space = zoomSpace();
     return space === null ? null : screenToFrame({ x, y }, zoomRef.current, space);
+  };
+
+  /** Full screen: is this box point on the drawn picture, not the black bars or the keyboard gap? */
+  const onPicture = (x: number, y: number) => {
+    if (!zoomableRef.current) return true;
+    const space = zoomSpace();
+    return space !== null && screenInFrame({ x, y }, zoomRef.current, space);
   };
 
   /** A box point as the frame point the server maps onto the monitor. */
@@ -419,6 +432,7 @@ export function ComputerLiveView({
     if (!interactiveRef.current) return;
     switch (action.type) {
       case "click": {
+        if (!onPicture(action.x, action.y)) return;
         const at = desktopPoint(action.x, action.y);
         if (at === null) return;
         const held = takeSticky();
@@ -435,14 +449,21 @@ export function ComputerLiveView({
         return;
       }
       case "dragStart": {
+        dragOffPicture.current = !onPicture(action.x, action.y);
+        if (dragOffPicture.current) return;
         const at = desktopPoint(action.x, action.y);
         if (at !== null) sendDesktop({ _tag: "Pointer", action: "down", ...at });
         return;
       }
       case "dragMove":
+        if (dragOffPicture.current) return;
         desktopMove().push({ x: action.x, y: action.y, deltaX: 0, deltaY: 0 });
         return;
       case "dragEnd": {
+        if (dragOffPicture.current) {
+          dragOffPicture.current = false;
+          return;
+        }
         const at = desktopPoint(action.x, action.y);
         if (at !== null) sendDesktop({ _tag: "Pointer", action: "up", ...at, seq: nextFocusSeq() });
         return;
@@ -481,15 +502,8 @@ export function ComputerLiveView({
       const id = Number(touch.identifier);
       if (known.has(id)) known.set(id, { id, x: touch.locationX, y: touch.locationY });
     }
-    diffTouches(
-      recognizer(),
-      known,
-      event.nativeEvent.touches.map((touch) => ({
-        id: Number(touch.identifier),
-        x: touch.locationX,
-        y: touch.locationY,
-      })),
-    );
+    // The fingers still down: a lifted finger Android still lists must lift, never come back as a new touch.
+    diffTouches(recognizer(), known, zoomTouches(event, phase));
   };
 
   const zoomTouches = (event: GestureResponderEvent, phase: ZoomTouchPhase): ZoomTouch[] =>
@@ -838,7 +852,7 @@ export function ComputerLiveView({
           return;
         }
         const mapped = point(locationX, locationY);
-        if (mapped !== null) {
+        if (mapped !== null && onPicture(locationX, locationY)) {
           send({
             _tag: "Pointer",
             action: "tap",
@@ -859,6 +873,17 @@ export function ComputerLiveView({
       },
     }),
   ).current;
+
+  // Control came or went (or full screen did) mid-gesture: the old responder never
+  // sees the lift, so nothing it held may swallow or send the next touch.
+  useEffect(() => {
+    watchZoomRef.current?.cancel();
+    controlZoomRef.current?.cancel();
+    // eslint-disable-next-line react/exhaustive-effect-dependencies -- cancelTouches reads only refs
+    cancelTouches();
+    dragOffPicture.current = false;
+    gesture.current = null;
+  }, [interactive, fullScreen]);
 
   const desktopResponder = useRef(
     // eslint-disable-next-line react/refs -- the responder is created once

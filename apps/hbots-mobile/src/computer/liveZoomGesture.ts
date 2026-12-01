@@ -59,6 +59,8 @@ export function zoomTouchList(
 }
 
 export const ZOOM_TAP_SLOP_PX = 10;
+/** A touch id no finger has: the gesture restarts on the next event. */
+const REBASED = -1;
 export const ZOOM_TAP_MS = 300;
 export const ZOOM_DOUBLE_TAP_MS = 320;
 export const ZOOM_DOUBLE_TAP_SLOP_PX = 40;
@@ -145,7 +147,8 @@ export class LiveZoomGesture {
         start: { x: touch.x, y: touch.y },
         at: this.options.now(),
         zoom: this.options.zoom(),
-        moved: false,
+        // A finger that was panning before a rebase is still a pan, never a tap.
+        moved: state.kind === "one" && state.id === REBASED,
       };
       return;
     }
@@ -154,6 +157,16 @@ export class LiveZoomGesture {
     if (!state.moved && Math.hypot(dx, dy) <= ZOOM_TAP_SLOP_PX) return;
     state.moved = true;
     this.move(panBy(state.zoom, dx, dy, space));
+  }
+
+  /**
+   * The box changed under the fingers (a turn, the keyboard): the next event
+   * starts the pinch or pan again from the zoom drawn now, so nothing jumps.
+   */
+  rebase(): void {
+    const state = this.state;
+    if (state.kind === "pinch") this.state = { ...state, ids: [REBASED, REBASED] };
+    else if (state.kind === "one") this.state = { ...state, id: REBASED, moved: true };
   }
 
   /** The system took the touches away: keep what was drawn, no tap. */

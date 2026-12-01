@@ -45,9 +45,7 @@ const clampNumber = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value));
 
 /** The fitted frame in base space: its scale (box px per frame unit) and top-left corner. */
-export function fitPlacement(
-  space: ZoomSpace,
-): {
+export function fitPlacement(space: ZoomSpace): {
   readonly scale: number;
   readonly x: number;
   readonly y: number;
@@ -194,6 +192,31 @@ export function screenToFrame(
     scaleX: perPx,
     scaleY: perPx,
   };
+}
+
+/** How far outside the drawn picture, in screen px, a touch still counts as on it. */
+export const FRAME_EDGE_SLOP_PX = 2;
+
+/**
+ * True when a screen point lands on the drawn picture (zoom and fit undone),
+ * allowing `slopPx` screen px past its edge. Full screen fills the whole
+ * screen with the touch layer, so a tap on the black bars must not click.
+ */
+export function screenInFrame(
+  point: Point,
+  zoom: Zoom,
+  space: ZoomSpace,
+  slopPx: number = FRAME_EDGE_SLOP_PX,
+): boolean {
+  const fit = fitPlacement(space);
+  if (fit === null) return false;
+  const base = screenToBase(point, zoom);
+  const fx = (base.x - fit.x) / fit.scale;
+  const fy = (base.y - fit.y) / fit.scale;
+  const slop = slopPx / (fit.scale * zoom.scale);
+  return (
+    fx >= -slop && fy >= -slop && fx <= space.frame.width + slop && fy <= space.frame.height + slop
+  );
 }
 
 /** The screen point a frame point is drawn at (the forward transform; for tests and the flow). */

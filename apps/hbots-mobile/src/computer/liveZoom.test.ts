@@ -12,6 +12,7 @@ import {
   pinchMove,
   pinchStart,
   refitZoom,
+  screenInFrame,
   screenToFrame,
   settleZoom,
   toggleZoomAt,
@@ -279,5 +280,43 @@ describe("zoomLabel", () => {
   it("reads like the Fit button shows it", () => {
     expect(zoomLabel({ scale: 2.5, x: 0, y: 0 })).toBe("2.5×");
     expect(zoomLabel({ scale: 2.04, x: 0, y: 0 })).toBe("2×");
+  });
+});
+
+describe("screenInFrame (taps on the black bars never click)", () => {
+  it("is on the picture in the middle of a letterboxed desktop and off it on the bars", () => {
+    const fit = fitPlacement(desktop)!;
+    expect(screenInFrame({ x: 180, y: fit.y + 20 }, ZOOM_FIT, desktop)).toBe(true);
+    expect(screenInFrame({ x: 180, y: 5 }, ZOOM_FIT, desktop)).toBe(false);
+    expect(screenInFrame({ x: 180, y: fit.y + fit.height + 50 }, ZOOM_FIT, desktop)).toBe(false);
+  });
+
+  it("allows two screen px past the edge and no more", () => {
+    const fit = fitPlacement(desktop)!;
+    expect(screenInFrame({ x: 180, y: fit.y - 1.5 }, ZOOM_FIT, desktop)).toBe(true);
+    expect(screenInFrame({ x: 180, y: fit.y + fit.height + 1.5 }, ZOOM_FIT, desktop)).toBe(true);
+    expect(screenInFrame({ x: 180, y: fit.y - 3 }, ZOOM_FIT, desktop)).toBe(false);
+  });
+
+  it("is off the picture in the gap above the keyboard (top align)", () => {
+    const top: ZoomSpace = { box: { width: 360, height: 400 }, frame: WIDE_DESKTOP, align: "top" };
+    const fit = fitPlacement(top)!;
+    expect(fit.y).toBe(0);
+    expect(screenInFrame({ x: 100, y: fit.height / 2 }, ZOOM_FIT, top)).toBe(true);
+    expect(screenInFrame({ x: 100, y: 300 }, ZOOM_FIT, top)).toBe(false);
+  });
+
+  it("follows the zoom: the drawn picture grows and moves", () => {
+    const zoom = zoomTo(ZOOM_FIT, 2.5, { x: 180, y: 350 }, desktop);
+    const box = drawn(zoom, desktop);
+    expect(screenInFrame({ x: 180, y: box.top + 5 }, zoom, desktop)).toBe(true);
+    expect(screenInFrame({ x: 180, y: box.bottom - 5 }, zoom, desktop)).toBe(true);
+    expect(screenInFrame({ x: 180, y: box.top - 10 }, zoom, desktop)).toBe(false);
+    expect(screenInFrame({ x: 180, y: box.bottom + 10 }, zoom, desktop)).toBe(false);
+  });
+
+  it("is everywhere on a page that fills the box", () => {
+    expect(screenInFrame({ x: 0, y: 0 }, ZOOM_FIT, page)).toBe(true);
+    expect(screenInFrame({ x: 360, y: 700 }, ZOOM_FIT, page)).toBe(true);
   });
 });
