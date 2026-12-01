@@ -1445,10 +1445,16 @@ class Run:
                         f"Bots order {order} (Planner above an idle bot: {above_idle}); Interrupt cleared card and row "
                         f"(row now {cleared.desc.split(', ')[2] if cleared.desc.count(', ') >= 2 else cleared.desc[:40]!r}); device {night}; {size}")
 
+    def f15(self):
+        """Computer tab full screen: pinch, pan, double tap, Fit and landscape, in watch mode and in Take control (computer_zoom.py)."""
+        from computer_zoom import ComputerZoom  # noqa: E402
+
+        return ComputerZoom(self).run()
+
     def flows(self):
         order = [(1, "chat-send-reply", self.f1), (7, "swipe-quote", self.f7), (9, "long-press-reply", self.f9), (3, "camera-entry-once", self.f3), (2, "pick-three-photos", self.f2),
                  ("4s", None, self.f4_seed), (5, "in-app-on-tasks-tab", self.f5), (4, "work-card-unread-only", self.f4), (6, "background-goes-push", self.f6), (8, "open-and-back-logcat-clean", self.f8), (10, "tool-approval-card", self.f10), (11, "restart-laptop-dry-run", self.f11), (12, "secret-card-problem", self.f12),
-                 (13, "email-integrations", self.f13), (14, "working-in-background", self.f14)]
+                 (13, "email-integrations", self.f13), (14, "working-in-background", self.f14), (15, "computer-zoom-landscape", self.f15)]
         only = set(self.a.only.split(",")) if self.a.only else None
         seed_secs = 0
         self.order = order

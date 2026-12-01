@@ -20,19 +20,20 @@ The maintained source for what a phone release must still do. `scripts/drive.py`
 
 ## Features
 
-| Flows   | File                                                   | Covers                                                          |
-| ------- | ------------------------------------------------------ | --------------------------------------------------------------- |
-| 1       | [chat-send-reply.md](./chat-send-reply.md)             | Open a chat from the Bots list, send text, the reply completes  |
-| 7       | [swipe-quote.md](./swipe-quote.md)                     | Swipe a long reply, the whole reply is quoted                   |
-| 9       | [long-press-reply.md](./long-press-reply.md)           | Long press a message, Reply puts the quote in the composer      |
-| 3, 2    | [attach-photos.md](./attach-photos.md)                 | One camera entry, no second camera button, three photos at once |
-| 4, 5, 6 | [work-and-presence.md](./work-and-presence.md)         | Work cards, in-app versus push                                  |
-| 8       | [open-and-back.md](./open-and-back.md)                 | Open a chat from each tab and go back, logcat clean             |
-| 10      | [tool-approval.md](./tool-approval.md)                 | Tool approval card: Approve, Deny, 2-minute auto-decline        |
-| 11      | (drive.py f11)                                         | Restart laptop: hold, confirm, restarting (server dry run)      |
-| 12      | [secret-card.md](./secret-card.md)                     | Secret card: address problem on screen above Save, then saved   |
-| 13      | [email-integrations.md](./email-integrations.md)       | Settings, Integrations, Email: the no-bridge repair state       |
-| 14      | [working-in-background.md](./working-in-background.md) | Task waiting on background work: card, row and header agree     |
+| Flows   | File                                                   | Covers                                                            |
+| ------- | ------------------------------------------------------ | ----------------------------------------------------------------- |
+| 1       | [chat-send-reply.md](./chat-send-reply.md)             | Open a chat from the Bots list, send text, the reply completes    |
+| 7       | [swipe-quote.md](./swipe-quote.md)                     | Swipe a long reply, the whole reply is quoted                     |
+| 9       | [long-press-reply.md](./long-press-reply.md)           | Long press a message, Reply puts the quote in the composer        |
+| 3, 2    | [attach-photos.md](./attach-photos.md)                 | One camera entry, no second camera button, three photos at once   |
+| 4, 5, 6 | [work-and-presence.md](./work-and-presence.md)         | Work cards, in-app versus push                                    |
+| 8       | [open-and-back.md](./open-and-back.md)                 | Open a chat from each tab and go back, logcat clean               |
+| 10      | [tool-approval.md](./tool-approval.md)                 | Tool approval card: Approve, Deny, 2-minute auto-decline          |
+| 11      | (drive.py f11)                                         | Restart laptop: hold, confirm, restarting (server dry run)        |
+| 12      | [secret-card.md](./secret-card.md)                     | Secret card: address problem on screen above Save, then saved     |
+| 13      | [email-integrations.md](./email-integrations.md)       | Settings, Integrations, Email: the no-bridge repair state         |
+| 14      | [working-in-background.md](./working-in-background.md) | Task waiting on background work: card, row and header agree       |
+| 15      | [computer-zoom.md](./computer-zoom.md)                 | Computer live view: pinch, pan, double tap, landscape, zoomed tap |
 
 ## Not covered
 

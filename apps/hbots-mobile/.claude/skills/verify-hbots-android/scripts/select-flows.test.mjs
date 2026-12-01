@@ -177,13 +177,13 @@ NodeTest.test(
   () => {
     const { entries } = flowOrder(driveParts(DRIVE).get("flows"));
     NodeAssert.ok(entries.length >= FLOWS.length);
-    // Take flow 14 out of the base: the head adds it (and its method).
-    const without14 = DRIVE.replace(/, \(14, "working-in-background", self\.f14\)/, "").replace(
-      /\n    def f14\(self\):[\s\S]*?(?=\n    def flows\(self\):)/,
-      "\n",
+    // Take the last flow (15) out of the base: the head adds it (and its method).
+    const without15 = DRIVE.replace(/, \(15, "computer-zoom-landscape", self\.f15\)/, "").replace(
+      /\n    def f15\(self\):[\s\S]*?(?=\n    def )/,
+      "",
     );
-    NodeAssert.notEqual(without14, DRIVE);
-    NodeAssert.deepEqual(driveFlows(without14, DRIVE).flows, [14]);
+    NodeAssert.notEqual(without15, DRIVE);
+    NodeAssert.deepEqual(driveFlows(without15, DRIVE).flows, [15]);
     // A change to flows() outside the order list is shared.
     const loop = DRIVE.replace("seed_secs = 0\n", "seed_secs = 0.0\n");
     NodeAssert.notEqual(loop, DRIVE);

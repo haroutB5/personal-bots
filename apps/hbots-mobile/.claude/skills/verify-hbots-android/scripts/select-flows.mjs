@@ -7,7 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-export const FLOWS = [1, 7, 9, 3, 2, 5, 4, 6, 8, 10, 11, 12, 13, 14];
+export const FLOWS = [1, 7, 9, 3, 2, 5, 4, 6, 8, 10, 11, 12, 13, 14, 15];
 /** drive.py's F10_FILLERS. */
 export const F10_FILLERS = [1, 7, 9, 3, 2, 11, 13, 12];
 export const CORE = [1, 8];
@@ -40,6 +40,7 @@ export const RULES = [
   // every other harness file can change every flow.
   [`${SKILL}scripts/drive.py`, "drive.py", "drive.py, per changed method"],
   [`${SKILL}scripts/select-flows.mjs`, ALL, "the flow selector itself"],
+  [`${SKILL}scripts/computer_zoom.py`, [15], "flow 15's driver"],
   [SKILL, ALL, "the emulator harness"],
   ["scripts/personal/testing/fake-claude/", ALL, "the fake Claude CLI every flow talks to"],
 
@@ -103,7 +104,8 @@ export const RULES = [
   [`${SRC}tasks/`, TASKS, "the Tasks tab"],
   [`${SRC}work/`, TASKS, "the Work view"],
   [`${SRC}notifications/`, [5, 6], "push and notifications"],
-  [`${SRC}computer/`, [8], "the Computer tab"],
+  [`${SRC}computer/`, [8, 15], "the Computer tab"],
+  [`${APP}modules/hbots-liveview/`, [15], "the native live view"],
   [`${SRC}files/`, [8], "the Files tab"],
 
   // App: settings.
@@ -188,6 +190,7 @@ export const DRIVE_METHODS = {
   f13: [13],
   f14_open_lead: [14],
   f14: [14],
+  f15: [15],
   // The offline-draft probe is not a verification flow.
   attach_three: [],
   draft_state: [],
