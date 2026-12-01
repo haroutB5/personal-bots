@@ -23,6 +23,35 @@ const AUTO_LAUNCH_TIMEOUT_MS = 15_000;
 const AUTO_LAUNCH_POLL_MS = 200;
 const CHROME_PRODUCT = /^(Headless)?Chrome\//;
 
+/**
+ * The command that starts the shared Brave. Under systemd (INVOCATION_ID is set) a
+ * detached child still lives in the hbots unit's cgroup, and the unit's
+ * KillMode=control-group would kill Harout's browser on every hbots restart. There
+ * Brave runs in its own transient user scope: `systemd-run --scope` creates the
+ * scope and then execs Brave, so the child pid and exit status are Brave's own.
+ */
+export const sharedBraveCommand = (
+  executablePath: string,
+  args: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv,
+  unitSuffix: string,
+): { readonly file: string; readonly args: ReadonlyArray<string> } => {
+  if ((env.INVOCATION_ID ?? "") === "") return { file: executablePath, args };
+  return {
+    file: "systemd-run",
+    args: [
+      "--user",
+      "--scope",
+      "--collect",
+      "--quiet",
+      `--unit=hbots-shared-brave-${unitSuffix.replace(/[^A-Za-z0-9-]/g, "")}`,
+      "--",
+      executablePath,
+      ...args,
+    ],
+  };
+};
+
 interface PortFile {
   readonly port: number;
   readonly browserPath: string;
@@ -223,13 +252,15 @@ export const ensureSharedEndpoint = async (
         : []),
   ];
 
+  const command = sharedBraveCommand(executablePath, args, launchEnv, `${process.pid}-${now()}`);
+
   const childState: {
     spawnError: Error | null;
     exited: { readonly code: number | null; readonly signal: NodeJS.Signals | null } | null;
   } = { spawnError: null, exited: null };
   let child: SharedBraveChildProcess;
   try {
-    child = spawn(executablePath, args, {
+    child = spawn(command.file, command.args, {
       detached: true,
       stdio: "ignore",
       env: launchEnv,

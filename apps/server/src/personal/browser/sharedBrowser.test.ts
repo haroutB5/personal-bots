@@ -11,6 +11,7 @@ import { BrowserExecutableUnavailable } from "./browserExecutable.ts";
 import {
   ensureSharedEndpoint,
   resolveSharedEndpoint,
+  sharedBraveCommand,
   type SharedBraveChildProcess,
 } from "./sharedBrowser.ts";
 
@@ -308,6 +309,75 @@ describe("ensureSharedEndpoint auto-launch", () => {
       ],
       expect.objectContaining({ detached: true, stdio: "ignore" }),
     );
+  });
+
+  it("under systemd, launches Brave in its own user scope so an hbots restart cannot kill it", async () => {
+    const child = makeFakeChild();
+    const spawn = vi.fn(() => child);
+    let attempts = 0;
+    const resolveEndpoint = vi.fn(async () => {
+      attempts++;
+      if (attempts === 1) throw sharedAttachError("brave-not-running");
+      return ENDPOINT;
+    });
+
+    await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave", env: { INVOCATION_ID: "abc123" } },
+      {
+        resolveEndpoint,
+        detectLock: vi.fn(async () => UNLOCKED),
+        resolveExecutable: vi.fn(() => "/usr/bin/brave"),
+        discoverSession: vi.fn(() => ({
+          available: true,
+          env: { WAYLAND_DISPLAY: "wayland-1" },
+          detail: "wayland wayland-1",
+        })),
+        resolveHeadless: vi.fn(() => false),
+        spawn,
+        sleep: vi.fn(async () => undefined),
+        now: () => 1_700_000_000_000,
+      },
+    );
+
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledWith(
+      "systemd-run",
+      [
+        "--user",
+        "--scope",
+        "--collect",
+        "--quiet",
+        `--unit=hbots-shared-brave-${process.pid}-1700000000000`,
+        "--",
+        "/usr/bin/brave",
+        "--user-data-dir=/fake/brave",
+        "--remote-debugging-port=0",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--ozone-platform=wayland",
+      ],
+      expect.objectContaining({ detached: true, stdio: "ignore" }),
+    );
+    expect(child.unref).toHaveBeenCalledTimes(1);
+  });
+
+  it("sharedBraveCommand runs Brave directly outside systemd and keeps the unit name safe", () => {
+    expect(sharedBraveCommand("/usr/bin/brave", ["--a"], {}, "1-2")).toEqual({
+      file: "/usr/bin/brave",
+      args: ["--a"],
+    });
+    expect(sharedBraveCommand("/usr/bin/brave", ["--a"], { INVOCATION_ID: "" }, "1-2").file).toBe(
+      "/usr/bin/brave",
+    );
+    const scoped = sharedBraveCommand(
+      "/usr/bin/brave",
+      ["--a"],
+      { INVOCATION_ID: "x" },
+      "1;rm -rf/ 2",
+    );
+    expect(scoped.file).toBe("systemd-run");
+    expect(scoped.args).toContain("--unit=hbots-shared-brave-1rm-rf2");
+    expect(scoped.args.slice(-3)).toEqual(["--", "/usr/bin/brave", "--a"]);
   });
 
   it("clears stale lock and stale port file before auto-launching when no live Brave holds the profile", async () => {
