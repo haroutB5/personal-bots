@@ -55,6 +55,7 @@ import {
   type LiveViewHandle,
   type LiveViewMode,
 } from "./liveView";
+import { viewportSyncMessage } from "./liveViewport";
 import {
   DesktopGestureRecognizer,
   desktopFramePoint,
@@ -167,6 +168,10 @@ export function ComputerLiveView({
   const interactiveRef = useRef(interactive);
   // eslint-disable-next-line react/refs -- latest-value ref read by native callbacks
   interactiveRef.current = interactive;
+  const syncViewportRef = useRef(syncViewport);
+  // eslint-disable-next-line react/refs -- latest-value ref read by native callbacks
+  syncViewportRef.current = syncViewport;
+  const liveOpenRef = useRef(false);
   const alive = useRef(true);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewportTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -449,6 +454,7 @@ export function ComputerLiveView({
   }, [mode, controlWanted]);
 
   useEffect(() => {
+    liveOpenRef.current = false;
     if (retryTimer.current !== null) {
       clearTimeout(retryTimer.current);
       retryTimer.current = null;
@@ -461,26 +467,27 @@ export function ComputerLiveView({
 
   /** The page lays out for the phone only while it controls the browser. */
   const requestViewport = () => {
-    const { width, height } = boxRef.current;
-    if (width <= 0 || height <= 0) return;
-    if (mode === "desktop") {
-      const ratio = PixelRatio.get();
-      liveRef.current?.send(
-        desktopInput({
-          _tag: "Viewport",
-          width: Math.round(width * ratio),
-          height: Math.round(height * ratio),
-        }),
-      );
-      return;
-    }
-    if (!syncViewport || !interactiveRef.current) return;
-    liveRef.current?.send(
-      browserInput({ _tag: "Viewport", width: Math.round(width), height: Math.round(height) }),
-    );
+    const message = viewportSyncMessage({
+      mode: modeRef.current,
+      box: boxRef.current,
+      liveOpen: liveOpenRef.current,
+      syncViewport: syncViewportRef.current,
+      interactive: interactiveRef.current,
+      pixelRatio: PixelRatio.get(),
+    });
+    if (message !== null) liveRef.current?.send(message);
   };
 
+  // Browser: resize the remote page as soon as phone control/syncViewport turns on,
+  // even when the socket and layout already settled earlier.
+  useEffect(() => {
+    if (mode !== "browser" || !syncViewport || !interactive) return;
+    requestViewport();
+    // eslint-disable-next-line react/exhaustive-effect-dependencies -- requestViewport reads only refs
+  }, [mode, syncViewport, interactive]);
+
   const liveOpened = () => {
+    liveOpenRef.current = true;
     requestViewport();
     if (modeRef.current !== "desktop") return;
     controlSent.current = null;
@@ -506,6 +513,7 @@ export function ComputerLiveView({
   };
 
   const closed = (event: NativeSyntheticEvent<{ opened: boolean }>) => {
+    liveOpenRef.current = false;
     if (modeRef.current === "desktop") {
       controlSent.current = null;
       cancelTouches();

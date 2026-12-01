@@ -237,8 +237,8 @@ class HbotsLiveView(context: Context, appContext: AppContext) : ExpoView(context
 
   private class LiveFrameView(context: Context) : View(context) {
     private var bitmap: Bitmap? = null
-    private var frameWidth = 1
-    private var frameHeight = 1
+    private var bitmapWidth = 1
+    private var bitmapHeight = 1
     private val matrix = Matrix()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     var isInteractive: Boolean = false
@@ -252,11 +252,11 @@ class HbotsLiveView(context: Context, appContext: AppContext) : ExpoView(context
       setBackgroundColor(Color.BLACK)
     }
 
-    fun setFrame(next: Bitmap, meta: LiveFrameMeta) {
+    fun setFrame(next: Bitmap, @Suppress("UNUSED_PARAMETER") meta: LiveFrameMeta) {
       val previous = bitmap
       bitmap = next
-      frameWidth = meta.width
-      frameHeight = meta.height
+      bitmapWidth = next.width
+      bitmapHeight = next.height
       layoutMatrix()
       invalidate()
       previous?.recycle()
@@ -276,12 +276,9 @@ class HbotsLiveView(context: Context, appContext: AppContext) : ExpoView(context
 
     private fun layoutMatrix() {
       matrix.reset()
-      if (frameWidth <= 0 || frameHeight <= 0 || width <= 0 || height <= 0) return
-      val scale = minOf(width.toFloat() / frameWidth, height.toFloat() / frameHeight)
-      val drawnWidth = frameWidth * scale
-      val drawnHeight = frameHeight * scale
-      matrix.setScale(scale, scale)
-      matrix.postTranslate((width - drawnWidth) / 2f, (height - drawnHeight) / 2f)
+      val fit = LiveFrameFitter.fit(bitmapWidth, bitmapHeight, width, height) ?: return
+      matrix.setScale(fit.scale, fit.scale)
+      matrix.postTranslate(fit.translateX, fit.translateY)
     }
 
     override fun onDraw(canvas: Canvas) {
