@@ -105,6 +105,7 @@ import {
 } from "./computerScreenModel";
 import { superKeyLabel } from "./desktopKeys";
 import type { LiveViewURLs } from "./liveViewAccess";
+import { setLiveRotationAllowed } from "./liveRotation";
 
 const NOW_TICK_MS = 5000;
 const PAGES: ReadonlyArray<{ readonly key: ComputerPage; readonly label: string }> = [
@@ -462,6 +463,16 @@ export function ComputerScreen({
       }
     };
   }, [native, needTicket, ticketRefreshNonce, streamAccess?.fetchedAt]);
+
+  // Full screen turns with the phone (landscape fills the screen); closing it, by
+  // Exit, Back or leaving the tab, puts the app back to portrait.
+  useEffect(() => {
+    if (!isFullScreen) return;
+    setLiveRotationAllowed(true);
+    return () => {
+      setLiveRotationAllowed(false);
+    };
+  }, [isFullScreen]);
 
   const openFullScreen = (source: ComputerSource) => {
     if (!isTicketFresh(streamAccess?.fetchedAt ?? null, Date.now())) {
@@ -1125,7 +1136,18 @@ export function ComputerScreen({
           setFullScreenSource(null);
         }}
       >
-        <View style={[styles.fullScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+        <View
+          style={[
+            styles.fullScreen,
+            {
+              paddingTop: insets.top,
+              paddingBottom: insets.bottom,
+              // Landscape: the camera cutout and a side navigation bar.
+              paddingLeft: insets.left,
+              paddingRight: insets.right,
+            },
+          ]}
+        >
           <View style={styles.controlBar}>
             <Pressable
               accessibilityRole="button"

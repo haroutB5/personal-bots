@@ -3,7 +3,6 @@ import type {
   PersonalDesktopModifier,
   PersonalDesktopViewInput,
 } from "@t3tools/contracts";
-import { fitFrame } from "@hbots/personal-client/computer/computerModel";
 import {
   IconArrowDown,
   IconArrowLeft,
@@ -43,7 +42,6 @@ import {
   fullScreenBackHidesKeyboard,
   liveKeyboardStep,
   liveViewPasswordOpen,
-  mapFramePoint,
   shouldApplyFocusReport,
   type LiveKeyboardEvent,
 } from "./computerScreenModel";
@@ -57,8 +55,20 @@ import {
 } from "./liveView";
 import { viewportSyncMessage } from "./liveViewport";
 import {
+  ZOOM_FIT,
+  fitPlacement,
+  isZoomed,
+  refitZoom,
+  sameZoom,
+  screenToFrame,
+  zoomLabel,
+  type FitAlign,
+  type Zoom,
+  type ZoomSpace,
+} from "./liveZoom";
+import { LiveZoomGesture, type ZoomTouch } from "./liveZoomGesture";
+import {
   DesktopGestureRecognizer,
-  desktopFramePoint,
   diffTouches,
   touchScrollWheel,
   type DesktopGestureAction,
@@ -194,6 +204,18 @@ export function ComputerLiveView({
   const desktopTouches = useRef(new Map<number, DesktopTouch>());
   const desktopMoveRef = useRef<WheelBatcher | null>(null);
   const desktopScrollRef = useRef<WheelBatcher | null>(null);
+  /** Full screen only: pinch, pan and double tap move the picture on the phone, never the laptop. */
+  const zoomable = fullScreen;
+  const zoomableRef = useRef(zoomable);
+  // eslint-disable-next-line react/refs -- latest-value ref read by responder callbacks
+  zoomableRef.current = zoomable;
+  const zoomRef = useRef<Zoom>(ZOOM_FIT);
+  const [zoomShown, setZoomShown] = useState<Zoom>(ZOOM_FIT);
+  const alignRef = useRef<FitAlign>("center");
+  /** The space the current zoom was computed for; a new box or frame refits from it. */
+  const zoomSpaceRef = useRef<ZoomSpace | null>(null);
+  const watchZoomRef = useRef<LiveZoomGesture | null>(null);
+  const controlZoomRef = useRef<LiveZoomGesture | null>(null);
 
   const updateNotice = (next: string | null) => {
     if (noticeRef.current === next) return;
@@ -293,12 +315,71 @@ export function ComputerLiveView({
     if (name !== null) pressDesktopKey(name);
   };
 
+  /** The box, the frame and where the frame sits: what a zoom is relative to. */
+  const zoomSpace = (): ZoomSpace | null => {
+    const meta = metaRef.current;
+    const box = boxRef.current;
+    if (meta === null || !(box.width > 0 && box.height > 0)) return null;
+    return { box, frame: meta, align: alignRef.current };
+  };
+
+  /** Draws a zoom now (the native view's matrix); no React render. */
+  const applyZoom = (zoom: Zoom) => {
+    zoomRef.current = zoom;
+    liveRef.current?.setZoom?.(zoom.scale, zoom.x, zoom.y);
+  };
+
+  /** A gesture ended (or Fit, a turn): draw it and update the Fit button. */
+  const commitZoom = (zoom: Zoom) => {
+    applyZoom(zoom);
+    zoomSpaceRef.current = zoomSpace();
+    setZoomShown((previous) => (sameZoom(previous, zoom) ? previous : zoom));
+  };
+
+  /** The box, the keyboard's place or the frame's shape changed: keep the zoom centred sensibly. */
+  const refitZoomToSpace = () => {
+    if (!zoomableRef.current) return;
+    const after = zoomSpace();
+    if (after === null) return;
+    const before = zoomSpaceRef.current;
+    zoomSpaceRef.current = after;
+    if (before === null || !isZoomed(zoomRef.current)) return;
+    const next = refitZoom(zoomRef.current, before, after);
+    if (!sameZoom(next, zoomRef.current)) commitZoom(next);
+  };
+
+  const zoomGesture = (watch: boolean): LiveZoomGesture => {
+    const holder = watch ? watchZoomRef : controlZoomRef;
+    holder.current ??= new LiveZoomGesture({
+      watch,
+      zoom: () => zoomRef.current,
+      space: zoomSpace,
+      apply: applyZoom,
+      settle: commitZoom,
+      now: () => Date.now(),
+    });
+    return holder.current;
+  };
+
+  /** A box point as the frame point (zoom and fit undone), with frame units per box px. */
+  const point = (x: number, y: number) => {
+    const space = zoomSpace();
+    return space === null ? null : screenToFrame({ x, y }, zoomRef.current, space);
+  };
+
   /** A box point as the frame point the server maps onto the monitor. */
   const desktopPoint = (x: number, y: number) => {
     const meta = metaRef.current;
-    if (meta === null) return null;
-    const at = desktopFramePoint(x, y, fittedRef.current ?? boxRef.current, meta);
-    return at === null ? null : { ...at, frameWidth: meta.width, frameHeight: meta.height };
+    const at = point(x, y);
+    if (meta === null || at === null) return null;
+    const round = (value: number, size: number) =>
+      Math.round(Math.min(size - 0.01, Math.max(0, value)) * 100) / 100;
+    return {
+      x: round(at.x, meta.width),
+      y: round(at.y, meta.height),
+      frameWidth: meta.width,
+      frameHeight: meta.height,
+    };
   };
 
   const desktopMove = (): WheelBatcher => {
@@ -315,10 +396,13 @@ export function ComputerLiveView({
     desktopScrollRef.current ??= createWheelBatcher((step) => {
       const meta = metaRef.current;
       const at = desktopPoint(step.x, step.y);
-      if (meta === null || at === null) return;
-      const box = fittedRef.current ?? boxRef.current;
-      const deltaX = touchScrollWheel(step.deltaX, box.width, meta.width);
-      const deltaY = touchScrollWheel(step.deltaY, box.height, meta.height);
+      const space = zoomSpace();
+      const fit = space === null ? null : fitPlacement(space);
+      if (meta === null || at === null || fit === null) return;
+      // The frame as drawn now: a zoomed picture scrolls less PC per finger px.
+      const scale = zoomRef.current.scale;
+      const deltaX = touchScrollWheel(step.deltaX, fit.width * scale, meta.width);
+      const deltaY = touchScrollWheel(step.deltaY, fit.height * scale, meta.height);
       if (deltaX === 0 && deltaY === 0) return;
       liveRef.current?.send(desktopInput({ _tag: "Scroll", ...at, deltaX, deltaY }));
     }, timerSchedule(DESKTOP_SCROLL_MS));
@@ -376,6 +460,17 @@ export function ComputerLiveView({
 
   /** Feeds every responder event's touches to the recognizer; a lifted finger lifts where it left. */
   const trackTouches = (event: GestureResponderEvent) => {
+    if (zoomableRef.current) {
+      // Full screen: two fingers pinch and pan the picture, never click or scroll the PC.
+      const list = zoomTouches(event);
+      const pinch = zoomGesture(false);
+      if (list.length >= 2 || pinch.active) {
+        // The recognizer lets go of the first finger: no click, and a drag ends where it was.
+        if (desktopTouches.current.size > 0) cancelTouches();
+        pinch.touches(list);
+        return;
+      }
+    }
     const known = desktopTouches.current;
     for (const touch of event.nativeEvent.changedTouches) {
       const id = Number(touch.identifier);
@@ -391,6 +486,13 @@ export function ComputerLiveView({
       })),
     );
   };
+
+  const zoomTouches = (event: GestureResponderEvent): ZoomTouch[] =>
+    event.nativeEvent.touches.map((touch) => ({
+      id: Number(touch.identifier),
+      x: touch.locationX,
+      y: touch.locationY,
+    }));
 
   const cancelTouches = () => {
     const known = desktopTouches.current;
@@ -488,6 +590,8 @@ export function ComputerLiveView({
 
   const liveOpened = () => {
     liveOpenRef.current = true;
+    // A remounted native view starts at fit: give it the zoom the phone shows.
+    applyZoom(zoomRef.current);
     requestViewport();
     if (modeRef.current !== "desktop") return;
     controlSent.current = null;
@@ -501,7 +605,11 @@ export function ComputerLiveView({
 
   const frame = (event: NativeSyntheticEvent<{ width: number; height: number; scale: number }>) => {
     const next = event.nativeEvent;
+    const previous = metaRef.current;
     metaRef.current = { width: next.width, height: next.height };
+    if (previous === null || previous.width !== next.width || previous.height !== next.height) {
+      refitZoomToSpace();
+    }
     setAspect((previous) => {
       const ratio = next.width / next.height;
       return Math.abs(previous - ratio) < 0.001 ? previous : ratio;
@@ -623,25 +731,43 @@ export function ComputerLiveView({
     stepKeyboard({ kind: "focusReport", editable: next.editable, field: reported });
   };
 
-  const fitted = fullScreen && box.width > 0 && box.height > 0 ? fitFrame(box, aspect) : null;
-  const fittedRef = useRef<{ width: number; height: number } | null>(fitted);
-  // eslint-disable-next-line react/refs -- latest-value ref read by pan responder callbacks
-  fittedRef.current = fitted;
+  // The keyboard covers the bottom of the edge-to-edge Modal: the picture moves to the top.
+  const fitAlign: FitAlign = fullScreen && interactive && keyboardOpen ? "top" : "center";
+  useLayoutEffect(() => {
+    alignRef.current = fitAlign;
+    refitZoomToSpace();
+    // eslint-disable-next-line react/exhaustive-effect-dependencies -- refitZoomToSpace reads only refs
+  }, [fitAlign]);
 
   const onLayout = (event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
     if (width !== box.width || height !== box.height) {
       boxRef.current = { width, height };
       setBox({ width, height });
+      // A turn of the phone: keep the zoom, and re-send the browser viewport in control.
+      refitZoomToSpace();
       planViewport();
     }
   };
 
-  const point = (x: number, y: number) => {
-    const meta = metaRef.current;
-    const current = fittedRef.current ?? boxRef.current;
-    if (meta === null) return null;
-    return mapFramePoint({ x, y, box: current, frame: meta });
+  /**
+   * Browser control in full screen: a second finger turns the touch into a
+   * pinch of the picture. The one-finger scroll so far ends, and no finger of
+   * the pinch taps the page. True while the pinch owns the touch.
+   */
+  const browserPinch = (event: GestureResponderEvent): boolean => {
+    if (!zoomableRef.current) return false;
+    const list = zoomTouches(event);
+    const pinch = zoomGesture(false);
+    if (list.length < 2 && !pinch.active) return false;
+    const current = gesture.current;
+    if (current !== null) {
+      gesture.current = null;
+      wheelBatcherRef.current?.flush();
+      if (current.scrolling && scrollEndWanted.current) send({ _tag: "ScrollEnd" });
+    }
+    pinch.touches(list);
+    return true;
   };
 
   const gesture = useRef<{
@@ -657,7 +783,14 @@ export function ComputerLiveView({
     PanResponder.create({
       onStartShouldSetPanResponder: () => interactiveRef.current,
       onMoveShouldSetPanResponder: () => interactiveRef.current,
+      onPanResponderStart: (event) => {
+        browserPinch(event);
+      },
+      onPanResponderEnd: (event) => {
+        browserPinch(event);
+      },
       onPanResponderGrant: (event) => {
+        if (browserPinch(event)) return;
         const { locationX, locationY } = event.nativeEvent;
         gesture.current = {
           startX: locationX,
@@ -668,6 +801,7 @@ export function ComputerLiveView({
         };
       },
       onPanResponderMove: (event) => {
+        if (browserPinch(event)) return;
         const current = gesture.current;
         if (current === null) return;
         const { locationX, locationY } = event.nativeEvent;
@@ -692,6 +826,7 @@ export function ComputerLiveView({
         current.lastY = locationY;
       },
       onPanResponderRelease: (event) => {
+        if (browserPinch(event)) return;
         const current = gesture.current;
         gesture.current = null;
         if (current === null) return;
@@ -713,6 +848,7 @@ export function ComputerLiveView({
         }
       },
       onPanResponderTerminate: () => {
+        controlZoomRef.current?.cancel();
         const current = gesture.current;
         gesture.current = null;
         wheelBatcherRef.current?.flush();
@@ -733,7 +869,26 @@ export function ComputerLiveView({
       onPanResponderMove: (event) => trackTouches(event),
       onPanResponderEnd: (event) => trackTouches(event),
       onPanResponderRelease: (event) => trackTouches(event),
-      onPanResponderTerminate: () => cancelTouches(),
+      onPanResponderTerminate: () => {
+        controlZoomRef.current?.cancel();
+        cancelTouches();
+      },
+    }),
+  ).current;
+
+  /** Watching in full screen: every touch is zoom and pan; nothing reaches the laptop. */
+  const watchResponder = useRef(
+    // eslint-disable-next-line react/refs -- the responder is created once
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => zoomableRef.current && !interactiveRef.current,
+      onMoveShouldSetPanResponder: () => zoomableRef.current && !interactiveRef.current,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (event) => zoomGesture(true).touches(zoomTouches(event)),
+      onPanResponderStart: (event) => zoomGesture(true).touches(zoomTouches(event)),
+      onPanResponderMove: (event) => zoomGesture(true).touches(zoomTouches(event)),
+      onPanResponderEnd: (event) => zoomGesture(true).touches(zoomTouches(event)),
+      onPanResponderRelease: (event) => zoomGesture(true).touches(zoomTouches(event)),
+      onPanResponderTerminate: () => watchZoomRef.current?.cancel(),
     }),
   ).current;
 
@@ -757,13 +912,7 @@ export function ComputerLiveView({
       ]}
       onLayout={onLayout}
     >
-      <View
-        style={
-          fitted === null
-            ? styles.fill
-            : { width: fitted.width, height: fitted.height, alignSelf: "center" }
-        }
-      >
+      <View style={styles.fill}>
         {url === null ? (
           <View style={styles.placeholder}>
             <Text style={styles.placeholderText}>Opening the live view…</Text>
@@ -775,6 +924,7 @@ export function ComputerLiveView({
             url={url}
             mode={mode}
             interactive={interactive}
+            fitAlign={fitAlign}
             paused={paused}
             attemptKey={attemptKey}
             onLiveOpen={liveOpened}
@@ -806,11 +956,12 @@ export function ComputerLiveView({
             }}
           />
         )}
-        {interactive ? (
+        {interactive || zoomable ? (
           <View
             style={styles.fill}
             // eslint-disable-next-line react/refs -- the responders are created once
-            {...(mode === "desktop" ? desktopResponder : responder).panHandlers}
+            {...(!interactive ? watchResponder : mode === "desktop" ? desktopResponder : responder)
+              .panHandlers}
           />
         ) : null}
         {interactive ? (
@@ -883,6 +1034,20 @@ export function ComputerLiveView({
             </Pressable>
           ) : null}
         </View>
+      ) : null}
+
+      {zoomable && isZoomed(zoomShown) ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Zoomed ${zoomLabel(zoomShown)}, fit to screen`}
+          onPress={() => commitZoom(ZOOM_FIT)}
+          style={[
+            styles.zoomChip,
+            interactive && mode === "browser" ? styles.zoomChipAboveDock : null,
+          ]}
+        >
+          <Text style={styles.zoomChipText}>{zoomLabel(zoomShown)} · Fit</Text>
+        </Pressable>
       ) : null}
 
       {interactive && mode === "browser" ? (
@@ -1128,6 +1293,21 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   noticeText: { flex: 1, color: tokens.text, fontSize: 13 },
+  zoomChip: {
+    position: "absolute",
+    right: 10,
+    bottom: 10,
+    minHeight: 36,
+    paddingHorizontal: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 18,
+    backgroundColor: "rgba(15,15,14,0.88)",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: tokens.border,
+  },
+  zoomChipAboveDock: { bottom: 62 },
+  zoomChipText: { color: tokens.text, fontSize: 13, fontWeight: "700" },
   noticeAction: { color: tokens.text, fontSize: 13, fontWeight: "700" },
   dock: {
     position: "absolute",

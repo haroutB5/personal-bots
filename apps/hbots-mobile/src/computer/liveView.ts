@@ -55,6 +55,8 @@ export interface LiveViewProps {
   /** Bumped by the screen when it mints a fresh ticket after a drop. */
   readonly attemptKey?: number;
   readonly interactive?: boolean;
+  /** Full screen: where the fitted frame sits, "top" while the phone keyboard is up. */
+  readonly fitAlign?: "center" | "top";
   readonly style?: StyleProp<ViewStyle>;
   readonly onLiveOpen?: () => void;
   readonly onFrame?: (event: NativeSyntheticEvent<LiveFrameEvent>) => void;
@@ -70,6 +72,8 @@ export interface LiveViewProps {
 
 export interface LiveViewHandle {
   send(message: string): void;
+  /** The phone-side zoom (liveZoom.ts) in layout px; draws only, sends nothing. */
+  setZoom?(scale: number, x: number, y: number): void;
 }
 
 /**

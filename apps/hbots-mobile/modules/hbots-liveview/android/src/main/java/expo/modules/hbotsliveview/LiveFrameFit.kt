@@ -21,6 +21,7 @@ object LiveFrameFitter {
     bitmapHeight: Int,
     viewWidth: Int,
     viewHeight: Int,
+    alignTop: Boolean = false,
   ): LiveFrameFit? {
     if (bitmapWidth <= 0 || bitmapHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) return null
     val scale = minOf(viewWidth.toFloat() / bitmapWidth, viewHeight.toFloat() / bitmapHeight)
@@ -29,9 +30,27 @@ object LiveFrameFitter {
     return LiveFrameFit(
       scale = scale,
       translateX = (viewWidth - drawnWidth) / 2f,
-      translateY = (viewHeight - drawnHeight) / 2f,
+      translateY = if (alignTop) 0f else (viewHeight - drawnHeight) / 2f,
       drawnWidth = drawnWidth,
       drawnHeight = drawnHeight,
+    )
+  }
+
+  /**
+   * The fit with the phone-side zoom on top: screen = zoom * fitted + pan.
+   * [zoom] and the pan come from JavaScript (src/computer/liveZoom.ts), which
+   * clamps them; the pan is in view pixels here. Zoom 1 at (0, 0) is the fit.
+   */
+  fun zoomed(fit: LiveFrameFit, zoom: Float, panX: Float, panY: Float): LiveFrameFit {
+    val z = if (zoom.isFinite() && zoom > 0f) zoom else 1f
+    val x = if (panX.isFinite()) panX else 0f
+    val y = if (panY.isFinite()) panY else 0f
+    return LiveFrameFit(
+      scale = fit.scale * z,
+      translateX = fit.translateX * z + x,
+      translateY = fit.translateY * z + y,
+      drawnWidth = fit.drawnWidth * z,
+      drawnHeight = fit.drawnHeight * z,
     )
   }
 }

@@ -28,6 +28,9 @@ class HbotsLiveViewModule : Module() {
       Prop("interactive") { view: HbotsLiveView, interactive: Boolean ->
         view.interactive = interactive
       }
+      Prop("fitAlign") { view: HbotsLiveView, align: String? ->
+        view.fitAlign = align ?: "center"
+      }
 
       Events(
         "onLiveOpen",
@@ -45,6 +48,24 @@ class HbotsLiveViewModule : Module() {
       AsyncFunction("send") { view: HbotsLiveView, message: String ->
         view.send(message)
       }
+
+      AsyncFunction("setZoom") { view: HbotsLiveView, scale: Double, x: Double, y: Double ->
+        view.setZoom(scale, x, y)
+      }
+    }
+
+    /**
+     * Full screen turns rotation on (landscape fills the screen); closing it
+     * puts the app back to portrait. The manifest keeps portrait for the rest
+     * of the app, and MainActivity handles orientation changes itself, so a
+     * turn never recreates the activity.
+     */
+    Function("setRotationAllowed") { allowed: Boolean ->
+      val activity = appContext.currentActivity ?: return@Function false
+      activity.runOnUiThread {
+        activity.requestedOrientation = LiveRotation.requestedOrientation(allowed)
+      }
+      true
     }
   }
 }

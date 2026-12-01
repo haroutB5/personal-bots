@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import expo.modules.kotlin.AppContext
@@ -83,6 +84,24 @@ class HbotsLiveView(context: Context, appContext: AppContext) : ExpoView(context
       field = value
       frameView.isInteractive = value
     }
+
+  /** "top" while the phone keyboard covers the bottom of full screen; "center" otherwise. */
+  var fitAlign: String = "center"
+    set(value) {
+      if (field == value) return
+      field = value
+      frameView.alignTop = value == "top"
+    }
+
+  /**
+   * The phone-side zoom (src/computer/liveZoom.ts): scale and pan in layout
+   * px (dp). Only the drawing changes; nothing is sent to the laptop.
+   */
+  fun setZoom(scale: Double, x: Double, y: Double) {
+    val density = resources.displayMetrics.density
+    val apply = { frameView.setZoom(scale.toFloat(), (x * density).toFloat(), (y * density).toFloat()) }
+    if (Looper.myLooper() == Looper.getMainLooper()) apply() else post { apply() }
+  }
 
   init {
     addView(
@@ -241,6 +260,16 @@ class HbotsLiveView(context: Context, appContext: AppContext) : ExpoView(context
     private var bitmapHeight = 1
     private val matrix = Matrix()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private var zoom = 1f
+    private var panX = 0f
+    private var panY = 0f
+    var alignTop: Boolean = false
+      set(value) {
+        if (field == value) return
+        field = value
+        layoutMatrix()
+        invalidate()
+      }
     var isInteractive: Boolean = false
       set(value) {
         field = value
@@ -262,6 +291,16 @@ class HbotsLiveView(context: Context, appContext: AppContext) : ExpoView(context
       previous?.recycle()
     }
 
+    fun setZoom(nextZoom: Float, nextPanX: Float, nextPanY: Float) {
+      if (nextZoom == zoom && nextPanX == panX && nextPanY == panY) return
+      zoom = nextZoom
+      panX = nextPanX
+      panY = nextPanY
+      layoutMatrix()
+      // Drawn on the next vsync: one redraw a frame however many moves arrive.
+      postInvalidateOnAnimation()
+    }
+
     fun clear() {
       val previous = bitmap
       bitmap = null
@@ -276,7 +315,8 @@ class HbotsLiveView(context: Context, appContext: AppContext) : ExpoView(context
 
     private fun layoutMatrix() {
       matrix.reset()
-      val fit = LiveFrameFitter.fit(bitmapWidth, bitmapHeight, width, height) ?: return
+      val fitted = LiveFrameFitter.fit(bitmapWidth, bitmapHeight, width, height, alignTop) ?: return
+      val fit = LiveFrameFitter.zoomed(fitted, zoom, panX, panY)
       matrix.setScale(fit.scale, fit.scale)
       matrix.postTranslate(fit.translateX, fit.translateY)
     }
