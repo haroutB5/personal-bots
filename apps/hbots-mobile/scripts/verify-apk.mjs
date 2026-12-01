@@ -94,6 +94,9 @@ const REQUIRED_PERMISSIONS = [
   "android.permission.FOREGROUND_SERVICE_MICROPHONE",
   // Live Updates on Android 16 (X3): lets the working notification ask to be promoted.
   "android.permission.POST_PROMOTED_NOTIFICATIONS",
+  // Laptop offline alert: phone-online check and restarting its alarm after a reboot.
+  "android.permission.ACCESS_NETWORK_STATE",
+  "android.permission.RECEIVE_BOOT_COMPLETED",
 ];
 for (const permission of REQUIRED_PERMISSIONS) {
   const present = manifest.includes(permission);
@@ -201,6 +204,20 @@ failed ||= !receiverOk;
 console.log(
   `${receiverOk ? "ok  " : "FAIL"} UpdateInstallReceiver exported=${receiver?.exported ?? "missing"} (expected false)`,
 );
+
+// Laptop offline alert: both receivers present and never exported (the system still delivers
+// BOOT_COMPLETED and MY_PACKAGE_REPLACED to unexported receivers).
+for (const name of [
+  "expo.modules.hbotsnotify.LaptopWatchReceiver",
+  "expo.modules.hbotsnotify.LaptopWatchBootReceiver",
+]) {
+  const component = components.find((candidate) => candidate.name === name);
+  const ok = component?.kind === "receiver" && component.exported === "false";
+  failed ||= !ok;
+  console.log(
+    `${ok ? "ok  " : "FAIL"} ${name.split(".").at(-1)} exported=${component?.exported ?? "missing"} (expected false)`,
+  );
+}
 
 const voiceService = components.find(
   (component) => component.name === "expo.modules.hbotsvoice.VoiceCallService",

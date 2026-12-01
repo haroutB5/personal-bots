@@ -3,8 +3,20 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
   <!-- Android 16 Live Update for the working notification. A normal permission: no prompt. -->
   <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
+  <!-- Laptop offline alert: knows whether the phone itself is online, and restarts its check alarm after a reboot. -->
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
   <application>
     <receiver android:name="expo.modules.hbotsnotify.NotificationActionReceiver" android:exported="false"/>
+    <receiver android:name="expo.modules.hbotsnotify.LaptopWatchReceiver" android:exported="false"/>
+    <!-- Not exported: BOOT_COMPLETED and MY_PACKAGE_REPLACED come from the system, which reaches
+         unexported receivers. -->
+    <receiver android:name="expo.modules.hbotsnotify.LaptopWatchBootReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED"/>
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+      </intent-filter>
+    </receiver>
     <!-- Test hook for a build with no Firebase: a shell broadcast feeds the same handler a push would.
          Held by the shell only (DUMP), and it does nothing in a build that has Firebase. -->
     <receiver

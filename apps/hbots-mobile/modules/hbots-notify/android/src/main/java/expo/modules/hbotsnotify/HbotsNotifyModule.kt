@@ -16,6 +16,12 @@ class HbotsNotifyModule : Module() {
   private fun app(): Context =
     appContext.reactContext?.applicationContext ?: throw IllegalStateException("no context")
 
+  /** Starts the laptop offline check unless it already runs; reads the session off the JS thread. */
+  private fun startLaptopWatch() {
+    val context = appContext.reactContext?.applicationContext ?: return
+    Thread { runCatching { LaptopWatch.ensureScheduled(context) } }.start()
+  }
+
   private fun launchSettings(intent: Intent) {
     val context = app()
     context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -25,7 +31,10 @@ class HbotsNotifyModule : Module() {
     Name("HbotsNotify")
     Events("tokenRefresh")
 
-    OnCreate { TokenEvents.listener = { token -> sendEvent("tokenRefresh", mapOf("token" to token)) } }
+    OnCreate {
+      TokenEvents.listener = { token -> sendEvent("tokenRefresh", mapOf("token" to token)) }
+      startLaptopWatch()
+    }
     OnDestroy { TokenEvents.listener = null }
 
     /** True only when Firebase classes are compiled into this build. */
@@ -60,6 +69,8 @@ class HbotsNotifyModule : Module() {
       ShadeCleanup.cancelScope(app(), leftBehind)
       NotifyChannels.syncBots(app(), policy.bots)
       if (BuildConfig.FCM_CONFIGURED) NotifyChannels.ensureBots(app(), policy.bots)
+      // Runs after sign-in too, so a newly paired phone starts watching without a restart.
+      startLaptopWatch()
     }
 
     Function("notificationsEnabled") { NotificationManagerCompat.from(app()).areNotificationsEnabled() }
