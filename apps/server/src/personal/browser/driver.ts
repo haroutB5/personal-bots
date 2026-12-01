@@ -25,7 +25,7 @@ import { resolveBrowserExecutable } from "./browserExecutable.ts";
 import { keepBrowserPriorityNormal } from "./browserPriority.ts";
 import { refuseImportedProfile } from "./importedProfile.ts";
 import { jpegSize } from "./jpegSize.ts";
-import { resolveSharedEndpoint } from "./sharedBrowser.ts";
+import { ensureSharedEndpoint, type EnsureSharedEndpointDeps } from "./sharedBrowser.ts";
 
 export interface ViewportSize {
   readonly width: number;
@@ -259,6 +259,9 @@ export interface BrowserLaunchOptions {
 
 export interface BrowserAttachOptions {
   readonly userDataDir: string;
+  readonly executablePath?: string | undefined;
+  readonly headless?: boolean | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
 }
 
 export interface BrowserDriver {
@@ -870,6 +873,8 @@ function wrapPlaywrightPage(
 export interface PlaywrightDriverOptions {
   /** Test seam: resolves the executable without touching this machine's install. */
   readonly resolveExecutable?: (configured: string | undefined) => string;
+  /** Test seam: overrides shared Brave auto-launch dependencies. */
+  readonly sharedEndpointDeps?: EnsureSharedEndpointDeps;
 }
 
 /** Real Brave via playwright-core. Loaded lazily so tests never import it. */
@@ -877,7 +882,20 @@ export const makePlaywrightDriver = (
   driverOptions: PlaywrightDriverOptions = {},
 ): BrowserDriver => ({
   attach: async (options) => {
-    const endpoint = await resolveSharedEndpoint(options.userDataDir);
+    const endpoint = await ensureSharedEndpoint(
+      {
+        userDataDir: options.userDataDir,
+        executablePath: options.executablePath,
+        headless: options.headless,
+        env: options.env,
+      },
+      {
+        ...(driverOptions.resolveExecutable === undefined
+          ? {}
+          : { resolveExecutable: (configured) => driverOptions.resolveExecutable!(configured) }),
+        ...driverOptions.sharedEndpointDeps,
+      },
+    );
     const { chromium } = await import("playwright-core");
     const browser = await chromium
       .connectOverCDP(endpoint.wsEndpoint, { noDefaults: true, timeout: ATTACH_TIMEOUT_MS })

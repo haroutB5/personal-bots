@@ -1,9 +1,26 @@
+// @effect-diagnostics nodeBuiltinImport:off - shared browser probing and detached Brave auto-launch use Node FS/child_process directly.
+// @effect-diagnostics globalDate:off - polling deadline uses wall-clock time outside Effect.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 
-import { sharedAttachError } from "./browserBackend.ts";
+import { SharedAttachError, sharedAttachError } from "./browserBackend.ts";
+import { resolveBrowserExecutable } from "./browserExecutable.ts";
+import {
+  clearStaleProfileLock,
+  detectProfileLock,
+  type ProfileLockState,
+} from "./browserShared.ts";
+import {
+  discoverGraphicalSession,
+  resolveBrowserHeadless,
+  type GraphicalSession,
+} from "./headlessMode.ts";
 
 const PROBE_TIMEOUT_MS = 2_000;
+const AUTO_LAUNCH_TIMEOUT_MS = 15_000;
+const AUTO_LAUNCH_POLL_MS = 200;
 const CHROME_PRODUCT = /^(Headless)?Chrome\//;
 
 interface PortFile {
@@ -69,4 +86,205 @@ export const resolveSharedEndpoint = async (
     throw sharedAttachError("wrong-browser");
   }
   return { wsEndpoint: `ws://127.0.0.1:${port}${browserPath}` };
+};
+
+export interface SharedBraveChildProcess {
+  once(event: "error", listener: (error: Error) => void): unknown;
+  once(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): unknown;
+  off?(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): unknown;
+  unref(): void;
+}
+
+export interface SharedBrowserLaunchOptions {
+  readonly userDataDir: string;
+  readonly executablePath?: string | undefined;
+  readonly headless?: boolean | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
+}
+
+export interface EnsureSharedEndpointDeps {
+  readonly resolveEndpoint?: (userDataDir: string) => Promise<{ readonly wsEndpoint: string }>;
+  readonly detectLock?: (profileDir: string) => Promise<ProfileLockState>;
+  readonly clearStaleLock?: (profileDir: string) => Promise<boolean>;
+  readonly removeStalePortFile?: (userDataDir: string) => Promise<void>;
+  readonly resolveExecutable?: (configured: string | undefined, env: NodeJS.ProcessEnv) => string;
+  readonly discoverSession?: (env: NodeJS.ProcessEnv) => GraphicalSession;
+  readonly resolveHeadless?: (env: NodeJS.ProcessEnv, sessionAvailable: boolean) => boolean;
+  readonly spawn?: (
+    executablePath: string,
+    args: ReadonlyArray<string>,
+    options: {
+      readonly detached: true;
+      readonly stdio: "ignore";
+      readonly env: NodeJS.ProcessEnv;
+    },
+  ) => SharedBraveChildProcess;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly now?: () => number;
+  readonly pollIntervalMs?: number;
+  readonly timeoutMs?: number;
+}
+
+/**
+ * Resolves the shared Brave debugging endpoint, automatically launching a
+ * detached Brave instance on `userDataDir` if Brave is not running (or left a
+ * stale `DevToolsActivePort` with no live process holding the profile).
+ *
+ * Refuses to launch when another browser answers on the port (`wrong-browser`)
+ * or when a live process already holds the profile lock.
+ */
+export const ensureSharedEndpoint = async (
+  options: SharedBrowserLaunchOptions,
+  deps: EnsureSharedEndpointDeps = {},
+): Promise<{ readonly wsEndpoint: string }> => {
+  const resolveEndpoint = deps.resolveEndpoint ?? resolveSharedEndpoint;
+  const detectLock = deps.detectLock ?? detectProfileLock;
+  const clearStaleLock = deps.clearStaleLock ?? clearStaleProfileLock;
+  const removeStalePortFile =
+    deps.removeStalePortFile ??
+    ((dir: string) =>
+      NodeFSP.unlink(NodePath.join(dir, "DevToolsActivePort")).catch(() => undefined));
+  const resolveExecutable =
+    deps.resolveExecutable ??
+    ((configured: string | undefined, env: NodeJS.ProcessEnv) =>
+      resolveBrowserExecutable({ configured, env }));
+  const discoverSession = deps.discoverSession ?? discoverGraphicalSession;
+  const resolveHeadless =
+    deps.resolveHeadless ??
+    ((env: NodeJS.ProcessEnv, sessionAvailable: boolean) =>
+      resolveBrowserHeadless(env, undefined, sessionAvailable));
+  const spawn =
+    deps.spawn ??
+    ((
+      executablePath: string,
+      args: ReadonlyArray<string>,
+      spawnOptions: {
+        readonly detached: true;
+        readonly stdio: "ignore";
+        readonly env: NodeJS.ProcessEnv;
+      },
+    ) => NodeChildProcess.spawn(executablePath, args, spawnOptions));
+  const sleep = deps.sleep ?? ((ms: number) => NodeTimersPromises.setTimeout(ms));
+  const now = deps.now ?? (() => Date.now());
+  const pollIntervalMs = deps.pollIntervalMs ?? AUTO_LAUNCH_POLL_MS;
+  const timeoutMs = deps.timeoutMs ?? AUTO_LAUNCH_TIMEOUT_MS;
+
+  try {
+    return await resolveEndpoint(options.userDataDir);
+  } catch (cause) {
+    if (!(cause instanceof SharedAttachError)) throw cause;
+    if (cause.reason !== "brave-not-running" && cause.reason !== "port-file-stale") {
+      throw cause;
+    }
+    const lock = await detectLock(options.userDataDir);
+    if (lock.locked) {
+      throw cause;
+    }
+    if (lock.stale) {
+      await clearStaleLock(options.userDataDir).catch(() => false);
+    }
+    if (cause.reason === "port-file-stale") {
+      await removeStalePortFile(options.userDataDir).catch(() => undefined);
+    }
+  }
+
+  const baseEnv = options.env ?? process.env;
+  const session = discoverSession(baseEnv);
+  const headless = options.headless ?? resolveHeadless(baseEnv, session.available);
+  const launchEnv: NodeJS.ProcessEnv = { ...baseEnv, ...session.env };
+
+  let executablePath: string;
+  try {
+    executablePath = resolveExecutable(options.executablePath, launchEnv);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    throw sharedAttachError("launch-failed", message);
+  }
+
+  if (deps.spawn === undefined) {
+    await NodeFSP.mkdir(options.userDataDir, { recursive: true }).catch(() => undefined);
+  }
+
+  const args = [
+    `--user-data-dir=${options.userDataDir}`,
+    "--remote-debugging-port=0",
+    "--no-first-run",
+    "--no-default-browser-check",
+    ...(headless
+      ? ["--headless=new"]
+      : launchEnv.WAYLAND_DISPLAY !== undefined && (launchEnv.DISPLAY ?? "") === ""
+        ? ["--ozone-platform=wayland"]
+        : []),
+  ];
+
+  const childState: {
+    spawnError: Error | null;
+    exited: { readonly code: number | null; readonly signal: NodeJS.Signals | null } | null;
+  } = { spawnError: null, exited: null };
+  let child: SharedBraveChildProcess;
+  try {
+    child = spawn(executablePath, args, {
+      detached: true,
+      stdio: "ignore",
+      env: launchEnv,
+    });
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    throw sharedAttachError("launch-failed", `Failed to launch Brave: ${message}`);
+  }
+
+  const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    childState.exited = { code, signal };
+  };
+  child.once("error", (err) => {
+    childState.spawnError = err;
+  });
+  child.once("exit", onExit);
+  child.unref();
+
+  const deadline = now() + timeoutMs;
+  try {
+    while (true) {
+      if (childState.spawnError !== null) {
+        throw sharedAttachError(
+          "launch-failed",
+          `Failed to launch Brave: ${childState.spawnError.message}`,
+        );
+      }
+      try {
+        return await resolveEndpoint(options.userDataDir);
+      } catch (cause) {
+        if (!(cause instanceof SharedAttachError)) throw cause;
+        if (cause.reason === "wrong-browser" || cause.reason === "launch-failed") {
+          throw cause;
+        }
+      }
+      const exitInfo = childState.exited;
+      if (exitInfo !== null && (exitInfo.code !== 0 || exitInfo.signal !== null)) {
+        const status =
+          exitInfo.signal !== null
+            ? `signal ${exitInfo.signal}`
+            : `code ${exitInfo.code ?? "unknown"}`;
+        throw sharedAttachError(
+          "launch-failed",
+          `Brave exited before its debugging port was ready (${status}).`,
+        );
+      }
+      if (now() >= deadline) {
+        throw sharedAttachError(
+          "launch-failed",
+          `Timed out waiting for Brave to open its debugging port after ${timeoutMs}ms.`,
+        );
+      }
+      await sleep(pollIntervalMs);
+    }
+  } finally {
+    child.off?.("exit", onExit);
+  }
 };

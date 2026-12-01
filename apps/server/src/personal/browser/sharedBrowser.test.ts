@@ -4,10 +4,15 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { SharedAttachError, sharedAttachSentence } from "./browserBackend.ts";
-import { resolveSharedEndpoint } from "./sharedBrowser.ts";
+import { SharedAttachError, sharedAttachError, sharedAttachSentence } from "./browserBackend.ts";
+import { BrowserExecutableUnavailable } from "./browserExecutable.ts";
+import {
+  ensureSharedEndpoint,
+  resolveSharedEndpoint,
+  type SharedBraveChildProcess,
+} from "./sharedBrowser.ts";
 
 const folders: string[] = [];
 const servers: NodeHttp.Server[] = [];
@@ -145,5 +150,352 @@ describe("attaching to the shared browser", () => {
     expect(sharedAttachSentence("wrong-browser")).toBe(
       "Something other than Brave answers on Brave's debugging port. Ask Harout to check the shared browser setting.",
     );
+    expect(sharedAttachSentence("launch-failed")).toBe(
+      "Brave could not be started automatically on the laptop. Ask Harout to open it.",
+    );
+  });
+});
+
+interface FakeChild extends SharedBraveChildProcess {
+  readonly unref: ReturnType<typeof vi.fn<() => void>>;
+  emitError: (err: Error) => void;
+  emitExit: (code: number | null, signal: NodeJS.Signals | null) => void;
+}
+
+const makeFakeChild = (): FakeChild => {
+  const errorListeners: Array<(err: Error) => void> = [];
+  const exitListeners: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = [];
+  const unref = vi.fn();
+  return {
+    once: (event: "error" | "exit", listener: (...args: any[]) => void) => {
+      if (event === "error") errorListeners.push(listener as (err: Error) => void);
+      else
+        exitListeners.push(
+          listener as (code: number | null, signal: NodeJS.Signals | null) => void,
+        );
+    },
+    off: (
+      event: "exit",
+      listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+    ) => {
+      if (event === "exit") {
+        const index = exitListeners.indexOf(listener);
+        if (index !== -1) exitListeners.splice(index, 1);
+      }
+    },
+    unref,
+    emitError: (err) => {
+      for (const listener of errorListeners.splice(0)) listener(err);
+    },
+    emitExit: (code, signal) => {
+      for (const listener of exitListeners.splice(0)) listener(code, signal);
+    },
+  };
+};
+
+describe("ensureSharedEndpoint auto-launch", () => {
+  const ENDPOINT = { wsEndpoint: `ws://127.0.0.1:9222${BROWSER_PATH}` };
+  const UNLOCKED = { locked: false, pid: null, stale: false } as const;
+  const STALE_LOCK = { locked: false, pid: 99999, stale: true } as const;
+  const LIVE_LOCK = { locked: true, pid: 12345, stale: false } as const;
+
+  it("returns immediately without spawning when Brave is already running", async () => {
+    const spawn = vi.fn();
+    const resolveEndpoint = vi.fn(async () => ENDPOINT);
+
+    const result = await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave" },
+      { resolveEndpoint, spawn },
+    );
+
+    expect(result).toEqual(ENDPOINT);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("auto-launches Brave detached on missing port file and polls until ready", async () => {
+    const child = makeFakeChild();
+    const spawn = vi.fn(() => child);
+    let attempts = 0;
+    const resolveEndpoint = vi.fn(async () => {
+      attempts++;
+      if (attempts < 3) throw sharedAttachError("brave-not-running");
+      return ENDPOINT;
+    });
+    const sleep = vi.fn(async () => undefined);
+
+    const result = await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave", env: {} },
+      {
+        resolveEndpoint,
+        detectLock: vi.fn(async () => UNLOCKED),
+        resolveExecutable: vi.fn(() => "/usr/bin/brave"),
+        discoverSession: vi.fn(() => ({
+          available: true,
+          env: {
+            WAYLAND_DISPLAY: "wayland-1",
+            DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+          },
+          detail: "wayland wayland-1",
+        })),
+        resolveHeadless: vi.fn(() => false),
+        spawn,
+        sleep,
+        pollIntervalMs: 10,
+        timeoutMs: 1_000,
+      },
+    );
+
+    expect(result).toEqual(ENDPOINT);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledWith(
+      "/usr/bin/brave",
+      [
+        "--user-data-dir=/fake/brave",
+        "--remote-debugging-port=0",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--ozone-platform=wayland",
+      ],
+      {
+        detached: true,
+        stdio: "ignore",
+        env: {
+          WAYLAND_DISPLAY: "wayland-1",
+          DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+        },
+      },
+    );
+    expect(child.unref).toHaveBeenCalledTimes(1);
+    expect(resolveEndpoint).toHaveBeenCalledTimes(3);
+    expect(sleep).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to --headless=new when no graphical session is available", async () => {
+    const child = makeFakeChild();
+    const spawn = vi.fn(() => child);
+    let attempts = 0;
+    const resolveEndpoint = vi.fn(async () => {
+      attempts++;
+      if (attempts === 1) throw sharedAttachError("brave-not-running");
+      return ENDPOINT;
+    });
+
+    await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave", env: {} },
+      {
+        resolveEndpoint,
+        detectLock: vi.fn(async () => UNLOCKED),
+        resolveExecutable: vi.fn(() => "/usr/bin/brave"),
+        discoverSession: vi.fn(() => ({
+          available: false,
+          env: {},
+          detail: "no graphical session found",
+        })),
+        resolveHeadless: vi.fn((_env, available) => !available),
+        spawn,
+        sleep: vi.fn(async () => undefined),
+      },
+    );
+
+    expect(spawn).toHaveBeenCalledWith(
+      "/usr/bin/brave",
+      [
+        "--user-data-dir=/fake/brave",
+        "--remote-debugging-port=0",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--headless=new",
+      ],
+      expect.objectContaining({ detached: true, stdio: "ignore" }),
+    );
+  });
+
+  it("clears stale lock and stale port file before auto-launching when no live Brave holds the profile", async () => {
+    const child = makeFakeChild();
+    const spawn = vi.fn(() => child);
+    const clearStaleLock = vi.fn(async () => true);
+    const removeStalePortFile = vi.fn(async () => undefined);
+    let attempts = 0;
+    const resolveEndpoint = vi.fn(async () => {
+      attempts++;
+      if (attempts === 1) throw sharedAttachError("port-file-stale");
+      return ENDPOINT;
+    });
+
+    const result = await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave", env: { DISPLAY: ":0" } },
+      {
+        resolveEndpoint,
+        detectLock: vi.fn(async () => STALE_LOCK),
+        clearStaleLock,
+        removeStalePortFile,
+        resolveExecutable: vi.fn(() => "/usr/bin/brave"),
+        discoverSession: vi.fn(() => ({
+          available: true,
+          env: { DISPLAY: ":0" },
+          detail: "X :0",
+        })),
+        resolveHeadless: vi.fn(() => false),
+        spawn,
+        sleep: vi.fn(async () => undefined),
+      },
+    );
+
+    expect(result).toEqual(ENDPOINT);
+    expect(clearStaleLock).toHaveBeenCalledWith("/fake/brave");
+    expect(removeStalePortFile).toHaveBeenCalledWith("/fake/brave");
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(child.unref).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not auto-launch on stale port file when a live Brave still holds the profile lock", async () => {
+    const spawn = vi.fn();
+    const removeStalePortFile = vi.fn(async () => undefined);
+
+    const failure = await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave" },
+      {
+        resolveEndpoint: vi.fn(async () => {
+          throw sharedAttachError("port-file-stale");
+        }),
+        detectLock: vi.fn(async () => LIVE_LOCK),
+        removeStalePortFile,
+        spawn,
+      },
+    ).catch((cause: unknown) => cause);
+
+    expect(failure).toBeInstanceOf(SharedAttachError);
+    expect((failure as SharedAttachError).reason).toBe("port-file-stale");
+    expect(spawn).not.toHaveBeenCalled();
+    expect(removeStalePortFile).not.toHaveBeenCalled();
+  });
+
+  it("refuses to auto-launch on wrong-browser", async () => {
+    const spawn = vi.fn();
+    const detectLock = vi.fn(async () => UNLOCKED);
+
+    const failure = await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave" },
+      {
+        resolveEndpoint: vi.fn(async () => {
+          throw sharedAttachError("wrong-browser");
+        }),
+        detectLock,
+        spawn,
+      },
+    ).catch((cause: unknown) => cause);
+
+    expect(failure).toBeInstanceOf(SharedAttachError);
+    expect((failure as SharedAttachError).reason).toBe("wrong-browser");
+    expect(spawn).not.toHaveBeenCalled();
+    expect(detectLock).not.toHaveBeenCalled();
+  });
+
+  it("fails with launch-failed on polling timeout", async () => {
+    const child = makeFakeChild();
+    let clock = 1_000;
+
+    const failure = await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave", env: {} },
+      {
+        resolveEndpoint: vi.fn(async () => {
+          throw sharedAttachError("brave-not-running");
+        }),
+        detectLock: vi.fn(async () => UNLOCKED),
+        resolveExecutable: vi.fn(() => "/usr/bin/brave"),
+        discoverSession: vi.fn(() => ({ available: false, env: {}, detail: "none" })),
+        resolveHeadless: vi.fn(() => true),
+        spawn: vi.fn(() => child),
+        sleep: vi.fn(async (ms: number) => {
+          clock += ms;
+        }),
+        now: () => clock,
+        pollIntervalMs: 100,
+        timeoutMs: 300,
+      },
+    ).catch((cause: unknown) => cause);
+
+    expect(failure).toBeInstanceOf(SharedAttachError);
+    expect((failure as SharedAttachError).reason).toBe("launch-failed");
+    expect((failure as SharedAttachError).message).toContain("Timed out waiting for Brave");
+  });
+
+  it("fails fast with launch-failed when spawned Brave exits non-zero", async () => {
+    const child = makeFakeChild();
+    const sleep = vi.fn(async () => undefined);
+
+    const failure = await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave", env: {} },
+      {
+        resolveEndpoint: vi.fn(async () => {
+          throw sharedAttachError("brave-not-running");
+        }),
+        detectLock: vi.fn(async () => UNLOCKED),
+        resolveExecutable: vi.fn(() => "/usr/bin/brave"),
+        discoverSession: vi.fn(() => ({ available: false, env: {}, detail: "none" })),
+        resolveHeadless: vi.fn(() => true),
+        spawn: vi.fn(() => {
+          queueMicrotask(() => child.emitExit(1, null));
+          return child;
+        }),
+        sleep,
+      },
+    ).catch((cause: unknown) => cause);
+
+    expect(failure).toBeInstanceOf(SharedAttachError);
+    expect((failure as SharedAttachError).reason).toBe("launch-failed");
+    expect((failure as SharedAttachError).message).toContain("code 1");
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("fails with launch-failed when Brave executable cannot be resolved (never falls back to Chrome)", async () => {
+    const spawn = vi.fn();
+
+    const failure = await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave", env: {} },
+      {
+        resolveEndpoint: vi.fn(async () => {
+          throw sharedAttachError("brave-not-running");
+        }),
+        detectLock: vi.fn(async () => UNLOCKED),
+        resolveExecutable: vi.fn(() => {
+          throw new BrowserExecutableUnavailable("Brave browser not found.", ["/usr/bin/brave"]);
+        }),
+        discoverSession: vi.fn(() => ({ available: false, env: {}, detail: "none" })),
+        resolveHeadless: vi.fn(() => true),
+        spawn,
+      },
+    ).catch((cause: unknown) => cause);
+
+    expect(failure).toBeInstanceOf(SharedAttachError);
+    expect((failure as SharedAttachError).reason).toBe("launch-failed");
+    expect((failure as SharedAttachError).message).toBe("Brave browser not found.");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("fails with launch-failed when spawn emits an error event", async () => {
+    const child = makeFakeChild();
+
+    const failure = await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave", env: {} },
+      {
+        resolveEndpoint: vi.fn(async () => {
+          throw sharedAttachError("brave-not-running");
+        }),
+        detectLock: vi.fn(async () => UNLOCKED),
+        resolveExecutable: vi.fn(() => "/usr/bin/brave"),
+        discoverSession: vi.fn(() => ({ available: false, env: {}, detail: "none" })),
+        resolveHeadless: vi.fn(() => true),
+        spawn: vi.fn(() => {
+          queueMicrotask(() => child.emitError(new Error("spawn ENOENT")));
+          return child;
+        }),
+        sleep: vi.fn(async () => undefined),
+      },
+    ).catch((cause: unknown) => cause);
+
+    expect(failure).toBeInstanceOf(SharedAttachError);
+    expect((failure as SharedAttachError).reason).toBe("launch-failed");
+    expect((failure as SharedAttachError).message).toContain("spawn ENOENT");
   });
 });

@@ -20,7 +20,11 @@ export const SHARED_PROTECTION_PROFILE_ID = "shared";
 
 export const SHARED_BROWSER_CLOSED = "Brave is closed on the laptop. Ask Harout to open it.";
 
-export type SharedAttachReason = "brave-not-running" | "port-file-stale" | "wrong-browser";
+export type SharedAttachReason =
+  | "brave-not-running"
+  | "port-file-stale"
+  | "wrong-browser"
+  | "launch-failed";
 
 export class SharedAttachError extends Data.TaggedError("SharedAttachError")<{
   readonly reason: SharedAttachReason;
@@ -33,12 +37,16 @@ const SENTENCES: Record<SharedAttachReason, string> = {
     "Brave's debugging port file is out of date and nothing answers on it. Ask Harout to restart Brave.",
   "wrong-browser":
     "Something other than Brave answers on Brave's debugging port. Ask Harout to check the shared browser setting.",
+  "launch-failed": "Brave could not be started automatically on the laptop. Ask Harout to open it.",
 };
 
 export const sharedAttachSentence = (reason: SharedAttachReason): string => SENTENCES[reason];
 
-export const sharedAttachError = (reason: SharedAttachReason): SharedAttachError =>
-  new SharedAttachError({ reason, message: sharedAttachSentence(reason) });
+export const sharedAttachError = (
+  reason: SharedAttachReason,
+  message?: string,
+): SharedAttachError =>
+  new SharedAttachError({ reason, message: message ?? sharedAttachSentence(reason) });
 
 export const backendSettingFromEnvironment = (env: NodeJS.ProcessEnv): BrowserBackendSetting => {
   const kind = env.T3CODE_PERSONAL_BROWSER_BACKEND?.trim() || "owned";

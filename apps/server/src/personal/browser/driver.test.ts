@@ -75,10 +75,17 @@ const fake = vi.hoisted(() => {
   };
 });
 
+const ensureSharedEndpointSpy = vi.hoisted(() =>
+  vi.fn(async (_options: unknown, _deps?: unknown) => ({
+    wsEndpoint: "ws://127.0.0.1:1/devtools/browser/test",
+  })),
+);
+
 vi.mock("playwright-core", () => ({
   chromium: { launchPersistentContext: fake.launch, connectOverCDP: fake.connectOverCDP },
 }));
 vi.mock("./sharedBrowser.ts", () => ({
+  ensureSharedEndpoint: ensureSharedEndpointSpy,
   resolveSharedEndpoint: async () => ({ wsEndpoint: "ws://127.0.0.1:1/devtools/browser/test" }),
 }));
 vi.mock("node:fs/promises", () => ({
@@ -345,5 +352,28 @@ describe("shared bot tabs", () => {
     expect(fake.browserSession.detach.mock.invocationCallOrder[0]).toBeLessThan(
       fake.browser.close.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("forwards attach options and executable resolver to ensureSharedEndpoint", async () => {
+    const resolveExecutable = vi.fn(() => BRAVE);
+    await makePlaywrightDriver({ resolveExecutable }).attach({
+      userDataDir: "shared-profile",
+      executablePath: BRAVE,
+      headless: true,
+    });
+    expect(ensureSharedEndpointSpy).toHaveBeenCalledTimes(1);
+    const [options, deps] = ensureSharedEndpointSpy.mock.calls[0]!;
+    expect(options).toEqual({
+      userDataDir: "shared-profile",
+      executablePath: BRAVE,
+      headless: true,
+      env: undefined,
+    });
+    expect(
+      (
+        deps as { resolveExecutable?: (configured: string | undefined) => string }
+      ).resolveExecutable?.(BRAVE),
+    ).toBe(BRAVE);
+    expect(resolveExecutable).toHaveBeenCalledWith(BRAVE);
   });
 });

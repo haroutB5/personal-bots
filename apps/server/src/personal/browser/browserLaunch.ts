@@ -395,7 +395,12 @@ export const makeBrowserLaunch = (core: BrowserCore) =>
         yield* Effect.logInfo("Attaching to the laptop browser");
         const exit = yield* Effect.exit(
           Effect.tryPromise({
-            try: () => options.driver.attach({ userDataDir }),
+            try: () =>
+              options.driver.attach({
+                userDataDir,
+                executablePath: options.executablePath,
+                ...(options.headlessAuto === true ? {} : { headless: options.headless }),
+              }),
             catch: (cause) => cause,
           }),
         );
