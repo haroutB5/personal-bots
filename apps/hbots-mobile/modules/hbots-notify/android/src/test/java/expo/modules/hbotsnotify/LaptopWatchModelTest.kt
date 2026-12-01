@@ -125,6 +125,24 @@ class LaptopWatchModelTest {
     assertTrue(e.notify)
   }
 
+  @Test fun anOldStrayFailureDoesNotTurnABlipIntoAnAlert() {
+    // One failure, then the phone offline for 100 min, then a 2-minute blip.
+    var st = LaptopWatchModel.reduce(LaptopWatchState(), LaptopObservation.UNREACHABLE, 0).state
+    for (m in 5L..100L step 5) st = LaptopWatchModel.reduce(st, LaptopObservation.UNKNOWN, m * min).state
+    val b = LaptopWatchModel.reduce(st, LaptopObservation.UNREACHABLE, 101 * min)
+    val c = LaptopWatchModel.reduce(b.state, LaptopObservation.UNREACHABLE, 103 * min)
+    assertFalse(b.notify)
+    assertFalse("a 2-minute blip after an old stray failure alerted", c.notify)
+    val up = LaptopWatchModel.reduce(c.state, LaptopObservation.REACHABLE, 105 * min)
+    assertFalse(up.clear)
+  }
+
+  @Test fun aRunEndsAfterThreeHoursWithoutAFailure() {
+    val a = LaptopWatchModel.reduce(LaptopWatchState(), LaptopObservation.UNREACHABLE, 0)
+    val b = LaptopWatchModel.reduce(a.state, LaptopObservation.UNREACHABLE, 4 * 60 * min)
+    assertEquals(1, b.state.consecutive)
+  }
+
   @Test fun theNoticeTimeIsTheFirstFailureSinceTheLastAnswer() {
     val a = LaptopWatchModel.reduce(LaptopWatchState(), LaptopObservation.UNREACHABLE, 0, wallNow = 5_000)
     val b = LaptopWatchModel.reduce(a.state, LaptopObservation.UNREACHABLE, 40 * min, wallNow = 9_000)
@@ -211,6 +229,15 @@ class LaptopProbeTest {
       LaptopObservation.UNKNOWN,
       LaptopProbe.classify(true, canary = { none }) { none },
     )
+  }
+
+  @Test fun withoutAnEdgeNoAnswerIsAFailure() {
+    var asked = false
+    val got = LaptopProbe.classify(true, behindEdge = false, canary = { asked = true; ProbeAnswer(200, "") }) {
+      ProbeAnswer(null, null)
+    }
+    assertEquals("a Tailscale pairing has no edge to ask", LaptopObservation.UNREACHABLE, got)
+    assertFalse(asked)
   }
 
   @Test fun theCanaryIsAskedOnlyWhenNoAnswerCame() {

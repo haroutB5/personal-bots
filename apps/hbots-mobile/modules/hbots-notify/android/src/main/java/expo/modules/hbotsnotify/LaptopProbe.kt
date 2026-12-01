@@ -9,7 +9,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** One HTTP answer, or `status == null` when none came (DNS, connect, timeout). */
-data class ProbeAnswer(val status: Int?, val body: String?)
+data class ProbeAnswer(
+  val status: Int?,
+  val body: String?,
+  /** The answer came through Cloudflare's edge (a `cf-ray` header). */
+  val edge: Boolean = false,
+)
 
 /**
  * One reachability check of the paired laptop: an anonymous GET of
@@ -21,9 +26,13 @@ data class ProbeAnswer(val status: Int?, val body: String?)
  *
  * No answer at all (timeout, DNS, refused) is ambiguous: a hung laptop behind a live tunnel
  * times out, but so does the phone on a weak train signal while Android still calls its network
- * validated. So the phone then asks the same host for `/cdn-cgi/trace`, which the relay's edge
- * answers itself: any HTTP answer there proves the phone's own path works and the laptop is the
- * one not answering; no answer there means the check says nothing (UNKNOWN).
+ * validated. When the server is known to sit behind Cloudflare's edge, the phone then asks the
+ * same host for `/cdn-cgi/trace`, which the edge answers itself: any HTTP answer there proves the
+ * phone's own path works and the laptop is the one not answering; no answer there means the
+ * check says nothing (UNKNOWN). A server reached directly (Tailscale Serve) has no edge to ask,
+ * so no answer there counts as a failure.
+ *
+ * Both calls fit in the ~10 s of network an allow-while-idle alarm gets in Doze.
  *
  * A check counts only while Android says the phone has a validated internet connection this app
  * may use; otherwise it says nothing either.
@@ -43,13 +52,17 @@ object LaptopProbe {
 
   fun classify(
     phoneOnline: Boolean,
+    behindEdge: Boolean = true,
     canary: () -> ProbeAnswer = { ProbeAnswer(null, null) },
     answer: () -> ProbeAnswer,
   ): LaptopObservation {
     if (!phoneOnline) return LaptopObservation.UNKNOWN
     val got = answer()
-    val status = got.status
-      ?: return if (canary().status != null) LaptopObservation.UNREACHABLE else LaptopObservation.UNKNOWN
+    val status = got.status ?: return when {
+      !behindEdge -> LaptopObservation.UNREACHABLE
+      canary().status != null -> LaptopObservation.UNREACHABLE
+      else -> LaptopObservation.UNKNOWN
+    }
     val ok = status in 200..299 && got.body?.contains(MARKER) == true
     return if (ok) LaptopObservation.REACHABLE else LaptopObservation.UNREACHABLE
   }
@@ -59,15 +72,15 @@ object LaptopProbe {
 
   private val base by lazy {
     OkHttpClient.Builder()
-      .connectTimeout(5, TimeUnit.SECONDS)
-      .readTimeout(8, TimeUnit.SECONDS)
-      .callTimeout(10, TimeUnit.SECONDS)
+      .connectTimeout(4, TimeUnit.SECONDS)
+      .readTimeout(5, TimeUnit.SECONDS)
+      .callTimeout(6, TimeUnit.SECONDS)
       .followRedirects(false)
       .followSslRedirects(false)
       .build()
   }
-  private val main by lazy { client(10) }
-  private val quick by lazy { client(5) }
+  private val main by lazy { client(6) }
+  private val quick by lazy { client(3) }
 
   private fun get(http: OkHttpClient, url: String): ProbeAnswer = try {
     val request = Request.Builder().url(url)
@@ -79,7 +92,7 @@ object LaptopProbe {
         source.request(MAX_BODY_BYTES)
         source.buffer.readUtf8(minOf(source.buffer.size, MAX_BODY_BYTES))
       }
-      ProbeAnswer(response.code, body)
+      ProbeAnswer(response.code, body, edge = response.header("cf-ray") != null)
     }
   } catch (error: Throwable) {
     Log.i(TAG, "check failed ${error.javaClass.simpleName}")
@@ -102,9 +115,14 @@ object LaptopProbe {
       caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
   }.getOrDefault(false)
 
-  fun observe(context: Context, baseUrl: String): LaptopObservation =
+  /**
+   * [behindEdge] is what the last HTTP answer showed (true until one came: the usual pairing is a
+   * Cloudflare tunnel); [onAnswer] reports each new HTTP answer's edge flag to be remembered.
+   */
+  fun observe(context: Context, baseUrl: String, behindEdge: Boolean, onAnswer: (edge: Boolean) -> Unit): LaptopObservation =
     classify(
       phoneOnline(context),
+      behindEdge,
       canary = { origin(baseUrl)?.let { get(quick, it + CANARY_PATH) } ?: ProbeAnswer(null, null) },
-    ) { get(main, baseUrl.trimEnd('/') + COMPAT_PATH) }
+    ) { get(main, baseUrl.trimEnd('/') + COMPAT_PATH).also { if (it.status != null) onAnswer(it.edge) } }
 }

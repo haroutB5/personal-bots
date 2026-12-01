@@ -75,7 +75,11 @@ object LaptopWatch {
   fun ensureScheduled(context: Context) = synchronized(lock) {
     if (!SessionSource.isStored(context)) return@synchronized
     SessionSource.read(context)?.let { session ->
-      prefs(context).edit().putString("baseUrl", session.httpBaseUrl).apply()
+      val prefs = prefs(context)
+      if (prefs.getString("baseUrl", null) != session.httpBaseUrl) {
+        // Another server: forget what the old one's answers showed.
+        prefs.edit().putString("baseUrl", session.httpBaseUrl).remove("behindEdge").apply()
+      }
     }
     runCatching { NotifyChannels.create(context, channel, null) }
     val prefs = prefs(context)
@@ -117,6 +121,9 @@ object LaptopWatch {
     }
     prefs(context).edit().clear().commit()
     cancelNotice(context)
+    // Signed out: the channel goes too (wipe deletes it, but a start queued before the session
+    // key was removed can have made it again).
+    runCatching { context.getSystemService(NotificationManager::class.java)?.deleteNotificationChannel(CHANNEL_ID) }
   }
 
   /** [stop] off the caller's thread: a check in progress holds the lock for up to 15 s. */
@@ -139,7 +146,10 @@ object LaptopWatch {
       schedule(context, LaptopWatchModel.CHECK_EVERY_MS)
       return@synchronized
     }
-    val observation = LaptopProbe.observe(context, baseUrl)
+    val prefs = prefs(context)
+    val observation = LaptopProbe.observe(context, baseUrl, prefs.getBoolean("behindEdge", true)) { edge ->
+      prefs.edit().putBoolean("behindEdge", edge).apply()
+    }
     val step = LaptopWatchModel.reduce(load(context), observation, SystemClock.elapsedRealtime(), System.currentTimeMillis())
     // Notifications off: the outage stays unannounced, so turning them on mid-outage still shows it.
     val posted = step.notify && postNotice(context, step.state.sinceWall)

@@ -62,6 +62,9 @@ object LaptopWatchModel {
    */
   const val SPARSE_FAILS = 3
 
+  /** A failure this long after the previous one starts a new run (the laptop was surely back). */
+  const val MAX_RUN_GAP_MS = 3 * 60 * 60_000L
+
   /**
    * [now] is phone uptime (SystemClock.elapsedRealtime: counts deep sleep, never jumps); the
    * caller starts again from a fresh state, keeping only `alerted`, after a phone reboot.
@@ -78,7 +81,7 @@ object LaptopWatchModel {
       LaptopObservation.UNREACHABLE -> {
         val inOrder = now >= state.lastFailAt
         val continues = state.fails > 0 && inOrder && now - state.lastFailAt <= MAX_GAP_MS
-        val runContinues = state.consecutive > 0 && inOrder
+        val runContinues = state.consecutive > 0 && inOrder && now - state.lastFailAt <= MAX_RUN_GAP_MS
         val next = state.copy(
           firstFailAt = if (continues) state.firstFailAt else now,
           lastFailAt = now,
@@ -89,7 +92,9 @@ object LaptopWatchModel {
           // `alerted` is kept: nothing showed the laptop back, so it is the same outage.
         )
         val dense = next.fails >= 2 && now - next.firstFailAt >= ALERT_AFTER_MS
-        val sparse = next.consecutive >= SPARSE_FAILS && now - next.consecutiveSince >= ALERT_AFTER_MS
+        // Only for checks the phone could not make closer together: two failures minutes apart
+        // after an old stray one are a blip, and the dense rule already covers close checks.
+        val sparse = !continues && next.consecutive >= SPARSE_FAILS && now - next.consecutiveSince >= ALERT_AFTER_MS
         val notify = !next.alerted && (dense || sparse)
         val after = if (notify) next.copy(alerted = true) else next
         LaptopWatchStep(
