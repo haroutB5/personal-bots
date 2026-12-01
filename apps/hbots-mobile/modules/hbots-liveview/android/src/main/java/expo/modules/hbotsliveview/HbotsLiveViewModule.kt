@@ -61,11 +61,11 @@ class HbotsLiveViewModule : Module() {
      * turn never recreates the activity.
      */
     Function("setRotationAllowed") { allowed: Boolean ->
-      val activity = appContext.currentActivity ?: return@Function false
-      activity.runOnUiThread {
+      val activity = appContext.currentActivity
+      activity?.runOnUiThread {
         activity.requestedOrientation = LiveRotation.requestedOrientation(allowed)
       }
-      true
+      activity != null
     }
   }
 }

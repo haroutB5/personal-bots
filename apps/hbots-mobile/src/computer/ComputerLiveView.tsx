@@ -66,7 +66,12 @@ import {
   type Zoom,
   type ZoomSpace,
 } from "./liveZoom";
-import { LiveZoomGesture, type ZoomTouch } from "./liveZoomGesture";
+import {
+  LiveZoomGesture,
+  zoomTouchList,
+  type ZoomTouch,
+  type ZoomTouchPhase,
+} from "./liveZoomGesture";
 import {
   DesktopGestureRecognizer,
   diffTouches,
@@ -459,10 +464,10 @@ export function ComputerLiveView({
   };
 
   /** Feeds every responder event's touches to the recognizer; a lifted finger lifts where it left. */
-  const trackTouches = (event: GestureResponderEvent) => {
+  const trackTouches = (event: GestureResponderEvent, phase: ZoomTouchPhase = "move") => {
     if (zoomableRef.current) {
       // Full screen: two fingers pinch and pan the picture, never click or scroll the PC.
-      const list = zoomTouches(event);
+      const list = zoomTouches(event, phase);
       const pinch = zoomGesture(false);
       if (list.length >= 2 || pinch.active) {
         // The recognizer lets go of the first finger: no click, and a drag ends where it was.
@@ -487,12 +492,8 @@ export function ComputerLiveView({
     );
   };
 
-  const zoomTouches = (event: GestureResponderEvent): ZoomTouch[] =>
-    event.nativeEvent.touches.map((touch) => ({
-      id: Number(touch.identifier),
-      x: touch.locationX,
-      y: touch.locationY,
-    }));
+  const zoomTouches = (event: GestureResponderEvent, phase: ZoomTouchPhase): ZoomTouch[] =>
+    zoomTouchList(event.nativeEvent.touches, event.nativeEvent.changedTouches, phase);
 
   const cancelTouches = () => {
     const known = desktopTouches.current;
@@ -755,9 +756,9 @@ export function ComputerLiveView({
    * pinch of the picture. The one-finger scroll so far ends, and no finger of
    * the pinch taps the page. True while the pinch owns the touch.
    */
-  const browserPinch = (event: GestureResponderEvent): boolean => {
+  const browserPinch = (event: GestureResponderEvent, phase: ZoomTouchPhase = "move"): boolean => {
     if (!zoomableRef.current) return false;
-    const list = zoomTouches(event);
+    const list = zoomTouches(event, phase);
     const pinch = zoomGesture(false);
     if (list.length < 2 && !pinch.active) return false;
     const current = gesture.current;
@@ -787,7 +788,7 @@ export function ComputerLiveView({
         browserPinch(event);
       },
       onPanResponderEnd: (event) => {
-        browserPinch(event);
+        browserPinch(event, "end");
       },
       onPanResponderGrant: (event) => {
         if (browserPinch(event)) return;
@@ -826,7 +827,7 @@ export function ComputerLiveView({
         current.lastY = locationY;
       },
       onPanResponderRelease: (event) => {
-        if (browserPinch(event)) return;
+        if (browserPinch(event, "release")) return;
         const current = gesture.current;
         gesture.current = null;
         if (current === null) return;
@@ -847,6 +848,8 @@ export function ComputerLiveView({
           });
         }
       },
+      // Full screen keeps the touch: a second finger is a pinch here, never another view's gesture.
+      onPanResponderTerminationRequest: () => !zoomableRef.current,
       onPanResponderTerminate: () => {
         controlZoomRef.current?.cancel();
         const current = gesture.current;
@@ -867,8 +870,8 @@ export function ComputerLiveView({
       onPanResponderGrant: (event) => trackTouches(event),
       onPanResponderStart: (event) => trackTouches(event),
       onPanResponderMove: (event) => trackTouches(event),
-      onPanResponderEnd: (event) => trackTouches(event),
-      onPanResponderRelease: (event) => trackTouches(event),
+      onPanResponderEnd: (event) => trackTouches(event, "end"),
+      onPanResponderRelease: (event) => trackTouches(event, "release"),
       onPanResponderTerminate: () => {
         controlZoomRef.current?.cancel();
         cancelTouches();
@@ -883,11 +886,11 @@ export function ComputerLiveView({
       onStartShouldSetPanResponder: () => zoomableRef.current && !interactiveRef.current,
       onMoveShouldSetPanResponder: () => zoomableRef.current && !interactiveRef.current,
       onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: (event) => zoomGesture(true).touches(zoomTouches(event)),
-      onPanResponderStart: (event) => zoomGesture(true).touches(zoomTouches(event)),
-      onPanResponderMove: (event) => zoomGesture(true).touches(zoomTouches(event)),
-      onPanResponderEnd: (event) => zoomGesture(true).touches(zoomTouches(event)),
-      onPanResponderRelease: (event) => zoomGesture(true).touches(zoomTouches(event)),
+      onPanResponderGrant: (event) => zoomGesture(true).touches(zoomTouches(event, "move")),
+      onPanResponderStart: (event) => zoomGesture(true).touches(zoomTouches(event, "move")),
+      onPanResponderMove: (event) => zoomGesture(true).touches(zoomTouches(event, "move")),
+      onPanResponderEnd: (event) => zoomGesture(true).touches(zoomTouches(event, "end")),
+      onPanResponderRelease: (event) => zoomGesture(true).touches(zoomTouches(event, "release")),
       onPanResponderTerminate: () => watchZoomRef.current?.cancel(),
     }),
   ).current;

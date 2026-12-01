@@ -99,8 +99,14 @@ class HbotsLiveView(context: Context, appContext: AppContext) : ExpoView(context
    */
   fun setZoom(scale: Double, x: Double, y: Double) {
     val density = resources.displayMetrics.density
-    val apply = { frameView.setZoom(scale.toFloat(), (x * density).toFloat(), (y * density).toFloat()) }
-    if (Looper.myLooper() == Looper.getMainLooper()) apply() else post { apply() }
+    val zoom = scale.toFloat()
+    val panX = (x * density).toFloat()
+    val panY = (y * density).toFloat()
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      frameView.setZoom(zoom, panX, panY)
+    } else {
+      post { frameView.setZoom(zoom, panX, panY) }
+    }
   }
 
   init {

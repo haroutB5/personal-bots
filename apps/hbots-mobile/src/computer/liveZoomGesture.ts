@@ -32,6 +32,32 @@ export interface LiveZoomGestureOptions {
   readonly now: () => number;
 }
 
+/** Which responder callback a touch list comes from. */
+export type ZoomTouchPhase = "move" | "end" | "release";
+
+interface RawTouch {
+  readonly identifier: number | string;
+  readonly locationX: number;
+  readonly locationY: number;
+}
+
+/**
+ * The fingers still down after a responder event. React Native on Android can
+ * still list the finger that just lifted in `touches` (the last finger's
+ * release does), so an end drops the changed touches and a release has none.
+ */
+export function zoomTouchList(
+  touches: ReadonlyArray<RawTouch>,
+  changed: ReadonlyArray<RawTouch>,
+  phase: ZoomTouchPhase,
+): ZoomTouch[] {
+  if (phase === "release") return [];
+  const lifted = phase === "end" ? new Set(changed.map((touch) => Number(touch.identifier))) : null;
+  return touches
+    .filter((touch) => lifted === null || !lifted.has(Number(touch.identifier)))
+    .map((touch) => ({ id: Number(touch.identifier), x: touch.locationX, y: touch.locationY }));
+}
+
 export const ZOOM_TAP_SLOP_PX = 10;
 export const ZOOM_TAP_MS = 300;
 export const ZOOM_DOUBLE_TAP_MS = 320;

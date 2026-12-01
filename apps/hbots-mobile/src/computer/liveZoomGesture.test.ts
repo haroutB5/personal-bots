@@ -8,7 +8,7 @@ import {
   type Zoom,
   type ZoomSpace,
 } from "./liveZoom";
-import { LiveZoomGesture, type ZoomTouch } from "./liveZoomGesture";
+import { LiveZoomGesture, zoomTouchList, type ZoomTouch } from "./liveZoomGesture";
 
 const space: ZoomSpace = {
   box: { width: 360, height: 700 },
@@ -174,5 +174,35 @@ describe("LiveZoomGesture, Take control", () => {
     expect(h.gesture.active).toBe(false);
     expect(h.settled).toHaveLength(1);
     expect(h.zoom().scale).toBeCloseTo(2, 3);
+  });
+});
+
+describe("zoomTouchList", () => {
+  const raw = (identifier: number, x: number) => ({ identifier, locationX: x, locationY: 50 });
+
+  it("keeps every finger while they move", () => {
+    expect(zoomTouchList([raw(0, 10), raw(1, 20)], [raw(1, 20)], "move")).toEqual([
+      { id: 0, x: 10, y: 50 },
+      { id: 1, x: 20, y: 50 },
+    ]);
+  });
+
+  it("drops the lifted finger at an end even when React Native still lists it", () => {
+    expect(zoomTouchList([raw(0, 10), raw(1, 20)], [raw(0, 10)], "end")).toEqual([
+      { id: 1, x: 20, y: 50 },
+    ]);
+    expect(zoomTouchList([raw(1, 20)], [raw(0, 10)], "end")).toEqual([{ id: 1, x: 20, y: 50 }]);
+  });
+
+  it("has no fingers at a release, so a pinch settles and a tap counts", () => {
+    expect(zoomTouchList([raw(1, 20)], [raw(1, 20)], "release")).toEqual([]);
+    const h = harness(false);
+    h.gesture.touches(zoomTouchList([raw(1, 150), raw(2, 210)], [raw(2, 210)], "move"));
+    h.gesture.touches(zoomTouchList([raw(1, 90), raw(2, 270)], [raw(1, 90), raw(2, 270)], "move"));
+    h.gesture.touches(zoomTouchList([raw(1, 90), raw(2, 270)], [raw(1, 90)], "end"));
+    h.gesture.touches(zoomTouchList([raw(2, 270)], [raw(2, 270)], "release"));
+    expect(h.gesture.active).toBe(false);
+    expect(h.settled).toHaveLength(1);
+    expect(h.zoom().scale).toBeCloseTo(3, 3);
   });
 });
