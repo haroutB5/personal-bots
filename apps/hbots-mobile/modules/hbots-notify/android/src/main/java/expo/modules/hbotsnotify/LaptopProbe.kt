@@ -17,25 +17,47 @@ data class ProbeAnswer(val status: Int?, val body: String?)
  * token is sent and no other host is contacted.
  *
  * Only a 2xx carrying the handshake's own `minimumNativeVersion` field proves the laptop's
- * server answered. A relay or tunnel error page (HTML or its own JSON), a timeout or a refused
- * connection is a failure. A failure counts only while Android says the phone has a validated
- * internet connection this app may use; otherwise the check says nothing (UNKNOWN).
+ * server answered. A relay or tunnel error (HTML or its own JSON, 502/530) is a failure.
+ *
+ * No answer at all (timeout, DNS, refused) is ambiguous: a hung laptop behind a live tunnel
+ * times out, but so does the phone on a weak train signal while Android still calls its network
+ * validated. So the phone then asks the same host for `/cdn-cgi/trace`, which the relay's edge
+ * answers itself: any HTTP answer there proves the phone's own path works and the laptop is the
+ * one not answering; no answer there means the check says nothing (UNKNOWN).
+ *
+ * A check counts only while Android says the phone has a validated internet connection this app
+ * may use; otherwise it says nothing either.
  */
 object LaptopProbe {
   private const val TAG = "HbotsLaptopWatch"
   const val COMPAT_PATH = "/api/personal/client-compat"
+  const val CANARY_PATH = "/cdn-cgi/trace"
+
+  /**
+   * The server writes `serverVersion` and then `android.minimumNativeVersion` first
+   * (clientCompatRoute.ts), so the marker sits in the first hundred bytes of the body.
+   */
   private const val MARKER = "\"minimumNativeVersion\""
   private const val MAX_BODY_BYTES = 8192L
+  private const val USER_AGENT = "hbots-laptopwatch"
 
-  fun classify(phoneOnline: Boolean, answer: () -> ProbeAnswer): LaptopObservation {
+  fun classify(
+    phoneOnline: Boolean,
+    canary: () -> ProbeAnswer = { ProbeAnswer(null, null) },
+    answer: () -> ProbeAnswer,
+  ): LaptopObservation {
     if (!phoneOnline) return LaptopObservation.UNKNOWN
     val got = answer()
-    val status = got.status ?: return LaptopObservation.UNREACHABLE
+    val status = got.status
+      ?: return if (canary().status != null) LaptopObservation.UNREACHABLE else LaptopObservation.UNKNOWN
     val ok = status in 200..299 && got.body?.contains(MARKER) == true
     return if (ok) LaptopObservation.REACHABLE else LaptopObservation.UNREACHABLE
   }
 
-  private val client by lazy {
+  private fun client(callSeconds: Long) =
+    base.newBuilder().callTimeout(callSeconds, TimeUnit.SECONDS).build()
+
+  private val base by lazy {
     OkHttpClient.Builder()
       .connectTimeout(5, TimeUnit.SECONDS)
       .readTimeout(8, TimeUnit.SECONDS)
@@ -44,10 +66,15 @@ object LaptopProbe {
       .followSslRedirects(false)
       .build()
   }
+  private val main by lazy { client(10) }
+  private val quick by lazy { client(5) }
 
-  private fun get(url: String): ProbeAnswer = try {
-    val request = Request.Builder().url(url).header("Cache-Control", "no-store").get().build()
-    client.newCall(request).execute().use { response ->
+  private fun get(http: OkHttpClient, url: String): ProbeAnswer = try {
+    val request = Request.Builder().url(url)
+      .header("Cache-Control", "no-store")
+      .header("User-Agent", USER_AGENT)
+      .get().build()
+    http.newCall(request).execute().use { response ->
       val body = response.body?.source()?.let { source ->
         source.request(MAX_BODY_BYTES)
         source.buffer.readUtf8(minOf(source.buffer.size, MAX_BODY_BYTES))
@@ -58,6 +85,10 @@ object LaptopProbe {
     Log.i(TAG, "check failed ${error.javaClass.simpleName}")
     ProbeAnswer(null, null)
   }
+
+  /** `https://host[:port]` of the paired server, so the canary never leaves that host. */
+  internal fun origin(baseUrl: String): String? =
+    Regex("^(https://[^/?#]+)").find(baseUrl)?.groupValues?.get(1)
 
   /**
    * Android validated the default network (it reached the internet), and this app may use it:
@@ -72,5 +103,8 @@ object LaptopProbe {
   }.getOrDefault(false)
 
   fun observe(context: Context, baseUrl: String): LaptopObservation =
-    classify(phoneOnline(context)) { get(baseUrl.trimEnd('/') + COMPAT_PATH) }
+    classify(
+      phoneOnline(context),
+      canary = { origin(baseUrl)?.let { get(quick, it + CANARY_PATH) } ?: ProbeAnswer(null, null) },
+    ) { get(main, baseUrl.trimEnd('/') + COMPAT_PATH) }
 }

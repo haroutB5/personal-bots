@@ -19,7 +19,7 @@ class HbotsNotifyModule : Module() {
   /** Starts the laptop offline check unless it already runs; reads the session off the JS thread. */
   private fun startLaptopWatch() {
     val context = appContext.reactContext?.applicationContext ?: return
-    Thread { runCatching { LaptopWatch.ensureScheduled(context) } }.start()
+    LaptopWatch.ensureAsync(context)
   }
 
   private fun launchSettings(intent: Intent) {
@@ -109,6 +109,7 @@ class HbotsNotifyModule : Module() {
       NotifyChannels.deleteAll(context)
       PolicyStore.clear(context)
       PendingStore.clearAll()
+      LaptopWatch.stopAsync(context)
     }
   }
 }

@@ -26,17 +26,19 @@ describe("importanceText", () => {
 });
 
 describe("channelRows", () => {
-  it("lists sign-in, then bots working, then bots by name, and hides channels it does not own", () => {
+  it("lists sign-in, bots working, laptop offline, then bots by name, and hides channels it does not own", () => {
     const rows = channelRows([
       channel("bot.b2", "Zed"),
       channel("working", "Bots working", 2),
       channel("hbots-updates", "App updates", 3),
       channel("bot.b1", "Ada", 0),
+      channel("laptop", "Laptop offline", 4),
       channel("account", "Sign-in and security"),
     ]);
-    expect(rows.map((row) => row.id)).toEqual(["account", "working", "bot.b1", "bot.b2"]);
+    expect(rows.map((row) => row.id)).toEqual(["account", "working", "laptop", "bot.b1", "bot.b2"]);
     expect(rows[1]).toEqual({ id: "working", title: "Bots working", detail: "Silent" });
-    expect(rows[2]).toEqual({ id: "bot.b1", title: "Ada", detail: "Off" });
+    expect(rows[2]).toEqual({ id: "laptop", title: "Laptop offline", detail: "Sound and pop-up" });
+    expect(rows[3]).toEqual({ id: "bot.b1", title: "Ada", detail: "Off" });
   });
 
   it("shows the bots-working notice as Silent or Off, never a sound level it cannot make", () => {

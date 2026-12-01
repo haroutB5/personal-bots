@@ -1,13 +1,13 @@
 package expo.modules.hbotsnotify
 
 import android.app.AlarmManager
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -23,8 +23,12 @@ internal const val LAPTOP_WATCH_ACTION = "expo.modules.hbotsnotify.LAPTOP_WATCH"
  * unreachable for 10 minutes. The rules live in [LaptopWatchModel]; this object only runs them.
  *
  * An inexact allow-while-idle alarm, like the updater's: WorkManager would add an exported
- * JobService. Doze may hold the alarm back (about once per 9 to 15 minutes in deep idle), so in
- * deep sleep the alert can come later than 10 minutes, never sooner.
+ * JobService. Android 12+ limits these alarms by the app's standby bucket (a few an hour once
+ * hbots has not been used for a while, fewer in Doze), so an idle phone may alert well after
+ * 10 minutes, never sooner; [LaptopWatchModel.SPARSE_FAILS] keeps sparse checks alerting.
+ *
+ * Force-stopping the app (or an OEM "swipe away" that force-stops) removes the alarm and blocks
+ * the boot receiver until hbots is opened again: Android's rule, nothing the app can change.
  */
 object LaptopWatch {
   private const val TAG = "HbotsLaptopWatch"
@@ -35,8 +39,13 @@ object LaptopWatch {
   const val NOTIFICATION_ID = 7301
   private const val FIRST_CHECK_MS = 60_000L
 
+  /** An alarm this late has been lost (process killed mid-check, a failed set): set it again. */
+  private const val OVERDUE_MS = 20 * 60_000L
+
   private val lock = Any()
-  private val executor = Executors.newSingleThreadExecutor()
+  private val executor = Executors.newSingleThreadExecutor { task ->
+    Thread(task, "hbots-laptopwatch").apply { isDaemon = true }
+  }
 
   val channel = ChannelSpec(
     CHANNEL_ID,
@@ -52,45 +61,90 @@ object LaptopWatch {
     flags or PendingIntent.FLAG_IMMUTABLE,
   )
 
-  /** Starts the check chain unless an alarm is already set (app open, boot, app update). */
-  fun ensureScheduled(context: Context) {
-    if (alarmIntent(context, PendingIntent.FLAG_NO_CREATE) != null) return
-    if (SessionSource.read(context) == null) return
-    schedule(context, FIRST_CHECK_MS)
+  private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+  /** Changes on every phone boot; elapsedRealtime values from another boot mean nothing. */
+  private fun bootCount(context: Context): Int =
+    runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1) }.getOrDefault(-1)
+
+  /**
+   * Starts the check chain (app open, sign-in, boot, app update) unless a live alarm is already
+   * set. Also refreshes the cached server address and creates the channel, so it can be set up
+   * in settings before the first alert.
+   */
+  fun ensureScheduled(context: Context) = synchronized(lock) {
+    if (!SessionSource.isStored(context)) return@synchronized
+    SessionSource.read(context)?.let { session ->
+      prefs(context).edit().putString("baseUrl", session.httpBaseUrl).apply()
+    }
+    runCatching { NotifyChannels.create(context, channel, null) }
+    val prefs = prefs(context)
+    val nextAt = prefs.getLong("nextAt", 0)
+    val live = alarmIntent(context, PendingIntent.FLAG_NO_CREATE) != null &&
+      prefs.getInt("alarmBoot", -2) == bootCount(context) &&
+      nextAt > 0 && SystemClock.elapsedRealtime() <= nextAt + OVERDUE_MS
+    if (!live) schedule(context, FIRST_CHECK_MS)
+  }
+
+  internal fun ensureAsync(context: Context, done: () -> Unit = {}) {
+    executor.execute {
+      try {
+        ensureScheduled(context)
+      } catch (error: Throwable) {
+        Log.w(TAG, "start failed ${error.javaClass.simpleName}")
+      } finally {
+        done()
+      }
+    }
   }
 
   private fun schedule(context: Context, delayMs: Long) {
     val alarm = context.getSystemService(AlarmManager::class.java) ?: return
     val pending = alarmIntent(context, PendingIntent.FLAG_UPDATE_CURRENT) ?: return
+    val at = SystemClock.elapsedRealtime() + delayMs
     runCatching {
-      alarm.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pending)
+      alarm.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pending)
+      prefs(context).edit().putLong("nextAt", at).putInt("alarmBoot", bootCount(context)).commit()
     }.onFailure { Log.w(TAG, "alarm failed ${it.javaClass.simpleName}") }
   }
 
-  private fun stop(context: Context) {
+  /** Sign-out, revoke or no session: no laptop to watch. App open or sign-in starts it again. */
+  fun stop(context: Context) = synchronized(lock) {
     val pending = alarmIntent(context, PendingIntent.FLAG_NO_CREATE)
     if (pending != null) {
       runCatching { context.getSystemService(AlarmManager::class.java)?.cancel(pending) }
       pending.cancel()
     }
-    save(context, LaptopWatchState())
+    prefs(context).edit().clear().commit()
     cancelNotice(context)
+  }
+
+  /** [stop] off the caller's thread: a check in progress holds the lock for up to 15 s. */
+  internal fun stopAsync(context: Context) {
+    executor.execute { runCatching { stop(context) }.onFailure { Log.w(TAG, "stop failed ${it.javaClass.simpleName}") } }
   }
 
   /** One check, run off the main thread by the alarm receiver. */
   fun runCheck(context: Context) = synchronized(lock) {
-    val session = SessionSource.read(context)
-    if (session == null) {
-      // Signed out or never paired: no laptop to watch. App open or sign-in starts it again.
+    if (!SessionSource.isStored(context)) {
       stop(context)
       return@synchronized
     }
-    val observation = LaptopProbe.observe(context, session.httpBaseUrl)
-    val now = System.currentTimeMillis()
-    val step = LaptopWatchModel.reduce(load(context), observation, now)
-    save(context, step.state)
-    Log.i(TAG, "check $observation fails=${step.state.fails} notify=${step.notify} next=${step.nextDelayMs}ms")
-    if (step.notify) postNotice(context, step.state.firstFailAt)
+    val baseUrl = prefs(context).getString("baseUrl", null)
+      ?: SessionSource.read(context)?.httpBaseUrl?.also { prefs(context).edit().putString("baseUrl", it).apply() }
+    if (baseUrl == null) {
+      // A session is stored but could not be read (Keystore or parse error): not a sign-out.
+      // Keep the outage state and try again later.
+      Log.i(TAG, "session unreadable, check skipped")
+      schedule(context, LaptopWatchModel.CHECK_EVERY_MS)
+      return@synchronized
+    }
+    val observation = LaptopProbe.observe(context, baseUrl)
+    val step = LaptopWatchModel.reduce(load(context), observation, SystemClock.elapsedRealtime(), System.currentTimeMillis())
+    // Notifications off: the outage stays unannounced, so turning them on mid-outage still shows it.
+    val posted = step.notify && postNotice(context, step.state.sinceWall)
+    save(context, if (step.notify && !posted) step.state.copy(alerted = false) else step.state)
+    Log.i(TAG, "check $observation fails=${step.state.fails}/${step.state.consecutive} notify=${step.notify} next=${step.nextDelayMs}ms")
     if (step.clear) cancelNotice(context)
     schedule(context, step.nextDelayMs)
   }
@@ -102,7 +156,7 @@ object LaptopWatch {
       } catch (error: Throwable) {
         Log.w(TAG, "check crashed ${error.javaClass.simpleName}")
         // Keep the chain alive whatever went wrong.
-        schedule(context, LaptopWatchModel.CHECK_EVERY_MS)
+        runCatching { schedule(context, LaptopWatchModel.CHECK_EVERY_MS) }
       } finally {
         done()
       }
@@ -110,38 +164,42 @@ object LaptopWatch {
   }
 
   private fun load(context: Context): LaptopWatchState {
-    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val prefs = prefs(context)
+    val alerted = prefs.getBoolean("alerted", false)
+    // Uptime restarts at 0 on a phone reboot: start the timing again, keep whether this outage
+    // was announced.
+    if (prefs.getInt("stateBoot", -2) != bootCount(context)) return LaptopWatchState(alerted = alerted)
     return LaptopWatchState(
       firstFailAt = prefs.getLong("firstFailAt", 0),
       lastFailAt = prefs.getLong("lastFailAt", 0),
       fails = prefs.getInt("fails", 0),
-      alerted = prefs.getBoolean("alerted", false),
+      consecutive = prefs.getInt("consecutive", 0),
+      consecutiveSince = prefs.getLong("consecutiveSince", 0),
+      sinceWall = prefs.getLong("sinceWall", 0),
+      alerted = alerted,
     )
   }
 
   private fun save(context: Context, state: LaptopWatchState) {
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+    prefs(context).edit()
+      .putInt("stateBoot", bootCount(context))
       .putLong("firstFailAt", state.firstFailAt)
       .putLong("lastFailAt", state.lastFailAt)
       .putInt("fails", state.fails)
+      .putInt("consecutive", state.consecutive)
+      .putLong("consecutiveSince", state.consecutiveSince)
+      .putLong("sinceWall", state.sinceWall)
       .putBoolean("alerted", state.alerted)
       .commit()
   }
 
-  private fun ensureChannel(context: Context) {
-    val manager = context.getSystemService(NotificationManager::class.java) ?: return
-    val created = NotificationChannel(channel.id, channel.name, channel.importance).apply {
-      description = channel.description
-    }
-    manager.createNotificationChannel(created)
-  }
-
-  private fun postNotice(context: Context, since: Long) {
+  /** True when the notice was handed to Android. */
+  private fun postNotice(context: Context, since: Long): Boolean {
     if (!NotificationSender.canPost(context)) {
       Log.i(TAG, "laptop offline, but notifications are off")
-      return
+      return false
     }
-    ensureChannel(context)
+    runCatching { NotifyChannels.create(context, channel, null) }
     val time = android.text.format.DateFormat.getTimeFormat(context).format(Date(since))
     val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
       ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -161,8 +219,9 @@ object LaptopWatch {
       .setAutoCancel(true)
       .apply { if (open != null) setContentIntent(open) }
       .build()
-    runCatching { NotificationManagerCompat.from(context).notify(NOTIFICATION_TAG, NOTIFICATION_ID, notification) }
+    return runCatching { NotificationManagerCompat.from(context).notify(NOTIFICATION_TAG, NOTIFICATION_ID, notification) }
       .onFailure { Log.w(TAG, "post failed ${it.javaClass.simpleName}") }
+      .isSuccess
   }
 
   private fun cancelNotice(context: Context) {
@@ -190,13 +249,7 @@ class LaptopWatchBootReceiver : BroadcastReceiver() {
     when (intent.action) {
       Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
         val pending = goAsync()
-        Thread {
-          try {
-            LaptopWatch.ensureScheduled(context.applicationContext)
-          } finally {
-            pending.finish()
-          }
-        }.start()
+        LaptopWatch.ensureAsync(context.applicationContext) { pending.finish() }
       }
     }
   }

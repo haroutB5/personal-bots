@@ -19,10 +19,17 @@ enum class LaptopObservation {
 }
 
 data class LaptopWatchState(
-  /** Wall-clock ms of the first failed check of this outage, 0 when none. */
+  /** Phone uptime ms (elapsedRealtime) of the first failed check of this streak, 0 when none. */
   val firstFailAt: Long = 0,
   val lastFailAt: Long = 0,
+  /** Failed checks in this streak: a gap over [LaptopWatchModel.MAX_GAP_MS] starts a new streak. */
   val fails: Int = 0,
+  /** Failed checks since the laptop last answered, whatever the gaps. Only REACHABLE resets it. */
+  val consecutive: Int = 0,
+  /** Phone uptime ms of the first of the [consecutive] failures. */
+  val consecutiveSince: Long = 0,
+  /** Wall-clock ms of that first failure, only for the "since 14:05" text. */
+  val sinceWall: Long = 0,
   /** The alert for this outage was posted. Only a REACHABLE check clears it. */
   val alerted: Boolean = false,
 )
@@ -44,12 +51,23 @@ object LaptopWatchModel {
   const val FOLLOW_UP_MS = 2 * 60_000L
 
   /**
-   * Two failed checks further apart than this (the phone slept in Doze, or had no internet) are
-   * not one outage: the laptop may have been back in between, so the 10 minutes start again.
+   * Two failed checks further apart than this (the phone slept, or had no internet) are not proof
+   * of one 10-minute outage on their own: the laptop may have been back in between.
    */
   const val MAX_GAP_MS = 16 * 60_000L
 
-  fun reduce(state: LaptopWatchState, observation: LaptopObservation, now: Long): LaptopWatchStep =
+  /**
+   * When checks run further apart than [MAX_GAP_MS] (App Standby can allow only one or two alarms
+   * an hour), this many failures in a row with no answer in between still alert.
+   */
+  const val SPARSE_FAILS = 3
+
+  /**
+   * [now] is phone uptime (SystemClock.elapsedRealtime: counts deep sleep, never jumps); the
+   * caller starts again from a fresh state, keeping only `alerted`, after a phone reboot.
+   * [wallNow] is used only for the notification text.
+   */
+  fun reduce(state: LaptopWatchState, observation: LaptopObservation, now: Long, wallNow: Long = now): LaptopWatchStep =
     when (observation) {
       LaptopObservation.REACHABLE ->
         LaptopWatchStep(LaptopWatchState(), notify = false, clear = state.alerted, nextDelayMs = CHECK_EVERY_MS)
@@ -58,14 +76,21 @@ object LaptopWatchModel {
         LaptopWatchStep(state, notify = false, clear = false, nextDelayMs = CHECK_EVERY_MS)
 
       LaptopObservation.UNREACHABLE -> {
-        val continues = state.fails > 0 && now >= state.lastFailAt && now - state.lastFailAt <= MAX_GAP_MS
-        val next = if (continues) {
-          state.copy(lastFailAt = now, fails = state.fails + 1)
-        } else {
-          // A new streak keeps `alerted`: nothing showed the laptop back, so it is the same outage.
-          LaptopWatchState(firstFailAt = now, lastFailAt = now, fails = 1, alerted = state.alerted)
-        }
-        val notify = !next.alerted && next.fails >= 2 && now - next.firstFailAt >= ALERT_AFTER_MS
+        val inOrder = now >= state.lastFailAt
+        val continues = state.fails > 0 && inOrder && now - state.lastFailAt <= MAX_GAP_MS
+        val runContinues = state.consecutive > 0 && inOrder
+        val next = state.copy(
+          firstFailAt = if (continues) state.firstFailAt else now,
+          lastFailAt = now,
+          fails = if (continues) state.fails + 1 else 1,
+          consecutive = if (runContinues) state.consecutive + 1 else 1,
+          consecutiveSince = if (runContinues) state.consecutiveSince else now,
+          sinceWall = if (runContinues) state.sinceWall else wallNow,
+          // `alerted` is kept: nothing showed the laptop back, so it is the same outage.
+        )
+        val dense = next.fails >= 2 && now - next.firstFailAt >= ALERT_AFTER_MS
+        val sparse = next.consecutive >= SPARSE_FAILS && now - next.consecutiveSince >= ALERT_AFTER_MS
+        val notify = !next.alerted && (dense || sparse)
         val after = if (notify) next.copy(alerted = true) else next
         LaptopWatchStep(
           after,

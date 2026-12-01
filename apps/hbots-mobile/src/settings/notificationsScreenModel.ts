@@ -39,7 +39,12 @@ export function importanceText(importance: number): string {
 }
 
 const WORKING_CHANNEL = "working";
-const FIXED_ORDER: Readonly<Record<string, number>> = { account: 0, [WORKING_CHANNEL]: 1 };
+const LAPTOP_CHANNEL = "laptop";
+const FIXED_ORDER: Readonly<Record<string, number>> = {
+  account: 0,
+  [WORKING_CHANNEL]: 1,
+  [LAPTOP_CHANNEL]: 2,
+};
 
 /**
  * The "bots working" notice is always posted silent, so Android's sound levels do not apply to it:
@@ -50,7 +55,10 @@ function channelDetail(channel: ChannelState): string {
   return importanceText(channel.importance);
 }
 
-/** One row per channel hbots owns: sign-in, then the bots-working notice, then bots by name. */
+/**
+ * One row per channel hbots owns: sign-in, the bots-working notice, the laptop-offline alert,
+ * then bots by name.
+ */
 export function channelRows(channels: ReadonlyArray<ChannelState>): ReadonlyArray<ChannelRow> {
   const owned = channels.filter(
     (channel) => channel.id in FIXED_ORDER || channel.id.startsWith("bot."),

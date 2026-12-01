@@ -68,6 +68,14 @@ object SessionSource {
   private const val TAG = "HbotsUpdate"
   private const val KEY = "hbots.session.v1"
 
+  /**
+   * True while a session is stored, without decrypting it. A failed [read] with a stored session
+   * is a Keystore or parse error, not a sign-out. An unreadable prefs file counts as stored.
+   */
+  fun isStored(context: Context): Boolean = runCatching {
+    context.getSharedPreferences("SecureStore", Context.MODE_PRIVATE).contains("key_v1-$KEY")
+  }.getOrDefault(true)
+
   fun read(context: Context): NativeSession? = runCatching {
     val raw = SecureStoreSource.readString(context, KEY) ?: return null
     NativeSession.parse(raw)

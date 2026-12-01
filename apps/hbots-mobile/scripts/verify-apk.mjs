@@ -219,6 +219,31 @@ for (const name of [
   );
 }
 
+// The boot receiver answers only the two system broadcasts; the alarm receiver has no filter.
+const receiverActions = (name) => {
+  const block =
+    manifest.match(
+      new RegExp(
+        `<receiver\\b[^>]*${name.replaceAll(".", "\\.")}"[^>]*?(?:/>|>[\\s\\S]*?</receiver>)`,
+        "u",
+      ),
+    )?.[0] ?? "";
+  return [...block.matchAll(/<action\b[^>]*android:name="([^"]*)"/gu)].map(([, action]) => action);
+};
+const bootActions = receiverActions("expo.modules.hbotsnotify.LaptopWatchBootReceiver").toSorted();
+const bootActionsOk =
+  bootActions.length === 2 &&
+  bootActions[0] === "android.intent.action.BOOT_COMPLETED" &&
+  bootActions[1] === "android.intent.action.MY_PACKAGE_REPLACED";
+const watchActions = receiverActions("expo.modules.hbotsnotify.LaptopWatchReceiver");
+failed ||= !bootActionsOk || watchActions.length > 0;
+console.log(
+  `${bootActionsOk ? "ok  " : "FAIL"} LaptopWatchBootReceiver actions=${bootActions.join(",") || "none"} (expected BOOT_COMPLETED,MY_PACKAGE_REPLACED)`,
+);
+console.log(
+  `${watchActions.length === 0 ? "ok  " : "FAIL"} LaptopWatchReceiver actions=${watchActions.join(",") || "none"} (expected none)`,
+);
+
 const voiceService = components.find(
   (component) => component.name === "expo.modules.hbotsvoice.VoiceCallService",
 );

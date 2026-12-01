@@ -36,7 +36,7 @@ class LaptopWatchModelTest {
         laptopUp(t) -> LaptopObservation.REACHABLE
         else -> LaptopObservation.UNREACHABLE
       }
-      val step = LaptopWatchModel.reduce(state, observation, 1_700_000_000_000L + t)
+      val step = LaptopWatchModel.reduce(state, observation, 3_600_000L + t, 1_700_000_000_000L + t)
       state = step.state
       if (step.notify) notifyAt += t
       if (step.clear) clearAt += t
@@ -102,6 +102,35 @@ class LaptopWatchModelTest {
     assertTrue(run.notifyAt.single() - 20 * min >= 10 * min)
   }
 
+  @Test fun checksFurtherApartThanTheGapStillAlertOnce() {
+    // App Standby lets the alarm fire only every 25 (or 60) minutes during the outage.
+    for (gap in listOf(17L, 25L, 60L)) {
+      val run = simulate(400 * min, jitterMs = { i -> if (i == 0) 0 else gap * min - LaptopWatchModel.FOLLOW_UP_MS }) { t -> t < 7 * min }
+      assertEquals("checks every $gap min", 1, run.notifyAt.size)
+      assertTrue(run.notifyAt.single() - 7 * min >= 10 * min)
+    }
+  }
+
+  @Test fun sparseChecksNeedThreeFailuresInARow() {
+    val a = LaptopWatchModel.reduce(LaptopWatchState(), LaptopObservation.UNREACHABLE, 0)
+    val b = LaptopWatchModel.reduce(a.state, LaptopObservation.UNREACHABLE, 30 * min)
+    assertFalse("two failures 30 min apart are not enough", b.notify)
+    val up = LaptopWatchModel.reduce(b.state, LaptopObservation.REACHABLE, 60 * min)
+    val c = LaptopWatchModel.reduce(up.state, LaptopObservation.UNREACHABLE, 90 * min)
+    assertFalse("an answer in between starts the count again", c.notify)
+    assertEquals(1, c.state.consecutive)
+    val d = LaptopWatchModel.reduce(c.state, LaptopObservation.UNREACHABLE, 120 * min)
+    val e = LaptopWatchModel.reduce(d.state, LaptopObservation.UNREACHABLE, 150 * min)
+    assertFalse(d.notify)
+    assertTrue(e.notify)
+  }
+
+  @Test fun theNoticeTimeIsTheFirstFailureSinceTheLastAnswer() {
+    val a = LaptopWatchModel.reduce(LaptopWatchState(), LaptopObservation.UNREACHABLE, 0, wallNow = 5_000)
+    val b = LaptopWatchModel.reduce(a.state, LaptopObservation.UNREACHABLE, 40 * min, wallNow = 9_000)
+    assertEquals(5_000L, b.state.sinceWall)
+  }
+
   @Test fun twoFailuresFurtherApartThanTheGapStartTheCountAgain() {
     val s0 = LaptopWatchState()
     val a = LaptopWatchModel.reduce(s0, LaptopObservation.UNREACHABLE, 0)
@@ -152,7 +181,6 @@ class LaptopProbeTest {
 
   @Test fun relayAndTunnelErrorsAreUnreachable() {
     val cases = listOf(
-      ProbeAnswer(null, null), // timeout, DNS, refused
       ProbeAnswer(502, "<html>Bad gateway</html>"),
       ProbeAnswer(530, "<html>error code: 1033</html>"),
       ProbeAnswer(502, """{"error":"tunnel offline"}"""), // a relay's own JSON error
@@ -163,6 +191,38 @@ class LaptopProbeTest {
     for (answer in cases) {
       assertEquals(answer.toString(), LaptopObservation.UNREACHABLE, LaptopProbe.classify(true) { answer })
     }
+  }
+
+  @Test fun noAnswerCountsOnlyWhenTheSameHostsEdgeAnswers() {
+    val none = ProbeAnswer(null, null)
+    val edge = ProbeAnswer(200, "fl=1\nh=x.example\ncolo=FRA\n")
+    assertEquals(
+      "laptop hung behind a live tunnel",
+      LaptopObservation.UNREACHABLE,
+      LaptopProbe.classify(true, canary = { edge }) { none },
+    )
+    assertEquals(
+      "any HTTP answer from the edge proves the phone's path",
+      LaptopObservation.UNREACHABLE,
+      LaptopProbe.classify(true, canary = { ProbeAnswer(404, "") }) { none },
+    )
+    assertEquals(
+      "phone's own network is failing: says nothing",
+      LaptopObservation.UNKNOWN,
+      LaptopProbe.classify(true, canary = { none }) { none },
+    )
+  }
+
+  @Test fun theCanaryIsAskedOnlyWhenNoAnswerCame() {
+    var asked = false
+    LaptopProbe.classify(true, canary = { asked = true; ProbeAnswer(200, "") }) { ProbeAnswer(530, "error code: 1033") }
+    assertFalse(asked)
+  }
+
+  @Test fun theCanaryStaysOnThePairedHost() {
+    assertEquals("https://abc.example.com", LaptopProbe.origin("https://abc.example.com/base/"))
+    assertEquals("https://abc.example.com:8443", LaptopProbe.origin("https://abc.example.com:8443"))
+    assertEquals(null, LaptopProbe.origin("http://abc.example.com"))
   }
 
   @Test fun theNotificationSaysHowLongAndWhatToDo() {

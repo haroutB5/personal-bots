@@ -29,7 +29,7 @@ object NotifyChannels {
 
   private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)
 
-  private fun create(context: Context, spec: ChannelSpec, group: String?) {
+  internal fun create(context: Context, spec: ChannelSpec, group: String?) {
     val channel = NotificationChannel(spec.id, spec.name, spec.importance).apply {
       description = spec.description
       lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
@@ -78,7 +78,9 @@ object NotifyChannels {
     val manager = manager(context)
     for (channel in manager.notificationChannels) {
       // The updater owns its own channels; this module never removes them.
-      if (channel.id.startsWith("bot.") || channel.id == WORKING || channel.id == NotificationPlanner.ACCOUNT_CHANNEL) {
+      if (channel.id.startsWith("bot.") || channel.id == WORKING || channel.id == NotificationPlanner.ACCOUNT_CHANNEL ||
+        channel.id == LaptopWatch.CHANNEL_ID
+      ) {
         manager.deleteNotificationChannel(channel.id)
       }
     }
