@@ -58,8 +58,8 @@ const SESSION: VoiceCallSession = {
   token: "pass-abc",
   tokenExpiresAt: DateTime.makeUnsafe("2026-10-15T18:00:00.000Z"),
   newSessionExpiresAt: DateTime.makeUnsafe("2026-10-15T18:10:00.000Z"),
-  model: "gemini-3.8-live",
-  fallbackModel: "gemini-3.1-flash-live-preview",
+  model: "gemini-4-live",
+  fallbackModel: "gemini-3.8-live",
   voiceName: "Charon",
   quietHangupMinutes: 2,
   maxCallMinutes: 30,
@@ -2115,5 +2115,64 @@ describe("the mic deadlines when timers sleep (F1)", () => {
     test.controller.sendAudio(new ArrayBuffer(640));
     await vi.advanceTimersByTimeAsync(0);
     expect(test.api.sent).toEqual([{ text: "Deploy it" }]);
+  });
+});
+
+describe("Gemini 4 Live audio & thought-part guards", () => {
+  it("never leaks thought parts into captions or stored transcripts", async () => {
+    const test = harness();
+    const socket = await connected(test);
+    socket.receive({
+      serverContent: {
+        modelTurn: {
+          parts: [
+            { thought: true, text: "Hidden chain-of-thought." },
+            { inlineData: { data: "AAAA", mimeType: "audio/pcm;rate=24000" } },
+          ],
+        },
+        outputTranscription: { text: "All good." },
+        turnComplete: true,
+      },
+    });
+    expect(test.last().state.caption).toEqual({ who: "voice", text: "All good." });
+    expect(test.last().transcript.map((row) => row.text)).toEqual(["All good."]);
+  });
+
+  it("sends audioStreamEnd on mute, skips silent frames while muted, and resumes on unmute", async () => {
+    const test = harness();
+    const socket = await connected(test);
+    test.controller.sendAudioBase64("AQIDBA==");
+    expect(socket.sentOf("realtimeInput")).toEqual([
+      { realtimeInput: { audio: { data: "AQIDBA==", mimeType: "audio/pcm;rate=16000" } } },
+    ]);
+
+    test.controller.setMuted(true);
+    // Repeated mute does not emit a duplicate audioStreamEnd.
+    test.controller.setMuted(true);
+    test.controller.sendAudioBase64("AAAAAA==");
+    test.controller.sendAudio(new ArrayBuffer(640));
+    expect(socket.sentOf("realtimeInput")).toEqual([
+      { realtimeInput: { audio: { data: "AQIDBA==", mimeType: "audio/pcm;rate=16000" } } },
+      { realtimeInput: { audioStreamEnd: true } },
+    ]);
+
+    // Heartbeat still runs on muted frames so sleeping timers still enforce deadlines.
+    vi.clearAllTimers();
+    vi.setSystemTime(Date.now() + 121_000);
+    test.controller.sendAudioBase64("AAAAAA==");
+    expect(test.last().state.endReason).toBe("quiet");
+  });
+
+  it("resumes sending audio after unmuting", async () => {
+    const test = harness();
+    const socket = await connected(test);
+    test.controller.setMuted(true);
+    test.controller.sendAudioBase64("AAAAAA==");
+    test.controller.setMuted(false);
+    test.controller.sendAudioBase64("BQYHCA==");
+    expect(socket.sentOf("realtimeInput")).toEqual([
+      { realtimeInput: { audioStreamEnd: true } },
+      { realtimeInput: { audio: { data: "BQYHCA==", mimeType: "audio/pcm;rate=16000" } } },
+    ]);
   });
 });

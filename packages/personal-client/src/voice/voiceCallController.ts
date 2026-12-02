@@ -227,6 +227,8 @@ export interface VoiceCallController {
   start(): Promise<void>;
   /** One 16 kHz mono PCM frame from the microphone. */
   sendAudio(pcm: ArrayBuffer): void;
+  /** One already base64-encoded 16 kHz mono PCM frame (native capture fast path). */
+  sendAudioBase64(base64: string): void;
   /** The owner tapped Undo, or said "no, wait". */
   undoPendingSend(): void;
   /** The voice stopped talking: drop anything still queued. */
@@ -324,10 +326,9 @@ export function createVoiceCallController(
   let transcript: VoiceCallTranscriptEntry[] = [];
   /**
    * The line being spoken right now, accumulated from Gemini's transcription
-   * chunks. gemini-3.8-live streams `inputTranscription` and
-   * `outputTranscription` as text chunks and never sets `finished` (the CTO's
-   * live probe, 16 Oct 2026: two output chunks then turnComplete, with no flag
-   * anywhere), so a line is ended by the next boundary instead: the other
+   * chunks. Gemini Live (`gemini-4-live` / `gemini-3.8-live`) streams
+   * `inputTranscription` and `outputTranscription` as text chunks and may omit
+   * `finished`, so a line is ended by the next boundary instead: the other
    * speaker, `finished: true` when Google does send it, a tool call,
    * interrupted, generationComplete, turnComplete, or the end of the call.
    */
@@ -1235,11 +1236,13 @@ export function createVoiceCallController(
         },
         onAudio: ({ base64, rate }) => {
           if (myGeneration !== generation) return;
+          // Enqueue native playback before UI state publishing so the first
+          // audio chunk hits AudioTrack with zero JS render delay.
+          options.audio.play(base64, rate);
           modelHeard = true;
           lastSpeechAtMs = now();
           syncLease();
           if (state.pill !== "speaking" && !state.muted) publish({ pill: "speaking" });
-          options.audio.play(base64, rate);
         },
         onCaption: ({ who, text, finished, source }) => {
           if (myGeneration !== generation) return;
@@ -1274,8 +1277,9 @@ export function createVoiceCallController(
         },
         onInterrupted: () => {
           if (myGeneration !== generation) return;
-          closeOpenLine();
+          // Stop queued playback first so barge-in silences AudioTrack immediately.
           options.audio.stopPlayback();
+          closeOpenLine();
           if (!ended) publish({ pill: state.muted ? "muted" : "listening" });
         },
         onTurnComplete: () => {
@@ -1559,7 +1563,11 @@ export function createVoiceCallController(
   return {
     start,
     sendAudio: (pcm: ArrayBuffer) => {
-      live?.sendAudio(pcm);
+      if (!state.muted) live?.sendAudio(pcm);
+      heartbeat();
+    },
+    sendAudioBase64: (base64: string) => {
+      if (!state.muted) live?.sendAudioBase64(base64);
       heartbeat();
     },
     expire,
@@ -1579,7 +1587,13 @@ export function createVoiceCallController(
         state.pill === "speaking" || state.pill === "reading" ? "voice" : "mic",
       ),
     setMuted: (muted: boolean) => {
+      const wasMuted = state.muted;
       options.audio.setMuted(muted);
+      if (!wasMuted && muted) {
+        // Tell Gemini VAD the mic stream paused so any trailing speech flushes
+        // at once instead of waiting out silence detection.
+        live?.sendAudioStreamEnd();
+      }
       try {
         options.audio.cue(muted ? "mute" : "unmute");
       } catch {

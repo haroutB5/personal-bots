@@ -11,6 +11,7 @@ import {
   type LiveToolCall,
   audioRateFromMimeType,
   connectLive,
+  isModelUnavailableClose,
   liveSetupMessage,
   liveSocketUrl,
 } from "./liveClient.ts";
@@ -25,7 +26,7 @@ afterEach(() => {
 });
 
 const options = (events: Parameters<typeof connectLive>[0]["events"]) => ({
-  model: "gemini-3.8-live",
+  model: "gemini-4-live",
   voiceName: "Charon",
   token: "pass-123",
   systemInstruction: "You are CTO.",
@@ -53,13 +54,13 @@ describe("liveSocketUrl", () => {
 describe("liveSetupMessage", () => {
   it("carries the model, the voice, both transcriptions, Google Search and the five tools", () => {
     const message = liveSetupMessage({
-      model: "gemini-3.8-live",
+      model: "gemini-4-live",
       voiceName: "Charon",
       systemInstruction: "Speak as the bot.",
       context: "3 messages of context",
     });
     const setup = message.setup as Record<string, unknown>;
-    expect(setup.model).toBe("models/gemini-3.8-live");
+    expect(setup.model).toBe("models/gemini-4-live");
     expect(setup.inputAudioTranscription).toEqual({});
     expect(setup.outputAudioTranscription).toEqual({});
     expect(setup.sessionResumption).toEqual({});
@@ -86,6 +87,9 @@ describe("liveSetupMessage", () => {
     expect(instruction.parts[0]!.text).toBe("Speak as the bot.\n\n3 messages of context");
     const config = setup.generationConfig as Record<string, unknown>;
     expect(config.responseModalities).toEqual(["AUDIO"]);
+    // Omit thinkingConfig/thinkingLevel so Gemini 4 Live stays in fast default
+    // mode and remains compatible with gemini-3.8-live fallback.
+    expect(config.thinkingConfig).toBeUndefined();
     expect(config.speechConfig).toEqual({
       voiceConfig: { prebuiltVoiceConfig: { voiceName: "Charon" } },
     });
@@ -95,7 +99,7 @@ describe("liveSetupMessage", () => {
 describe("liveSetupMessage without Google Search", () => {
   const withoutSearch = () =>
     liveSetupMessage({
-      model: "gemini-3.8-live",
+      model: "gemini-4-live",
       voiceName: "Charon",
       systemInstruction: "Speak as the bot.",
       context: "",
@@ -127,7 +131,7 @@ describe("liveSetupMessage without Google Search", () => {
 
   it("keeps Google Search, and no search_web, by default", () => {
     const setup = liveSetupMessage({
-      model: "gemini-3.8-live",
+      model: "gemini-4-live",
       voiceName: "Charon",
       systemInstruction: "",
       context: "",
@@ -208,6 +212,34 @@ describe("connectLive", () => {
     });
     expect(onInterrupted).toHaveBeenCalled();
     expect(onGenerationComplete).toHaveBeenCalled();
+  });
+
+  it("ignores modelTurn parts marked thought: true so internal reasoning never reaches captions", () => {
+    const onCaption = vi.fn();
+    const onAudio = vi.fn();
+    connectLive(options({ onCaption, onAudio }));
+    const socket = latestSocket();
+    socket.open();
+    socket.setupComplete();
+    socket.receive({
+      serverContent: {
+        modelTurn: {
+          parts: [
+            { thought: true, text: "Internal reasoning: check user intent first." },
+            { inlineData: { data: "BBBB", mimeType: "audio/pcm;rate=24000" } },
+            { text: "Hello there." },
+          ],
+        },
+      },
+    });
+    expect(onAudio).toHaveBeenCalledWith({ base64: "BBBB", rate: 24_000 });
+    expect(onCaption).toHaveBeenCalledTimes(1);
+    expect(onCaption).toHaveBeenCalledWith({
+      who: "voice",
+      text: "Hello there.",
+      finished: false,
+      source: "model",
+    });
   });
 
   it("hands tool calls to the caller with their args", () => {
@@ -295,12 +327,19 @@ describe("connectLive", () => {
     ]);
   });
 
-  it("keeps the newest resumption handle and sends it on the silent reconnect", () => {
-    const client = connectLive(options({}));
+  it("keeps the newest resumable handle, ignores non-resumable updates, and reports goAway timeLeft", () => {
+    const onGoAway = vi.fn();
+    const client = connectLive(options({ onGoAway }));
     latestSocket().open();
     latestSocket().setupComplete();
     latestSocket().receive({ sessionResumptionUpdate: { newHandle: "h-2" } });
     expect(client.resumeHandle).toBe("h-2");
+    latestSocket().receive({
+      sessionResumptionUpdate: { newHandle: "h-not-resumable", resumable: false },
+    });
+    expect(client.resumeHandle).toBe("h-2");
+    latestSocket().receive({ goAway: { timeLeft: "45s" } });
+    expect(onGoAway).toHaveBeenCalledWith({ handle: "h-2", timeLeft: "45s" });
   });
 
   it("reports a refused pass (1007) instead of retrying endpoints", () => {
@@ -320,7 +359,7 @@ describe("connectLive", () => {
 
   it("treats a spent key as terminal: one socket, no second endpoint or model", () => {
     const onClosed = vi.fn();
-    connectLive({ ...options({ onClosed }), fallbackModel: "gemini-3.1-flash-live-preview" });
+    connectLive({ ...options({ onClosed }), fallbackModel: "gemini-3.8-live" });
     const socket = latestSocket();
     socket.open();
     // What the live free-tier key really answers (15 Oct 2026). Retrying would
@@ -353,6 +392,42 @@ describe("connectLive", () => {
     });
   });
 
+  it("falls back to fallbackModel when 1008 reports the primary model is unavailable", () => {
+    const onClosed = vi.fn();
+    const onSetupComplete = vi.fn();
+    connectLive({
+      ...options({ onClosed, onSetupComplete }),
+      model: "gemini-4-live",
+      fallbackModel: "gemini-3.8-live",
+    });
+    const first = latestSocket();
+    first.open();
+    expect((first.sentOf("setup")[0]!.setup as { model: string }).model).toBe(
+      "models/gemini-4-live",
+    );
+    first.close(
+      1008,
+      "models/gemini-4-live is not found for API version v1main, or is not supported for bidiGenerateContent.",
+    );
+    // Tries v1alpha next before advancing to fallbackModel.
+    const second = latestSocket();
+    expect(second.url).toContain("v1alpha");
+    second.open();
+    second.close(
+      1008,
+      "models/gemini-4-live is not found for API version v1alpha, or is not supported for bidiGenerateContent.",
+    );
+    const third = latestSocket();
+    expect(third.url).toContain("v1beta");
+    third.open();
+    expect((third.sentOf("setup")[0]!.setup as { model: string }).model).toBe(
+      "models/gemini-3.8-live",
+    );
+    third.setupComplete();
+    expect(onSetupComplete).toHaveBeenCalledOnce();
+    expect(onClosed).not.toHaveBeenCalled();
+  });
+
   it("retries the next endpoint when the socket closes before setup", () => {
     const onClosed = vi.fn();
     connectLive(options({ onClosed }));
@@ -378,6 +453,23 @@ describe("connectLive", () => {
     expect(frame.realtimeInput.audio.data.length).toBeGreaterThan(0);
   });
 
+  it("sends pre-encoded base64 audio and audioStreamEnd only once ready", () => {
+    const client = connectLive(options({}));
+    const socket = latestSocket();
+    socket.open();
+    client.sendAudioBase64("AQIDBA==");
+    client.sendAudioStreamEnd();
+    expect(socket.sentOf("realtimeInput")).toHaveLength(0);
+    socket.setupComplete();
+    client.sendAudioBase64("");
+    client.sendAudioBase64("AQIDBA==");
+    client.sendAudioStreamEnd();
+    expect(socket.sentOf("realtimeInput")).toEqual([
+      { realtimeInput: { audio: { data: "AQIDBA==", mimeType: "audio/pcm;rate=16000" } } },
+      { realtimeInput: { audioStreamEnd: true } },
+    ]);
+  });
+
   it("a user Stop is not reported as a drop", () => {
     const onClosed = vi.fn();
     const client = connectLive(options({ onClosed }));
@@ -395,5 +487,22 @@ describe("audioRateFromMimeType", () => {
     expect(audioRateFromMimeType("audio/pcm;rate=16000")).toBe(16_000);
     expect(audioRateFromMimeType("audio/pcm")).toBe(24_000);
     expect(audioRateFromMimeType(undefined)).toBe(24_000);
+  });
+});
+
+describe("isModelUnavailableClose", () => {
+  it("distinguishes model-not-found 1008 closes from auth, policy and quota closes", () => {
+    expect(
+      isModelUnavailableClose(
+        1008,
+        "models/gemini-4-live is not found for API version v1main, or is not supported for bidiGenerateContent.",
+      ),
+    ).toBe(true);
+    expect(isModelUnavailableClose(1008, "Requested entity was not found.")).toBe(true);
+    expect(isModelUnavailableClose(1008, "Method doesn't allow unregistered callers")).toBe(false);
+    expect(isModelUnavailableClose(1008, "API key not valid")).toBe(false);
+    expect(isModelUnavailableClose(1008, "Permission denied")).toBe(false);
+    expect(isModelUnavailableClose(1007, "models/gemini-4-live is not found")).toBe(false);
+    expect(isModelUnavailableClose(1011, "You exceeded your current quota")).toBe(false);
   });
 });

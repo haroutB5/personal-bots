@@ -27,9 +27,9 @@ import { PersonalBotId } from "./personalBots.ts";
  */
 
 /** The Gemini Live model a call runs on. */
-export const VOICE_CALL_MODEL = "gemini-3.8-live";
+export const VOICE_CALL_MODEL = "gemini-4-live";
 /** Tried when the primary model refuses the session. */
-export const VOICE_CALL_FALLBACK_MODEL = "gemini-3.1-flash-live-preview";
+export const VOICE_CALL_FALLBACK_MODEL = "gemini-3.8-live";
 /** Hard cap on one call, in minutes. The minted token also expires at this point. */
 export const VOICE_CALL_MAX_MINUTES = 30;
 /** The single-use token is dead this long after it is minted. */

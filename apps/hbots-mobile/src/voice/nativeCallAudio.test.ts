@@ -47,6 +47,22 @@ describe("createNativeCallAudio", () => {
     expect(heard).toEqual([4]);
   });
 
+  it("forwards raw base64 frames without decoding when onBase64Frame is used", async () => {
+    const { native, send } = module();
+    const audio = createNativeCallAudio(native);
+    const heard: string[] = [];
+    const atobSpy = vi.spyOn(globalThis, "atob");
+    audio.onBase64Frame?.((base64) => heard.push(base64));
+    await audio.startMic();
+    send("AQACAQ==");
+    expect(heard).toEqual(["AQACAQ=="]);
+    expect(atobSpy).not.toHaveBeenCalled();
+    audio.close();
+    send("AQACAQ==");
+    expect(heard).toEqual(["AQACAQ=="]);
+    atobSpy.mockRestore();
+  });
+
   it("reports a refused microphone as a blocked microphone", async () => {
     const { native } = module({
       startCapture: vi.fn(async () => {

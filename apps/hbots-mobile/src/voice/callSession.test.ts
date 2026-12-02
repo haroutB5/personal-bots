@@ -77,6 +77,7 @@ function fakeController(onChange: VoiceCallControllerOptions["onChange"]) {
       onChange(snapshot);
     }),
     sendAudio: vi.fn(),
+    sendAudioBase64: vi.fn(),
     expire: vi.fn((kind: string) => {
       ended = true;
       snapshot = {
@@ -640,5 +641,27 @@ describe("coming back from the system settings", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(native.startCall).not.toHaveBeenCalled();
     expect(session.getView().micRefusal).toBe("blocked");
+  });
+});
+
+describe("native audio fast path", () => {
+  it("forwards base64 frames directly to sendAudioBase64 when onBase64Frame is provided", async () => {
+    const capture: { listener: ((base64: string) => void) | null } = { listener: null };
+    const onFrame = vi.fn();
+    const onBase64Frame = vi.fn((listener: (base64: string) => void) => {
+      capture.listener = listener;
+    });
+    const { session, controllers } = setup(
+      {},
+      {
+        createAudio: () => ({ onFrame, onBase64Frame }) as unknown as NativeCallAudio,
+      },
+    );
+    await session.start(REQUEST);
+    expect(onBase64Frame).toHaveBeenCalledOnce();
+    expect(onFrame).not.toHaveBeenCalled();
+    capture.listener?.("AQIDBA==");
+    expect(controllers[0]!.sendAudioBase64).toHaveBeenCalledExactlyOnceWith("AQIDBA==");
+    expect(controllers[0]!.sendAudio).not.toHaveBeenCalled();
   });
 });
