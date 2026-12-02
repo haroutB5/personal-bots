@@ -194,6 +194,19 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
   });
 });
 
+/** The device a hub stream shows: `/helper/<device>/…` or `?device=`. */
+export const watchedDevice = (hubPath: string, search: URLSearchParams): string | null => {
+  const helper = /\/helper\/([^/]+)\//.exec(hubPath)?.[1];
+  if (helper !== undefined) {
+    try {
+      return decodeURIComponent(helper);
+    } catch {
+      return null;
+    }
+  }
+  return search.get("device");
+};
+
 const handler = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = requestUrl(request);
@@ -248,10 +261,10 @@ const handler = Effect.gen(function* () {
     return HttpServerResponse.text("Not Found", { status: 404 });
   }
   const upstreamUrl = routed?.url ?? `${ready.hub.origin}${hubPath}${search}`;
-  // A Device panel stream keeps the host's devices from auto-closing while it is open; the device
-  // list socket is the panel being open, not watching a device, so it does not count.
+  // A Device panel stream keeps its device from auto-closing while it is open (one that names no
+  // device keeps the host's); the device list socket is the panel open, not watching, so it does not count.
   const usage = yield* DeviceUsage;
-  const watch = usage.watch(ready.hostId);
+  const watch = usage.watch(ready.hostId, watchedDevice(hubPath, upstreamSearch));
   if (upgrade) {
     const serve = serveUntilSessionRevoked({
       sessionId: session.sessionId,

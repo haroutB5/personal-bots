@@ -1,6 +1,6 @@
 /**
  * Which devices the device tools booted since this server started, when each was last used, and
- * how many Device panel streams watch each host. In memory only: a device booted before a restart
+ * how many Device panel streams watch each device. In memory only: a device booted before a restart
  * is never auto-closed, as the tracker cannot tell it from one somebody else started.
  */
 import type { DeviceHostId, DeviceId, DevicePlatform, ThreadId } from "@t3tools/contracts";
@@ -13,6 +13,8 @@ export interface DeviceBootRecord {
   readonly hostId: DeviceHostId;
   readonly deviceId: DeviceId;
   readonly platform: DevicePlatform;
+  /** The listed name at boot (the AVD or simulator); an Android serial alone is reused by the next emulator. */
+  readonly name: string;
   /** The thread whose open booted it. */
   readonly threadId: ThreadId;
   readonly bootedAt: number;
@@ -26,7 +28,7 @@ export interface DeviceUsageSnapshot {
   readonly launchers: ReadonlyMap<string, ReadonlySet<string>>;
   /** Threads whose agent opened each device with device_open, by `deviceKey`. */
   readonly agentThreads: ReadonlyMap<string, ReadonlySet<ThreadId>>;
-  /** Open Device panel streams per host. */
+  /** Open Device panel streams, by `deviceKey`, or by `hostWatchKey` for a stream that names no device. */
   readonly watchers: ReadonlyMap<string, number>;
 }
 
@@ -35,6 +37,21 @@ export interface DeviceUsageApi {
   readonly booted: (input: Omit<DeviceBootRecord, "bootedAt">) => Effect.Effect<void>;
   /** The device was powered off or is gone: forget it. */
   readonly forget: (hostId: DeviceHostId, deviceId: DeviceId) => Effect.Effect<void>;
+  /** Forgets `record` only if it is still the device's record (not one from a later boot). */
+  readonly forgetRecord: (record: DeviceBootRecord) => Effect.Effect<void>;
+  /**
+   * A complete listing of the host's `platforms`: forgets each record whose device it shows off, gone
+   * or under another name, so a serial reused by an emulator somebody else starts is never ours.
+   */
+  readonly reconcile: (
+    hostId: DeviceHostId,
+    platforms: ReadonlyArray<DevicePlatform>,
+    devices: ReadonlyArray<{
+      readonly id: string;
+      readonly name: string;
+      readonly booted: boolean;
+    }>,
+  ) => Effect.Effect<void>;
   /** An open, screenshot or input used the device just now. */
   readonly touch: (hostId: DeviceHostId, deviceId: DeviceId) => Effect.Effect<void>;
   readonly launcherBound: (
@@ -48,12 +65,21 @@ export interface DeviceUsageApi {
     readonly hostId: DeviceHostId;
     readonly deviceId: DeviceId;
   }) => Effect.Effect<void>;
-  /** Counts a Device panel stream on the host for as long as the scope is open. */
-  readonly watch: (hostId: DeviceHostId) => Effect.Effect<void, never, Scope.Scope>;
+  /** Counts a Device panel stream on the device (or, naming none, the host) while the scope is open. */
+  readonly watch: (
+    hostId: DeviceHostId,
+    deviceId: string | null,
+  ) => Effect.Effect<void, never, Scope.Scope>;
   readonly snapshot: Effect.Effect<DeviceUsageSnapshot>;
 }
 
 export const deviceKey = (hostId: string, deviceId: string) => `${hostId}\u0000${deviceId}`;
+const hostWatchKey = (hostId: string) => `${hostId}\u0000*`;
+
+/** A Device panel stream watches this device, or one on its host that names no device. */
+export const isWatched = (usage: DeviceUsageSnapshot, hostId: string, deviceId: string) =>
+  (usage.watchers.get(deviceKey(hostId, deviceId)) ?? 0) > 0 ||
+  (usage.watchers.get(hostWatchKey(hostId)) ?? 0) > 0;
 
 /** A fresh tracker; the service's default is one per process, shared by everything that reads it. */
 export const makeDeviceUsage = (): DeviceUsageApi => {
@@ -62,6 +88,12 @@ export const makeDeviceUsage = (): DeviceUsageApi => {
   const launchers = new Map<string, Set<string>>();
   const agentThreads = new Map<string, Set<ThreadId>>();
   const watchers = new Map<string, number>();
+  const forget = (key: string) => {
+    booted.delete(key);
+    lastTouched.delete(key);
+    launchers.delete(key);
+    agentThreads.delete(key);
+  };
   const addTo = <V>(map: Map<string, Set<V>>, key: string, value: V) => {
     const set = map.get(key) ?? new Set<V>();
     set.add(value);
@@ -76,17 +108,26 @@ export const makeDeviceUsage = (): DeviceUsageApi => {
           lastTouched.set(key, now);
         }),
       ),
-    forget: (hostId, deviceId) =>
+    forget: (hostId, deviceId) => Effect.sync(() => forget(deviceKey(hostId, deviceId))),
+    forgetRecord: (record) =>
       Effect.sync(() => {
-        const key = deviceKey(hostId, deviceId);
-        booted.delete(key);
-        lastTouched.delete(key);
-        launchers.delete(key);
-        agentThreads.delete(key);
+        const key = deviceKey(record.hostId, record.deviceId);
+        if (booted.get(key) === record) forget(key);
+      }),
+    reconcile: (hostId, platforms, devices) =>
+      Effect.sync(() => {
+        for (const [key, record] of booted) {
+          if (record.hostId !== hostId || !platforms.includes(record.platform)) continue;
+          const device = devices.find((entry) => entry.id === record.deviceId);
+          if (device === undefined || !device.booted || device.name !== record.name) forget(key);
+        }
       }),
     touch: (hostId, deviceId) =>
       Clock.currentTimeMillis.pipe(
-        Effect.map((now) => void lastTouched.set(deviceKey(hostId, deviceId), now)),
+        Effect.map((now) => {
+          const key = deviceKey(hostId, deviceId);
+          if (booted.has(key)) lastTouched.set(key, now);
+        }),
       ),
     launcherBound: (hostId, deviceId, launcher) =>
       Clock.currentTimeMillis.pipe(
@@ -100,16 +141,18 @@ export const makeDeviceUsage = (): DeviceUsageApi => {
       Effect.sync(() =>
         addTo(agentThreads, deviceKey(input.hostId, input.deviceId), input.threadId),
       ),
-    watch: (hostId) =>
-      Effect.acquireRelease(
-        Effect.sync(() => void watchers.set(hostId, (watchers.get(hostId) ?? 0) + 1)),
+    watch: (hostId, deviceId) => {
+      const key = deviceId === null ? hostWatchKey(hostId) : deviceKey(hostId, deviceId);
+      return Effect.acquireRelease(
+        Effect.sync(() => void watchers.set(key, (watchers.get(key) ?? 0) + 1)),
         () =>
           Effect.sync(() => {
-            const left = (watchers.get(hostId) ?? 1) - 1;
-            if (left > 0) watchers.set(hostId, left);
-            else watchers.delete(hostId);
+            const left = (watchers.get(key) ?? 1) - 1;
+            if (left > 0) watchers.set(key, left);
+            else watchers.delete(key);
           }),
-      ),
+      );
+    },
     snapshot: Effect.sync(() => ({
       booted: [...booted.values()],
       lastTouched: new Map(lastTouched),

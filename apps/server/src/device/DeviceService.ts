@@ -612,6 +612,16 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         if (detail && (incompletePlatforms.length > 0 || androidDiscoveryIncomplete))
           discoveryDetails.set(ready.hostId, detail);
         else discoveryDetails.delete(ready.hostId);
+        // A complete listing drops auto-close records for devices it shows off or renamed (DeviceAutoClose).
+        yield* usage.reconcile(
+          ready.hostId,
+          (["ios", "android"] as const).filter(
+            (platform) =>
+              !incompletePlatforms.includes(platform) &&
+              !(platform === "android" && androidDiscoveryIncomplete),
+          ),
+          devices,
+        );
         return yield* publish((state) => ({
           ...state,
           hosts: hostSummaries,
@@ -866,6 +876,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           hostId: host.id,
           deviceId: device.id,
           platform: device.platform,
+          name: device.name,
           threadId: input.threadId,
         });
       } else if (device.booted) {

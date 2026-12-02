@@ -352,3 +352,32 @@ it("rejects unsupported Duo routes", async () => {
   expect(response.status).toBe(404);
   expect(requests).toEqual([]);
 });
+
+describe("DeviceHubProxy.watchedDevice (1.67.81 auto-close)", () => {
+  it("names the device a Device panel stream shows", () => {
+    const none = new URLSearchParams();
+    expect(DeviceHubProxy.watchedDevice("/vendor/serve-sim/helper/ABC-123/stream.avcc", none)).toBe(
+      "ABC-123",
+    );
+    expect(
+      DeviceHubProxy.watchedDevice(
+        "/vendor/serve-sim/helper/emulator%2D5554/panel/1/stream.avcc",
+        none,
+      ),
+    ).toBe("emulator-5554");
+    expect(
+      DeviceHubProxy.watchedDevice(
+        "/vendor/serve-emu/ws",
+        new URLSearchParams("device=emulator-5554"),
+      ),
+    ).toBe("emulator-5554");
+    expect(
+      DeviceHubProxy.watchedDevice(
+        "/vendor/serve-sim/helper/ws",
+        new URLSearchParams("device=SIM-1"),
+      ),
+    ).toBe("SIM-1");
+    // A stream that names no device watches the host.
+    expect(DeviceHubProxy.watchedDevice("/vendor/serve-emu/ws", none)).toBeNull();
+  });
+});

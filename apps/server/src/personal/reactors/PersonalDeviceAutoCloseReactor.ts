@@ -17,11 +17,24 @@ import { LAUNCHER_LAST_USED_FILE } from "../../device/AgentDeviceShim.ts";
 import { DEVICE_IDLE_SWEEP_MS, makeDeviceAutoClose } from "../../device/DeviceAutoClose.ts";
 import * as DeviceService from "../../device/DeviceService.ts";
 import { DeviceUsage } from "../../device/DeviceUsage.ts";
-import { PersonalEngine } from "../engine/PersonalEngine.ts";
+import { PersonalEngine, type PersonalThreadEvent } from "../engine/PersonalEngine.ts";
 import { PersonalTaskService } from "../tasks/PersonalTaskService.ts";
 
-/** Statuses a thread reaches when its turn is over; `waiting` is a provider retry inside the turn. */
-const TURN_OVER = new Set(["idle", "stopped", "interrupted", "error"]);
+/** The thread whose turn this event ends; a failed turn the provider will retry is not over yet. */
+export const turnEndedThread = (event: PersonalThreadEvent) =>
+  event._tag === "TurnEnded" &&
+  (event.outcome._tag !== "Failed" || event.outcome.failure.providerRetry === null)
+    ? event.threadId
+    : null;
+
+/** A reactor stream that fails restarts after a pause rather than ending auto-close for good. */
+const keepRunning = <E>(self: Effect.Effect<void, E>, what: string) =>
+  self.pipe(
+    Effect.tapCause((cause) => Effect.logWarning(`Device auto-close ${what} stopped`, { cause })),
+    Effect.retry(Schedule.spaced("5 seconds")),
+    Effect.ignoreCause({ log: true }),
+    Effect.forkScoped,
+  );
 
 export const PersonalDeviceAutoCloseReactorLive = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -40,22 +53,26 @@ export const PersonalDeviceAutoCloseReactorLive = Layer.effectDiscard(
           Effect.orElseSucceed(() => null),
         ),
     });
-    yield* Stream.runForEach(engine.events, (event) =>
-      event._tag === "StatusChanged" && TURN_OVER.has(event.status)
-        ? autoClose.threadEnded(event.threadId, "turn-ended")
-        : Effect.void,
-    ).pipe(Effect.ignoreCause({ log: true }), Effect.forkScoped);
-    yield* Stream.runForEach(tasks.changes, (task) =>
-      PERSONAL_TASK_TERMINAL_STATUSES.includes(task.status) && task.threadId !== null
-        ? autoClose.threadEnded(task.threadId, "task-ended")
-        : Effect.void,
-    ).pipe(Effect.ignoreCause({ log: true }), Effect.forkScoped);
-    yield* autoClose
-      .sweep()
-      .pipe(
-        Effect.repeat(Schedule.spaced(`${DEVICE_IDLE_SWEEP_MS} millis`)),
-        Effect.ignoreCause({ log: true }),
-        Effect.forkScoped,
-      );
+    yield* keepRunning(
+      Stream.runForEach(engine.events, (event) => {
+        const threadId = turnEndedThread(event);
+        return threadId === null ? Effect.void : autoClose.threadEnded(threadId, "turn-ended");
+      }),
+      "turn watch",
+    );
+    yield* keepRunning(
+      Stream.runForEach(tasks.changes, (task) =>
+        PERSONAL_TASK_TERMINAL_STATUSES.includes(task.status) && task.threadId !== null
+          ? autoClose.threadEnded(task.threadId, "task-ended")
+          : Effect.void,
+      ),
+      "task watch",
+    );
+    yield* keepRunning(
+      autoClose
+        .sweep()
+        .pipe(Effect.repeat(Schedule.spaced(`${DEVICE_IDLE_SWEEP_MS} millis`)), Effect.asVoid),
+      "idle sweep",
+    );
   }),
 );
