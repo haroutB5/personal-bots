@@ -75,7 +75,13 @@ export interface AgentDeviceEndpoint {
   readonly entryPath: string;
 }
 
-export type HostDevice = Omit<DeviceSummary, "hostId">;
+export type HostDevice = Omit<DeviceSummary, "hostId"> & {
+  /**
+   * Android emulators: when the AVD last finished booting (the hub's bootcompleted.ini time). It
+   * changes with each boot, so it tells the device the tools booted from a later one (DeviceAutoClose).
+   */
+  readonly bootMark?: number;
+};
 
 /** Where a device is being opened from, for hosts whose devices depend on the project. */
 export interface DeviceOpenContext {

@@ -32,6 +32,7 @@ const HubDevice = Schema.Struct({
   platform: Schema.Literals(["ios", "android"]),
   booted: Schema.Boolean,
   physical: Schema.Boolean,
+  lastUsedAt: Schema.optional(Schema.Number),
 });
 const HubDeviceList = Schema.Struct({
   simulators: Schema.Array(HubDevice),
@@ -141,7 +142,13 @@ export const makeDeviceHubOperations = (options: {
       };
     }
     const hubList = listed.value;
-    const devices: Array<HostDevice> = [...hubList.simulators, ...hubList.emulators];
+    // Only an emulator's time is a boot time; a simulator's moves whenever it is used.
+    const devices: Array<HostDevice> = [
+      ...hubList.simulators.map(({ lastUsedAt: _, ...device }) => device),
+      ...hubList.emulators.map(({ lastUsedAt, ...device }) =>
+        lastUsedAt === undefined ? device : { ...device, bootMark: lastUsedAt },
+      ),
+    ];
     const androidAvailable = yield* options.platformAvailable("android");
     const warnings = hubList.errors?.filter(
       (error) =>

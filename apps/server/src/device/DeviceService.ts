@@ -37,7 +37,7 @@ import * as FileSystem from "effect/FileSystem";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
 import * as Path from "effect/Path";
 
-import { DeviceUsage } from "./DeviceUsage.ts";
+import { completePlatforms, DeviceUsage } from "./DeviceUsage.ts";
 import {
   DeviceToolchainInstallError,
   ensureAgentDevice,
@@ -58,6 +58,7 @@ import {
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -272,6 +273,14 @@ export class DeviceService extends Context.Service<
       hostId?: DeviceHostId,
     ) => Effect.Effect<DeviceAgentReadiness | null, DeviceError>;
     readonly currentReadiness: (hostId?: DeviceHostId) => Effect.Effect<DeviceReadiness | null>;
+    /**
+     * Re-lists only these hosts, and only those already running: never starts or connects a host.
+     * `refreshed` holds the hosts this call listed; a host left out kept its earlier listing.
+     */
+    readonly refreshRunning: (hostIds: ReadonlyArray<DeviceHostId>) => Effect.Effect<{
+      readonly state: DeviceServiceState;
+      readonly refreshed: ReadonlySet<DeviceHostId>;
+    }>;
     readonly sessionsForThread: (threadId: ThreadId) => Effect.Effect<ReadonlyArray<DeviceSession>>;
   }
 >()("t3/device/DeviceService") {}
@@ -588,12 +597,23 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     const { devices, detail, androidDiscoveryIncomplete, incompletePlatforms } =
       yield* ready.devices.list;
     return {
-      devices: devices.map((device): DeviceSummary => ({ ...device, hostId: ready.hostId })),
+      devices: devices.map(({ bootMark: _, ...device }): DeviceSummary => ({
+        ...device,
+        hostId: ready.hostId,
+      })),
+      bootMarks: new Map(
+        devices.flatMap((device) =>
+          device.bootMark === undefined ? [] : [[device.id, device.bootMark] as const],
+        ),
+      ),
       detail,
       androidDiscoveryIncomplete,
       incompletePlatforms: incompletePlatforms ?? [],
     };
   });
+
+  // Each host's Android boot marks from its last listing (DeviceHost.HostDevice.bootMark).
+  const lastBootMarks = new Map<DeviceHostId, ReadonlyMap<string, number>>();
 
   const refresh = Effect.fn("DeviceService.refresh")(function* (ready: DeviceReadiness) {
     const host = hosts.get(ready.hostId);
@@ -602,7 +622,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     const sessionKey = (session: DeviceSession) =>
       `${session.hostId}\u0000${session.deviceId}\u0000${session.threadId}\u0000${session.openedAt}`;
     const before = new Set((yield* SynchronizedRef.get(stateRef)).state.sessions.map(sessionKey));
-    const { devices, detail, androidDiscoveryIncomplete, incompletePlatforms } =
+    const listedFrom = yield* Clock.currentTimeMillis;
+    const { devices, bootMarks, detail, androidDiscoveryIncomplete, incompletePlatforms } =
       yield* fetchDevices(ready);
     const hostSummaries = yield* Effect.forEach(hosts.values(), (host) => host.summary);
     return yield* lifecycleLock.withPermit(
@@ -615,13 +636,11 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         // A complete listing drops auto-close records for devices it shows off or renamed (DeviceAutoClose).
         yield* usage.reconcile(
           ready.hostId,
-          (["ios", "android"] as const).filter(
-            (platform) =>
-              !incompletePlatforms.includes(platform) &&
-              !(platform === "android" && androidDiscoveryIncomplete),
-          ),
-          devices,
+          completePlatforms({ incompletePlatforms, androidDiscoveryIncomplete, detail }),
+          devices.map((device) => ({ ...device, bootMark: bootMarks.get(device.id) ?? null })),
+          listedFrom,
         );
+        lastBootMarks.set(ready.hostId, bootMarks);
         return yield* publish((state) => ({
           ...state,
           hosts: hostSummaries,
@@ -678,6 +697,31 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     );
     return (yield* SynchronizedRef.get(stateRef)).state;
   }).pipe(Effect.withSpan("DeviceService.list"));
+
+  const refreshRunning: DeviceService["Service"]["refreshRunning"] = Effect.fn(
+    "DeviceService.refreshRunning",
+  )(function* (hostIds) {
+    const refreshed = new Set<DeviceHostId>();
+    const enabled = yield* readDeviceSettings.pipe(
+      Effect.map((settings) => settings.enabled),
+      Effect.orElseSucceed(() => false),
+    );
+    if (enabled)
+      yield* Effect.forEach(
+        new Set(hostIds),
+        (hostId) =>
+          currentReadiness(hostId).pipe(
+            Effect.flatMap((ready) =>
+              ready === null
+                ? Effect.void
+                : refresh(ready).pipe(Effect.map(() => void refreshed.add(hostId))),
+            ),
+            Effect.orElseSucceed(() => undefined),
+          ),
+        { concurrency: 4, discard: true },
+      );
+    return { state: (yield* SynchronizedRef.get(stateRef)).state, refreshed };
+  });
 
   const inspect = Effect.gen(function* () {
     yield* Effect.forEach(
@@ -877,6 +921,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           deviceId: device.id,
           platform: device.platform,
           name: device.name,
+          preBootMark: lastBootMarks.get(host.id)?.get(device.id) ?? null,
           threadId: input.threadId,
         });
       } else if (device.booted) {
@@ -1309,6 +1354,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       readinessIfSupported,
       agentReadinessIfSupported,
       currentReadiness,
+      refreshRunning,
       sessionsForThread,
     }),
     setHostStatus,

@@ -116,6 +116,8 @@ const fixture = Effect.fn("fixture")(function* (
   const listing = { hangs: false, requested: yield* Deferred.make<void>() };
   let booted = false;
   let shutDown = false;
+  /** The hub's lastUsedAt for the emulator the fixture boots (its bootcompleted.ini time). */
+  const hubBoot: { mark?: number } = {};
   const connection = { online: true, kind: "local" as "local" | "ssh", failShutdown: false };
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
@@ -199,6 +201,7 @@ const fixture = Effect.fn("fixture")(function* (
                     version: "Android 15",
                     booted: true,
                     physical: false,
+                    ...(hubBoot.mark === undefined ? {} : { lastUsedAt: hubBoot.mark }),
                   },
                 ]
               : []),
@@ -349,6 +352,7 @@ const fixture = Effect.fn("fixture")(function* (
     iosAvailable,
     listing,
     endDevice,
+    hubBoot,
   };
 });
 
@@ -524,6 +528,37 @@ describe("device setup consent", () => {
       expect(state.devices.map((device) => device.id)).toEqual(["emulator-5554"]);
       expect(state.bootingDevices).toEqual([]);
     }),
+  );
+
+  it.effect(
+    "auto-close listings re-list running hosts only and drop a record when the AVD boots again (1.67.81)",
+    () => {
+      const usage = makeDeviceUsage();
+      return Effect.gen(function* () {
+        const { service, hubBoot } = yield* fixture();
+        // Not configured: a re-list never starts or readies a host.
+        const idle = yield* service.refreshRunning([LOCAL_DEVICE_HOST_ID]);
+        expect(idle.refreshed.size).toBe(0);
+        yield* service.configure({ enabled: true });
+        const threadId = ThreadId.make("thread-auto-close");
+        yield* service.open({ threadId, deviceId: "Pixel_API_35", platform: "android" });
+        const [record] = (yield* usage.snapshot).booted;
+        expect(record?.preBootMark).toBeNull();
+        yield* TestClock.adjust("1 second");
+        // The hub reports this boot's mark; the summary never carries it.
+        hubBoot.mark = 1_000;
+        const listed = yield* service.refreshRunning([LOCAL_DEVICE_HOST_ID]);
+        expect([...listed.refreshed]).toEqual([LOCAL_DEVICE_HOST_ID]);
+        const emulator = listed.state.devices.find((device) => device.id === "emulator-5554");
+        expect(emulator?.booted).toBe(true);
+        expect(emulator).not.toHaveProperty("bootMark");
+        expect((yield* usage.snapshot).booted).toHaveLength(1);
+        // Stopped and booted again elsewhere on the same serial and AVD: a new mark.
+        hubBoot.mark = 2_000;
+        yield* service.refreshRunning([LOCAL_DEVICE_HOST_ID]);
+        expect((yield* usage.snapshot).booted).toEqual([]);
+      }).pipe(Effect.provideService(DeviceUsage, usage));
+    },
   );
 
   it.effect(

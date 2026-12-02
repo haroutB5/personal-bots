@@ -15,6 +15,11 @@ export interface DeviceBootRecord {
   readonly platform: DevicePlatform;
   /** The listed name at boot (the AVD or simulator); an Android serial alone is reused by the next emulator. */
   readonly name: string;
+  /**
+   * The Android boot mark (HostDevice.bootMark) listed when the tools booted it. That is still the
+   * previous boot's, as the hub answers before the boot completes; the first new mark is this boot's.
+   */
+  readonly preBootMark: number | null;
   /** The thread whose open booted it. */
   readonly threadId: ThreadId;
   readonly bootedAt: number;
@@ -40,8 +45,8 @@ export interface DeviceUsageApi {
   /** Forgets `record` only if it is still the device's record (not one from a later boot). */
   readonly forgetRecord: (record: DeviceBootRecord) => Effect.Effect<void>;
   /**
-   * A complete listing of the host's `platforms`: forgets each record whose device it shows off, gone
-   * or under another name, so a serial reused by an emulator somebody else starts is never ours.
+   * A complete listing of the host's `platforms`: forgets each record whose device it shows off, gone,
+   * under another name or booted again since, so an emulator somebody else starts is never ours.
    */
   readonly reconcile: (
     hostId: DeviceHostId,
@@ -50,7 +55,10 @@ export interface DeviceUsageApi {
       readonly id: string;
       readonly name: string;
       readonly booted: boolean;
+      readonly bootMark: number | null;
     }>,
+    /** When the listing started: a device booted after that may not be in it yet. */
+    listedFrom: number,
   ) => Effect.Effect<void>;
   /** An open, screenshot or input used the device just now. */
   readonly touch: (hostId: DeviceHostId, deviceId: DeviceId) => Effect.Effect<void>;
@@ -73,6 +81,24 @@ export interface DeviceUsageApi {
   readonly snapshot: Effect.Effect<DeviceUsageSnapshot>;
 }
 
+/**
+ * Platforms a host's listing covered in full: not marked incomplete, and with no hub probe error,
+ * since a failed `adb devices` lists the AVDs as off rather than failing (DeviceHubOperations.list).
+ */
+export const completePlatforms = (status: {
+  readonly incompletePlatforms?: ReadonlyArray<DevicePlatform> | undefined;
+  readonly androidDiscoveryIncomplete?: boolean | undefined;
+  readonly detail?: string | undefined;
+}): ReadonlyArray<DevicePlatform> =>
+  (["ios", "android"] as const).filter((platform) =>
+    platform === "android"
+      ? !status.androidDiscoveryIncomplete &&
+        !status.incompletePlatforms?.includes(platform) &&
+        !status.detail?.includes("[android-utils]")
+      : !status.incompletePlatforms?.includes(platform) &&
+        !status.detail?.includes("[apple-utils]"),
+  );
+
 export const deviceKey = (hostId: string, deviceId: string) => `${hostId}\u0000${deviceId}`;
 const hostWatchKey = (hostId: string) => `${hostId}\u0000*`;
 
@@ -85,11 +111,13 @@ export const isWatched = (usage: DeviceUsageSnapshot, hostId: string, deviceId: 
 export const makeDeviceUsage = (): DeviceUsageApi => {
   const booted = new Map<string, DeviceBootRecord>();
   const lastTouched = new Map<string, number>();
+  const bootMarks = new Map<string, number>();
   const launchers = new Map<string, Set<string>>();
   const agentThreads = new Map<string, Set<ThreadId>>();
   const watchers = new Map<string, number>();
   const forget = (key: string) => {
     booted.delete(key);
+    bootMarks.delete(key);
     lastTouched.delete(key);
     launchers.delete(key);
     agentThreads.delete(key);
@@ -104,6 +132,9 @@ export const makeDeviceUsage = (): DeviceUsageApi => {
       Clock.currentTimeMillis.pipe(
         Effect.map((now) => {
           const key = deviceKey(input.hostId, input.deviceId);
+          // A new boot: agents that opened an earlier device on this id did not open this one.
+          agentThreads.delete(key);
+          bootMarks.delete(key);
           booted.set(key, { ...input, bootedAt: now });
           lastTouched.set(key, now);
         }),
@@ -114,12 +145,22 @@ export const makeDeviceUsage = (): DeviceUsageApi => {
         const key = deviceKey(record.hostId, record.deviceId);
         if (booted.get(key) === record) forget(key);
       }),
-    reconcile: (hostId, platforms, devices) =>
+    reconcile: (hostId, platforms, devices, listedFrom) =>
       Effect.sync(() => {
         for (const [key, record] of booted) {
           if (record.hostId !== hostId || !platforms.includes(record.platform)) continue;
+          if (record.bootedAt >= listedFrom) continue;
           const device = devices.find((entry) => entry.id === record.deviceId);
-          if (device === undefined || !device.booted || device.name !== record.name) forget(key);
+          if (device === undefined || !device.booted || device.name !== record.name) {
+            forget(key);
+            continue;
+          }
+          // The first new mark is this boot's; any later change is another boot of the AVD.
+          const mark = bootMarks.get(key);
+          if (mark === undefined) {
+            if (device.bootMark !== null && device.bootMark !== record.preBootMark)
+              bootMarks.set(key, device.bootMark);
+          } else if (device.bootMark !== mark) forget(key);
         }
       }),
     touch: (hostId, deviceId) =>
@@ -134,23 +175,30 @@ export const makeDeviceUsage = (): DeviceUsageApi => {
         Effect.map((now) => {
           const key = deviceKey(hostId, deviceId);
           addTo(launchers, key, launcher);
-          lastTouched.set(key, now);
+          if (booted.has(key)) lastTouched.set(key, now);
         }),
       ),
     agentOpened: (input) =>
-      Effect.sync(() =>
-        addTo(agentThreads, deviceKey(input.hostId, input.deviceId), input.threadId),
-      ),
+      Effect.sync(() => {
+        const key = deviceKey(input.hostId, input.deviceId);
+        if (booted.has(key)) addTo(agentThreads, key, input.threadId);
+      }),
     watch: (hostId, deviceId) => {
       const key = deviceId === null ? hostWatchKey(hostId) : deviceKey(hostId, deviceId);
       return Effect.acquireRelease(
         Effect.sync(() => void watchers.set(key, (watchers.get(key) ?? 0) + 1)),
         () =>
-          Effect.sync(() => {
-            const left = (watchers.get(key) ?? 1) - 1;
-            if (left > 0) watchers.set(key, left);
-            else watchers.delete(key);
-          }),
+          Clock.currentTimeMillis.pipe(
+            Effect.map((now) => {
+              const left = (watchers.get(key) ?? 1) - 1;
+              if (left > 0) return void watchers.set(key, left);
+              watchers.delete(key);
+              // The panel stopped watching: its 30 idle minutes start now, not at the last command.
+              for (const [bootedKey, record] of booted)
+                if (record.hostId === hostId && (deviceId === null || record.deviceId === deviceId))
+                  lastTouched.set(bootedKey, now);
+            }),
+          ),
       );
     },
     snapshot: Effect.sync(() => ({

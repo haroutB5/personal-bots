@@ -5,6 +5,8 @@
  * personal engine or the task service.
  */
 import { PERSONAL_TASK_TERMINAL_STATUSES } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -27,12 +29,20 @@ export const turnEndedThread = (event: PersonalThreadEvent) =>
     ? event.threadId
     : null;
 
-/** A reactor stream that fails restarts after a pause rather than ending auto-close for good. */
-const keepRunning = <E>(self: Effect.Effect<void, E>, what: string) =>
+/**
+ * Runs a reactor loop for the layer's lifetime: a failure (these streams fail only with defects) or
+ * an end restarts it after a pause instead of ending auto-close until the server restarts.
+ */
+export const keepRunning = <E>(self: Effect.Effect<void, E>, what: string) =>
   self.pipe(
-    Effect.tapCause((cause) => Effect.logWarning(`Device auto-close ${what} stopped`, { cause })),
-    Effect.retry(Schedule.spaced("5 seconds")),
-    Effect.ignoreCause({ log: true }),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.failCause(cause)
+        : Effect.logWarning(`Device auto-close ${what} stopped; restarting`, { cause }),
+    ),
+    Effect.andThen(Effect.sleep("5 seconds")),
+    Effect.forever,
+    Effect.ignoreCause({ log: false }),
     Effect.forkScoped,
   );
 
@@ -56,14 +66,22 @@ export const PersonalDeviceAutoCloseReactorLive = Layer.effectDiscard(
     yield* keepRunning(
       Stream.runForEach(engine.events, (event) => {
         const threadId = turnEndedThread(event);
-        return threadId === null ? Effect.void : autoClose.threadEnded(threadId, "turn-ended");
+        return threadId === null
+          ? Effect.void
+          : Clock.currentTimeMillis.pipe(
+              Effect.flatMap((endedAt) => autoClose.threadEnded(threadId, "turn-ended", endedAt)),
+            );
       }),
       "turn watch",
     );
     yield* keepRunning(
       Stream.runForEach(tasks.changes, (task) =>
         PERSONAL_TASK_TERMINAL_STATUSES.includes(task.status) && task.threadId !== null
-          ? autoClose.threadEnded(task.threadId, "task-ended")
+          ? Clock.currentTimeMillis.pipe(
+              Effect.flatMap((endedAt) =>
+                autoClose.threadEnded(task.threadId!, "task-ended", endedAt),
+              ),
+            )
           : Effect.void,
       ),
       "task watch",
