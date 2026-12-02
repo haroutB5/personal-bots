@@ -157,7 +157,7 @@ const VALUE_FLAGS: ReadonlyArray<string> = [
 // dropped tunnel alike, so check first, at --daemon-base-url if given, as agent-device prefers it.
 const launcherSource = (node: string, entryPath: string, boundArgs: ReadonlyArray<string>) =>
   `import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 const entry = ${JSON.stringify(entryPath)};
 const bound = ${JSON.stringify(boundArgs)};
@@ -214,6 +214,8 @@ if (local) {
     process.exit(1);
   }
 }
+// Stamp the use next to this launcher: the server closes a device the tools booted after 30 idle minutes.
+if (!informational) { try { writeFileSync(new URL("./last-used", import.meta.url), String(Date.now())); } catch {} }
 const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
 delete env.AGENT_DEVICE_DAEMON_BASE_URL;
 delete env.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
@@ -293,6 +295,9 @@ export const pruneAgentDeviceLaunchers = Effect.fn("AgentDeviceShim.prune")(func
     { discard: true },
   ).pipe(Effect.ignore);
 });
+
+/** The stamp a bound launcher writes on each agent-device command it runs (see launcherSource). */
+export const LAUNCHER_LAST_USED_FILE = "last-used";
 
 export type AgentDeviceCloseOutcome = "closed" | "no-session" | "failed" | "timed-out";
 

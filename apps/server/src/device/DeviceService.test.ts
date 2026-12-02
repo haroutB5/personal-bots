@@ -41,6 +41,7 @@ import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { NodeRuntimeUnavailableError } from "@t3tools/shared/nodeRuntime";
 
 import * as DeviceService from "./DeviceService.ts";
+import { DeviceUsage, deviceKey, makeDeviceUsage } from "./DeviceUsage.ts";
 import * as SshDeviceHost from "./SshDeviceHost.ts";
 import { agentDeviceSession, releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 import { ensureDeviceHub } from "./DeviceToolchain.ts";
@@ -523,6 +524,43 @@ describe("device setup consent", () => {
       expect(state.devices.map((device) => device.id)).toEqual(["emulator-5554"]);
       expect(state.bootingDevices).toEqual([]);
     }),
+  );
+
+  it.effect(
+    "records only the devices it boots for auto-close, and forgets them once off (1.67.81)",
+    () => {
+      const usage = makeDeviceUsage();
+      return Effect.gen(function* () {
+        const { service, devices } = yield* fixture();
+        devices.push({
+          id: DeviceId.make("emulator-5556"),
+          name: "Started_by_a_QA_script",
+          platform: "android",
+          version: "Android 15",
+          booted: true,
+          physical: false,
+        });
+        yield* service.configure({ enabled: true });
+        const threadId = ThreadId.make("thread-auto-close");
+        yield* service.open({ threadId, deviceId: "emulator-5556", platform: "android" });
+        expect((yield* usage.snapshot).booted).toEqual([]);
+        const session = yield* service.open({
+          threadId,
+          deviceId: "Pixel_API_35",
+          platform: "android",
+        });
+        const booted = (yield* usage.snapshot).booted;
+        expect(booted.map((record) => [record.deviceId, record.threadId])).toEqual([
+          ["emulator-5554", threadId],
+        ]);
+        yield* service.screenshot({ deviceId: session.deviceId }).pipe(Effect.ignore);
+        expect(
+          (yield* usage.snapshot).lastTouched.has(deviceKey(session.hostId, "emulator-5554")),
+        ).toBe(true);
+        yield* service.close({ threadId, deviceId: session.deviceId, shutdown: true });
+        expect((yield* usage.snapshot).booted).toEqual([]);
+      }).pipe(Effect.provideService(DeviceUsage, usage));
+    },
   );
 
   it.effect("blocks only emulator video until ffmpeg is usable, then allows retry", () =>

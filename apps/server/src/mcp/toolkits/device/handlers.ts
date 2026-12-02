@@ -12,6 +12,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
+import { DeviceUsage } from "../../../device/DeviceUsage.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -288,6 +289,8 @@ const handlers = {
         },
         { workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId) },
       );
+      // An agent's open: the device closes itself when this thread's turn or task ends (DeviceAutoClose).
+      yield* (yield* DeviceUsage).agentOpened(session);
       const after = yield* devices.state;
       const device =
         after.devices.find(

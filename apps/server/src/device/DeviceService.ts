@@ -36,6 +36,8 @@ import { SshCommandError } from "@t3tools/ssh/errors";
 import * as FileSystem from "effect/FileSystem";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
 import * as Path from "effect/Path";
+
+import { DeviceUsage } from "./DeviceUsage.ts";
 import {
   DeviceToolchainInstallError,
   ensureAgentDevice,
@@ -315,6 +317,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 ) {
   const settings = yield* ServerSettings.ServerSettingsService;
   const digest = yield* Digest.Digest;
+  const usage = yield* DeviceUsage;
   const lifecycleLock = yield* Semaphore.make(1);
   const readDeviceSettings = settings.getSettings.pipe(
     Effect.map((value) => ({
@@ -858,6 +861,13 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         if (!device) {
           return yield* new DeviceNotFoundError({ hostId: host.id, deviceId: bootedId });
         }
+        // Only a device these tools booted is ever auto-closed (DeviceAutoClose).
+        yield* usage.booted({
+          hostId: host.id,
+          deviceId: device.id,
+          platform: device.platform,
+          threadId: input.threadId,
+        });
       } else if (device.booted) {
         yield* ready.devices.attach(device);
       }
@@ -868,6 +878,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           reason: "Host configuration changed. Retry the operation.",
         });
       const openedAt = DateTime.formatIso(yield* DateTime.now);
+      yield* usage.touch(host.id, device.id);
       const session: DeviceSession = {
         threadId: input.threadId,
         hostId: host.id,
@@ -916,6 +927,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     platform: DevicePlatform,
   ) {
     yield* ready.devices.shutdown({ id: deviceId, platform });
+    yield* usage.forget(ready.hostId, deviceId);
     yield* publish((state) => ({
       ...state,
       devices: state.devices.map((device) =>
@@ -1044,6 +1056,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const screenshot: DeviceService["Service"]["screenshot"] = Effect.fn("DeviceService.screenshot")(
     function* (input) {
       const { ready, device } = yield* resolveDevice(input.hostId, input.deviceId);
+      yield* usage.touch(ready.hostId, device.id);
       return { device, png: yield* ready.devices.screenshot(device) };
     },
   );
@@ -1078,6 +1091,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const action: DeviceService["Service"]["action"] = Effect.fn("DeviceService.action")(
     function* (input) {
       const { ready, device } = yield* resolveDevice(input.hostId, input.deviceId);
+      yield* usage.touch(ready.hostId, device.id);
       yield* runDeviceAction(ready, device.platform, input);
       return yield* detail({ hostId: ready.hostId, deviceId: device.id });
     },
@@ -1263,6 +1277,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               return Option.none();
             const launcher = yield* launchers.bind({ session, targetArgs });
             boundLaunchers.set(session, launcher);
+            yield* usage.launcherBound(target.hostId, target.deviceId, launcher);
             return Option.some(launcher);
           }),
         );

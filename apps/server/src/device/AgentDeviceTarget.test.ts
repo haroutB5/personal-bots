@@ -13,6 +13,7 @@ import * as Path from "effect/Path";
 import {
   agentDeviceCloseOutcome,
   bindAgentDeviceLauncher,
+  LAUNCHER_LAST_USED_FILE,
   ensureAgentDeviceShim,
   pruneAgentDeviceLaunchers,
 } from "./AgentDeviceShim.ts";
@@ -85,6 +86,36 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
             }),
           ).rejects.toMatchObject({ code: 23, stdout: `${JSON.stringify(args)}\n`, stderr: "" }),
         );
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "stamps last-used next to a bound launcher on each command, not on help (1.67.81)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-stamp-" });
+        const entryPath = path.join(dir, "cli.mjs");
+        yield* fs.writeFileString(entryPath, "console.log(JSON.stringify(process.argv.slice(2)));");
+        const command = yield* bindAgentDeviceLauncher({
+          entryPath,
+          stateDir: dir,
+          session: "t3-a",
+          targetArgs: ["--config", "/h.json", "--session", "t3-a"],
+        });
+        const bound = path.dirname(command);
+        const stamp = path.join(bound, LAUNCHER_LAST_USED_FILE);
+        const launch = (args: ReadonlyArray<string>) =>
+          Effect.promise(() =>
+            exec(process.execPath, [path.join(bound, "agent-device-launcher.mjs"), ...args]),
+          );
+        yield* launch(["help"]);
+        yield* launch(["snapshot", "--help"]);
+        expect(yield* fs.exists(stamp)).toBe(false);
+        yield* launch(["snapshot", "-i"]);
+        // A millisecond epoch, which DeviceAutoClose compares with the file's mtime.
+        expect(yield* fs.readFileString(stamp)).toMatch(/^\d{13}$/);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

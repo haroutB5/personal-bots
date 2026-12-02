@@ -5,6 +5,8 @@ import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3to
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import {
   HttpClient,
   HttpClientRequest,
@@ -23,6 +25,7 @@ import {
   serveUntilSessionRevoked,
 } from "../personal/auth/sessionRevocationClose.ts";
 import * as DeviceService from "./DeviceService.ts";
+import { DeviceUsage } from "./DeviceUsage.ts";
 import { repeatStillFrame } from "./mjpegStillFrame.ts";
 
 const ALLOWED_PATHS: ReadonlyArray<RegExp> = [
@@ -139,6 +142,7 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
   upstreamUrl: string,
   until: Effect.Effect<void, unknown>,
   extraHeaders: Readonly<Record<string, string>> = {},
+  watch: Effect.Effect<void, never, Scope.Scope> = Effect.void,
 ) {
   const httpClient = HttpClient.withScope(yield* HttpClient.HttpClient);
   const method = request.method;
@@ -178,9 +182,10 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
     ? repeatStillFrame(response.stream)
     : response.stream;
   // A body with a Content-Length is bounded, so only unbounded streams (mjpeg, avcc, events) pay for the revoke watch.
+  // An unbounded body is a Device panel watching the device: it counts while it streams (DeviceAutoClose).
   const body =
     response.headers["content-length"] === undefined
-      ? yield* endStreamWhenSessionRevoked({ stream, until })
+      ? Stream.unwrap(Effect.as(watch, yield* endStreamWhenSessionRevoked({ stream, until })))
       : stream;
   return HttpServerResponse.stream(body, {
     status: response.status,
@@ -243,8 +248,12 @@ const handler = Effect.gen(function* () {
     return HttpServerResponse.text("Not Found", { status: 404 });
   }
   const upstreamUrl = routed?.url ?? `${ready.hub.origin}${hubPath}${search}`;
+  // A Device panel stream keeps the host's devices from auto-closing while it is open; the device
+  // list socket is the panel being open, not watching a device, so it does not count.
+  const usage = yield* DeviceUsage;
+  const watch = usage.watch(ready.hostId);
   if (upgrade) {
-    return yield* serveUntilSessionRevoked({
+    const serve = serveUntilSessionRevoked({
       sessionId: session.sessionId,
       serve: proxyWebSocket(
         request,
@@ -254,8 +263,11 @@ const handler = Effect.gen(function* () {
       ),
       until,
     });
+    return yield* hubPath === "/api/devices/ws"
+      ? serve
+      : Effect.scoped(Effect.andThen(watch, serve));
   }
-  return yield* proxyHttp(request, upstreamUrl, until, routed?.headers);
+  return yield* proxyHttp(request, upstreamUrl, until, routed?.headers, watch);
 });
 
 export const layer = HttpRouter.add("*", `${DeviceService.DEVICE_HUB_ROUTE_PREFIX}/*`, handler);
