@@ -248,7 +248,7 @@ export function createCallSession(deps: CallSessionDeps): CallSession {
 
   const tick = () => {
     const live = controller;
-    if (live === null) return;
+    if (live === null || live.ended) return;
     if (!live.watchBot) {
       publish(live.snapshot());
       return;
@@ -408,7 +408,11 @@ export function createCallSession(deps: CallSessionDeps): CallSession {
       onChange: publish,
       ...(deps.createSocket === undefined ? {} : { createSocket: deps.createSocket }),
     });
-    audio.onFrame((pcm) => controller?.sendAudio(pcm));
+    if (audio.onBase64Frame !== undefined) {
+      audio.onBase64Frame((base64) => controller?.sendAudioBase64(base64));
+    } else {
+      audio.onFrame((pcm) => controller?.sendAudio(pcm));
+    }
     controller = live;
     watchTimer = setInterval(tick, CALL_WATCH_MS);
     await live.start();

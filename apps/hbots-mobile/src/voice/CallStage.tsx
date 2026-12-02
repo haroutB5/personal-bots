@@ -36,10 +36,22 @@ export function CallStage({
     }
     let frame = 0;
     let level = 0;
-    const step = () => {
-      const next = readLevel();
-      level += (next - level) * (next > level ? 0.28 : 0.075);
-      ring.setValue(level);
+    let lastSampleMs = 0;
+    let lastRendered = -1;
+    // Sample native RMS at ~30 Hz (capture frames update at ~16 Hz) instead of
+    // every 120 Hz display vsync, and skip Animated updates when idle at 0.
+    const SAMPLE_INTERVAL_MS = 32;
+    const step = (ts: number) => {
+      if (lastSampleMs === 0 || ts - lastSampleMs >= SAMPLE_INTERVAL_MS) {
+        lastSampleMs = ts;
+        const next = readLevel();
+        level += (next - level) * (next > level ? 0.35 : 0.14);
+        if (level < 0.001 && next === 0) level = 0;
+        if (Math.abs(level - lastRendered) >= 0.002 || (level === 0 && lastRendered !== 0)) {
+          lastRendered = level;
+          ring.setValue(level);
+        }
+      }
       frame = requestAnimationFrame(step);
     };
     frame = requestAnimationFrame(step);

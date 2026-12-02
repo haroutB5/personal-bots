@@ -11,6 +11,12 @@ const BYTES_PER_FRAME_SAMPLE = 2;
 
 export interface NativeCallAudio extends CallAudioPort {
   onFrame(listener: (pcm: ArrayBuffer) => void): void;
+  /**
+   * Direct base64 pass-through for Android capture: Kotlin already encodes each
+   * 16 kHz PCM16 frame to base64, so forwarding it avoids decoding into an
+   * ArrayBuffer only for the Live client to re-encode the same string.
+   */
+  onBase64Frame?(listener: (base64: string) => void): void;
 }
 
 export function decodeBase64Pcm(base64: string): ArrayBuffer {
@@ -40,20 +46,28 @@ function microphoneError(error: unknown): Error {
  */
 export function createNativeCallAudio(native: HbotsVoiceModule): NativeCallAudio {
   let frameListener: ((pcm: ArrayBuffer) => void) | null = null;
+  let base64FrameListener: ((base64: string) => void) | null = null;
   let subscription: Subscription | null = null;
   let closed = false;
 
   const ensureSubscription = () => {
     if (subscription !== null || closed) return;
     subscription = native.addListener("micFrame", (event) => {
-      if (frameListener === null) return;
-      frameListener(decodeBase64Pcm(event.pcm));
+      if (base64FrameListener !== null) {
+        base64FrameListener(event.pcm);
+      }
+      if (frameListener !== null) {
+        frameListener(decodeBase64Pcm(event.pcm));
+      }
     });
   };
 
   return {
     onFrame(listener) {
       frameListener = listener;
+    },
+    onBase64Frame(listener) {
+      base64FrameListener = listener;
     },
     play(base64, rate) {
       if (closed) return;
@@ -92,6 +106,7 @@ export function createNativeCallAudio(native: HbotsVoiceModule): NativeCallAudio
       if (closed) return;
       closed = true;
       frameListener = null;
+      base64FrameListener = null;
       subscription?.remove();
       subscription = null;
       native.stopPlayback();

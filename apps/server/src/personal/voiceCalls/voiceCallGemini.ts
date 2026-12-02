@@ -35,7 +35,7 @@ import {
 } from "../secrets/secretBroker.ts";
 
 /** Where a Live token is minted. The only Google address a call's start uses. */
-export const VOICE_CALL_MINT_URL = "https://generativelanguage.googleapis.com/v1alpha/auth_tokens";
+export const VOICE_CALL_MINT_URL = "https://generativelanguage.googleapis.com/v1beta/auth_tokens";
 
 /**
  * The one request the mint makes. Exported so a test can assert the exact

@@ -411,8 +411,8 @@ describe("PersonalVoiceCallService.start", () => {
       Effect.gen(function* () {
         const started = yield* service.start({ threadId: CTO_CHAT });
         expect(started.token).toBe("auth_tokens/test-single-use");
-        expect(started.model).toBe("gemini-3.8-live");
-        expect(started.fallbackModel).toBe("gemini-3.1-flash-live-preview");
+        expect(started.model).toBe("gemini-4-live");
+        expect(started.fallbackModel).toBe("gemini-3.8-live");
         expect(started.maxCallMinutes).toBe(30);
         expect(started.botName).toBe("CTO");
         // The owner's own Settings, not the defaults.
@@ -428,7 +428,7 @@ describe("PersonalVoiceCallService.start", () => {
         expect(calls).toHaveLength(1);
         const sent = calls[0]!;
         expect(sent.request.url).toBe(
-          "https://generativelanguage.googleapis.com/v1alpha/auth_tokens",
+          "https://generativelanguage.googleapis.com/v1beta/auth_tokens",
         );
         expect(sent.request.headers?.[VOICE_CALL_SECRET_HEADER]).toBe("{{secret:GEMINI_API_KEY}}");
         expect(JSON.stringify(sent.request)).not.toContain(KEY_VALUE);
@@ -1237,7 +1237,7 @@ describe("PersonalVoiceCallService Google Search out of quota", () => {
           // A second single-use pass, minted through the same path, never the key.
           expect(calls).toHaveLength(2);
           expect(calls[1]!.request.url).toBe(
-            "https://generativelanguage.googleapis.com/v1alpha/auth_tokens",
+            "https://generativelanguage.googleapis.com/v1beta/auth_tokens",
           );
           expect(renewed.token).toBe("auth_tokens/test-single-use");
           expect(renewed.googleSearch).toBe(false);

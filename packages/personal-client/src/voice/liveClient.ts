@@ -103,6 +103,10 @@ export function liveSetupMessage(input: {
     setup: {
       model: `models/${input.model}`,
       generationConfig: {
+        // Omit thinkingLevel so Gemini 4 Live runs in its fast default mode
+        // (>3x faster TTFA, turnComplete lifecycle, BLOCKING + NON_BLOCKING
+        // tools and function response scheduling) and stays compatible with
+        // the gemini-3.8-live fallback, which does not accept thinkingLevel.
         responseModalities: ["AUDIO"],
         temperature: 0.7,
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: input.voiceName } } },
@@ -226,7 +230,10 @@ export interface LiveEvents {
    */
   readonly onGrounding?: (payload: { readonly queries: ReadonlyArray<string> }) => void;
   /** Google says this connection is about to be replaced; hand back the resume handle. */
-  readonly onGoAway?: (payload: { readonly handle: string | null }) => void;
+  readonly onGoAway?: (payload: {
+    readonly handle: string | null;
+    readonly timeLeft?: string | null;
+  }) => void;
   readonly onUsage?: (payload: Record<string, unknown>) => void;
   /**
    * The session is over for good. `refused` marks a token/auth refusal
@@ -276,6 +283,16 @@ export interface LiveClientOptions {
 export interface LiveClient {
   /** Sends one 16 kHz mono 16-bit PCM frame from the worklet. */
   sendAudio(pcm: ArrayBuffer): void;
+  /**
+   * Sends one already base64-encoded 16 kHz mono 16-bit PCM frame without
+   * decoding and re-encoding it (Android native capture fast path).
+   */
+  sendAudioBase64(base64: string): void;
+  /**
+   * Flushes Gemini's VAD audio buffer when microphone capture pauses (such as
+   * muting), so the model does not wait out silence before replying.
+   */
+  sendAudioStreamEnd(): void;
   /** Answers a tool call, optionally with Gemini's scheduling hint. */
   respondToTool(input: {
     readonly id: string;
@@ -305,6 +322,22 @@ const DEFAULT_SETUP_TIMEOUT_MS = 8_000;
 export function audioRateFromMimeType(mimeType: unknown): number {
   const match = typeof mimeType === "string" ? /rate=(\d+)/.exec(mimeType) : null;
   return match === null ? 24_000 : Number(match[1]);
+}
+
+/**
+ * True when a 1008 WebSocket close specifically reports that the requested
+ * model is missing or unsupported on the endpoint, rather than an auth/token
+ * or policy refusal. Only those closes may try the alternate endpoint or
+ * `fallbackModel`; auth, token and quota errors remain terminal.
+ */
+export function isModelUnavailableClose(code: number, reason: string): boolean {
+  if (code !== 1008) return false;
+  if (/unregistered|auth|token|api[_ -]?key|credential|permission|quota|billing/i.test(reason)) {
+    return false;
+  }
+  return /\bnot found\b|not supported for bidi|requested entity was not found|\bmodel\b.*(unavailable|not supported|deprecated|invalid)/i.test(
+    reason,
+  );
 }
 
 /**
@@ -407,14 +440,22 @@ export function connectLive(options: LiveClientOptions): LiveClient {
 
     if (message.sessionResumptionUpdate !== undefined) {
       const update = message.sessionResumptionUpdate as Record<string, unknown>;
-      if (typeof update.newHandle === "string" && update.newHandle.length > 0) {
+      if (
+        update.resumable !== false &&
+        typeof update.newHandle === "string" &&
+        update.newHandle.length > 0
+      ) {
         resumeHandle = update.newHandle;
       }
       return;
     }
 
     if (message.goAway !== undefined) {
-      options.events.onGoAway?.({ handle: resumeHandle });
+      const goAway = (message.goAway ?? {}) as Record<string, unknown>;
+      options.events.onGoAway?.({
+        handle: resumeHandle,
+        timeLeft: typeof goAway.timeLeft === "string" ? goAway.timeLeft : null,
+      });
       return;
     }
 
@@ -478,6 +519,8 @@ export function connectLive(options: LiveClientOptions): LiveClient {
         });
         continue;
       }
+      // Internal reasoning parts must never reach live captions or transcripts.
+      if (part.thought === true) continue;
       if (typeof part.text === "string" && part.text.length > 0) {
         options.events.onCaption?.({
           who: "voice",
@@ -551,9 +594,11 @@ export function connectLive(options: LiveClientOptions): LiveClient {
       }
       const code = event?.code ?? 0;
       const reason = event?.reason ?? "";
-      const refused = code === 1007 || code === 1008;
+      const modelUnavailable = isModelUnavailableClose(code, reason);
+      const refused = code === 1007 || (code === 1008 && !modelUnavailable);
       // Google pausing the key: terminal, and never worth a second endpoint.
-      const quota = !refused && (code === 1011 || /quota|billing/i.test(reason));
+      const quota =
+        !refused && !modelUnavailable && (code === 1011 || /quota|billing/i.test(reason));
       if (!ready && !refused && !quota && endpointIndex + 1 < LIVE_ENDPOINTS.length) {
         // The constrained method may live on the other API version.
         endpointIndex += 1;
@@ -588,6 +633,19 @@ export function connectLive(options: LiveClientOptions): LiveClient {
           realtimeInput: { audio: { data: btoa(binary), mimeType: "audio/pcm;rate=16000" } },
         }),
       );
+    },
+    sendAudioBase64(base64: string) {
+      if (!ready || socket === null || socket.readyState !== LIVE_SOCKET_OPEN) return;
+      if (base64.length === 0) return;
+      socket.send(
+        JSON.stringify({
+          realtimeInput: { audio: { data: base64, mimeType: "audio/pcm;rate=16000" } },
+        }),
+      );
+    },
+    sendAudioStreamEnd() {
+      if (!ready || socket === null || socket.readyState !== LIVE_SOCKET_OPEN) return;
+      socket.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
     },
     respondToTool({ id, name, response, scheduling }) {
       if (socket === null || socket.readyState !== LIVE_SOCKET_OPEN) return;
