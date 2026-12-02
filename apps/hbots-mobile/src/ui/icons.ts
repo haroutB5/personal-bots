@@ -70,6 +70,7 @@ export { default as IconServer } from "@tabler/icons-react-native/IconServer";
 export { default as IconSettings } from "@tabler/icons-react-native/IconSettings";
 export { default as IconShield } from "@tabler/icons-react-native/IconShield";
 export { default as IconSquare } from "@tabler/icons-react-native/IconSquare";
+export { default as IconSquareCheck } from "@tabler/icons-react-native/IconSquareCheck";
 export { default as IconSwitchHorizontal } from "@tabler/icons-react-native/IconSwitchHorizontal";
 export { default as IconTrash } from "@tabler/icons-react-native/IconTrash";
 export { default as IconWifiOff } from "@tabler/icons-react-native/IconWifiOff";

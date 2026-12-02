@@ -347,6 +347,10 @@
       "types": "./src/messageFileLinks.ts",
       "import": "./src/messageFileLinks.ts"
     },
+    "./markdown": {
+      "types": "./src/markdown.ts",
+      "import": "./src/markdown.ts"
+    },
     "./imageDimensions": {
       "types": "./src/imageDimensions.ts",
       "import": "./src/imageDimensions.ts"

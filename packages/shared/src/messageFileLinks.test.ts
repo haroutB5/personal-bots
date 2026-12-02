@@ -77,7 +77,30 @@ describe("messageFileLinkPaths", () => {
     ]);
     expect([...messageFileLinkPaths("```ts\n[hidden](docs/a.md)\n```")]).toEqual([]);
     expect([...messageFileLinkPaths("before\n```\n[hidden](docs/a.md)")]).toEqual([]);
-    expect([...messageFileLinkPaths("~~~\n[shown](docs/a.md)\n~~~")]).toEqual(["docs/a.md"]);
+    expect([...messageFileLinkPaths("~~~\n[hidden](docs/a.md)\n~~~")]).toEqual([]);
+    expect([...messageFileLinkPaths("````md\n```\n[hidden](docs/a.md)\n```\n````")]).toEqual([]);
+    expect([
+      ...messageFileLinkPaths("  ```c++\n  [hidden](docs/a.md)\n  ```\n[shown](docs/b.md)"),
+    ]).toEqual(["docs/b.md"]);
+  });
+
+  it("finds links in quotes, strikes, task items, headings and formatted labels", () => {
+    expect([...messageFileLinkPaths("> See [a](docs/a.md)\n> and `qa/b.md`")].sort()).toEqual([
+      "docs/a.md",
+      "qa/b.md",
+    ]);
+    expect([...messageFileLinkPaths("~~old [a](docs/a.md)~~")]).toEqual(["docs/a.md"]);
+    expect([...messageFileLinkPaths("- [x] wrote [a](docs/a.md)")]).toEqual(["docs/a.md"]);
+    expect([...messageFileLinkPaths("### [a](docs/a.md)")]).toEqual(["docs/a.md"]);
+    expect([...messageFileLinkPaths("[**the** plan](docs/plan.md)")]).toEqual(["docs/plan.md"]);
+    expect([...messageFileLinkPaths("[a](docs/a_(1).md)")]).toEqual(["docs/a_(1).md"]);
+  });
+
+  it("does not grant a path that is escaped, broken over lines or inside a label", () => {
+    expect([...messageFileLinkPaths("\\\\[a](docs/a.md)")]).toEqual(["docs/a.md"]);
+    expect([...messageFileLinkPaths("\\[a](docs/a.md)")]).toEqual([]);
+    expect([...messageFileLinkPaths("`docs/\na.md`")]).toEqual([]);
+    expect([...messageFileLinkPaths("[see `docs/a.md`](https://example.com)")]).toEqual([]);
   });
 
   it("does not throw on a malformed file URL escape", () => {

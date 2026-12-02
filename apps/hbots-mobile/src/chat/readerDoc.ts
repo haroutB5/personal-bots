@@ -23,6 +23,11 @@ function spanRuns(spans: ReadonlyArray<InlineSpan>, base: ReaderStyle): ReaderRu
         if (span.spans !== undefined) runs.push(...spanRuns(span.spans, span.kind));
         else runs.push({ text: span.text, style: span.kind });
         break;
+      case "strike":
+        // The reader has no strike style: the words read in their surrounding style.
+        if (span.spans !== undefined) runs.push(...spanRuns(span.spans, base));
+        else runs.push({ text: span.text, style: base });
+        break;
       case "code":
         runs.push({ text: span.text, style: "code" });
         break;
@@ -42,11 +47,24 @@ function blockRuns(block: MarkdownBlock): ReaderRun[] {
     case "heading":
       return spanRuns(block.spans, "heading");
     case "paragraph":
-    case "quote":
       return spanRuns(block.spans, "plain");
+    case "quote":
+      return block.blocks.flatMap((inner, index) => [
+        ...(index > 0 ? [{ text: "\n\n", style: "plain" as const }] : []),
+        ...blockRuns(inner),
+      ]);
+    case "rule":
+      return [{ text: "────", style: "plain" }];
     case "bullet":
     case "number": {
-      const marker = block.kind === "bullet" ? "•" : `${block.marker}.`;
+      const marker =
+        block.task !== undefined
+          ? block.task === "done"
+            ? "☑"
+            : "☐"
+          : block.kind === "bullet"
+            ? "•"
+            : `${block.marker}.`;
       return [
         { text: `${"  ".repeat(block.depth)}${marker} `, style: "plain" },
         ...spanRuns(block.spans, "plain"),

@@ -28,6 +28,8 @@ import {
   IconFileTypePdf,
   IconPhoto,
   IconPaperclip,
+  IconSquare,
+  IconSquareCheck,
 } from "../ui/icons";
 import {
   useCallback,
@@ -139,11 +141,11 @@ type OpenLink = ((href: string) => void) | undefined;
 
 /** A link inside a paragraph; touching it owns the press instead of the menu. */
 function LinkText({
-  text,
+  children,
   href,
   onOpenLink,
 }: {
-  readonly text: string;
+  readonly children: React.ReactNode;
   readonly href: string;
   readonly onOpenLink: OpenLink;
 }) {
@@ -155,34 +157,40 @@ function LinkText({
       onPressIn={markInteractive}
       onPress={() => onOpenLink?.(href)}
     >
-      {text}
+      {children}
     </Text>
   );
 }
 
-/** One span drawn inside a paragraph. Bold and italic recurse into their children. */
+/** One span drawn inside a paragraph. Emphasis and link labels recurse into their children. */
 function spanNode(span: InlineSpan, index: number, onOpenLink: OpenLink): React.ReactNode {
   const key = `${span.kind}:${index}`;
-  if (span.kind === "bold" || span.kind === "italic") {
+  if (span.kind === "bold" || span.kind === "italic" || span.kind === "strike") {
     return (
-      <Text key={key} style={span.kind === "bold" ? styles.bold : styles.italic}>
+      <Text key={key} style={styles[span.kind]}>
         {span.spans === undefined ? span.text : spanNodes(span.spans, onOpenLink)}
       </Text>
     );
   }
   if (span.kind === "link") {
     const target = linkTarget(span.href);
+    // The label keeps its own bold, italic or code inside the link.
+    const label = span.spans === undefined ? span.text : spanNodes(span.spans, undefined);
     if (target.kind === "blocked") {
-      return <Text key={key}>{span.text}</Text>;
+      return <Text key={key}>{label}</Text>;
     }
     if (target.kind === "file") {
       return (
         <Text key={key} style={styles.fileNameOnly}>
-          {span.text}
+          {label}
         </Text>
       );
     }
-    return <LinkText key={key} text={span.text} href={target.url} onOpenLink={onOpenLink} />;
+    return (
+      <LinkText key={key} href={target.url} onOpenLink={onOpenLink}>
+        {label}
+      </LinkText>
+    );
   }
   if (span.kind === "code") {
     return (
@@ -243,10 +251,15 @@ type FlowWord = {
   readonly format: "text" | "code" | "link";
   readonly bold?: boolean;
   readonly italic?: boolean;
+  readonly strike?: boolean;
   readonly href?: string;
 };
 
-type FlowEmphasis = { readonly bold?: boolean; readonly italic?: boolean };
+type FlowEmphasis = {
+  readonly bold?: boolean;
+  readonly italic?: boolean;
+  readonly strike?: boolean;
+};
 
 type FlowPiece =
   | { readonly kind: "word"; readonly key: string; readonly word: FlowWord }
@@ -258,6 +271,7 @@ function emphasisFields(style: FlowEmphasis): FlowEmphasis {
   return {
     ...(style.bold === true ? { bold: true } : {}),
     ...(style.italic === true ? { italic: true } : {}),
+    ...(style.strike === true ? { strike: true } : {}),
   };
 }
 
@@ -306,9 +320,8 @@ function flowPieces(
       pieces.push({ kind: "file", key: `file:${counter.value++}`, file: span });
       continue;
     }
-    if (span.kind === "bold" || span.kind === "italic") {
-      const inner: FlowEmphasis =
-        span.kind === "bold" ? { ...emphasis, bold: true } : { ...emphasis, italic: true };
+    if (span.kind === "bold" || span.kind === "italic" || span.kind === "strike") {
+      const inner: FlowEmphasis = { ...emphasis, [span.kind]: true };
       if (span.spans === undefined) pushWords(span.text, "text", inner);
       else pieces.push(...flowPieces(span.spans, inner, counter));
       continue;
@@ -361,6 +374,7 @@ function SpanFlow({
               style,
               word.bold === true ? styles.bold : null,
               word.italic === true ? styles.italic : null,
+              word.strike === true ? styles.strike : null,
               word.format === "code"
                 ? styles.inlineCode
                 : word.format === "link"
@@ -608,6 +622,8 @@ interface BlockProps {
   readonly onOpenFile?: ((path: string) => void) | undefined;
   readonly onOpenLink?: ((href: string) => void) | undefined;
   readonly tone: "assistant" | "user";
+  /** Drawn inside a block quote, in the quote's quieter colour. */
+  readonly quoted?: boolean;
 }
 
 /** Settled blocks of a streaming reply keep their draw; only the growing tail redraws. */
@@ -617,11 +633,43 @@ const Block = memo(
     previous.tone === next.tone &&
     previous.onOpenFile === next.onOpenFile &&
     previous.onOpenLink === next.onOpenLink &&
+    previous.quoted === next.quoted &&
     sameBlock(previous.block, next.block),
 );
 
-function BlockBody({ block, onOpenFile, onOpenLink, tone }: BlockProps) {
-  const base = tone === "user" ? styles.userText : styles.assistantText;
+/** The list marker: a bullet or number, or a checkbox for a task item. */
+function ListMarker({
+  block,
+  base,
+}: {
+  readonly block: Extract<MarkdownBlock, { readonly kind: "bullet" | "number" }>;
+  readonly base: object;
+}) {
+  if (block.task !== undefined) {
+    const done = block.task === "done";
+    return (
+      <View
+        style={styles.taskBox}
+        accessible
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: done }}
+      >
+        {createElement(done ? IconSquareCheck : IconSquare, {
+          size: 16,
+          color: done ? tokens.primary : tokens.textSecondary,
+          strokeWidth: 1.75,
+        })}
+      </View>
+    );
+  }
+  const marker =
+    block.kind === "bullet" ? (["•", "◦", "▪"][block.depth] ?? "•") : `${block.marker}.`;
+  return <Text style={[base, styles.marker]}>{marker}</Text>;
+}
+
+function BlockBody({ block, onOpenFile, onOpenLink, tone, quoted }: BlockProps) {
+  const toneText = tone === "user" ? styles.userText : styles.assistantText;
+  const base = quoted === true ? [toneText, styles.quoteText] : toneText;
   if ("files" in block && block.files !== undefined) {
     return <FileChips files={block.files} onOpenFile={onOpenFile} />;
   }
@@ -630,39 +678,27 @@ function BlockBody({ block, onOpenFile, onOpenLink, tone }: BlockProps) {
       return (
         <SpanText
           spans={block.spans}
-          style={[base, styles.heading]}
+          style={[base, styles[`heading${block.level}`]]}
           onOpenFile={onOpenFile}
           onOpenLink={onOpenLink}
         />
       );
+    case "rule":
+      return <View style={styles.rule} />;
     case "code":
       return (
         <View style={styles.codeBlock}>
           <Text style={styles.codeText}>{block.text}</Text>
         </View>
       );
-    case "bullet": {
-      const marker = ["•", "◦", "▪"][block.depth ?? 0] ?? "•";
-      return (
-        <View style={[styles.listRow, { paddingLeft: (block.depth ?? 0) * 16 }]}>
-          <Text style={[base, styles.marker]}>{marker}</Text>
-          <SpanText
-            spans={block.spans}
-            style={base}
-            containerStyle={styles.flex}
-            onOpenFile={onOpenFile}
-            onOpenLink={onOpenLink}
-          />
-        </View>
-      );
-    }
+    case "bullet":
     case "number":
       return (
-        <View style={[styles.listRow, { paddingLeft: (block.depth ?? 0) * 16 }]}>
-          <Text style={[base, styles.marker]}>{`${block.marker ?? "1"}.`}</Text>
+        <View style={[styles.listRow, { paddingLeft: block.depth * 16 }]}>
+          <ListMarker block={block} base={base} />
           <SpanText
             spans={block.spans}
-            style={base}
+            style={block.task === "done" ? [base, styles.taskDone] : base}
             containerStyle={styles.flex}
             onOpenFile={onOpenFile}
             onOpenLink={onOpenLink}
@@ -671,13 +707,17 @@ function BlockBody({ block, onOpenFile, onOpenLink, tone }: BlockProps) {
       );
     case "quote":
       return (
-        <View style={styles.quote}>
-          <SpanText
-            spans={block.spans}
-            style={[base, styles.quoteText]}
-            onOpenFile={onOpenFile}
-            onOpenLink={onOpenLink}
-          />
+        <View style={[styles.quote, styles.markdown]}>
+          {positionalBlockKeys(block.blocks).map(({ key, item }) => (
+            <Block
+              key={key}
+              block={item}
+              onOpenFile={onOpenFile}
+              onOpenLink={onOpenLink}
+              tone={tone}
+              quoted
+            />
+          ))}
         </View>
       );
     case "table":
@@ -1770,6 +1810,7 @@ const styles = StyleSheet.create({
   markdown: { gap: 6, maxWidth: "100%" },
   bold: { fontWeight: "700" },
   italic: { fontStyle: "italic" },
+  strike: { textDecorationLine: "line-through" },
   link: {
     color: tokens.primary,
     textDecorationLine: "underline",
@@ -1803,7 +1844,12 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     flexShrink: 1,
   },
-  heading: { fontSize: 16, lineHeight: 22, fontWeight: "700" },
+  heading1: { fontSize: 22, lineHeight: 28, fontWeight: "700" },
+  heading2: { fontSize: 19, lineHeight: 25, fontWeight: "700" },
+  heading3: { fontSize: 17, lineHeight: 23, fontWeight: "700" },
+  heading4: { fontSize: 16, lineHeight: 22, fontWeight: "700" },
+  heading5: { fontSize: 15, lineHeight: 21, fontWeight: "700" },
+  heading6: { fontSize: 14, lineHeight: 20, fontWeight: "700", color: tokens.textSecondary },
   codeBlock: {
     backgroundColor: tokens.surface,
     borderRadius: 10,
@@ -1837,6 +1883,14 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   quote: { borderLeftWidth: 2, borderLeftColor: tokens.borderStrong, paddingLeft: 8 },
   quoteText: { color: tokens.textSecondary },
+  rule: {
+    alignSelf: "stretch",
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: tokens.borderStrong,
+    marginVertical: 6,
+  },
+  taskBox: { minWidth: 16, height: 21, justifyContent: "center" },
+  taskDone: { color: tokens.textSecondary },
   dividerRow: { alignItems: "center", paddingVertical: 8 },
   dividerText: { color: tokens.textTertiary, fontSize: 12, lineHeight: 16 },
   notice: {

@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import { messageFileLinkPaths } from "@t3tools/shared/messageFileLinks";
 
-import { linkTarget, markdownBlocks, markdownNeedsWidth, sameBlock } from "./markdown";
+import {
+  linkTarget,
+  markdownBlocks,
+  markdownNeedsWidth,
+  sameBlock,
+  type InlineSpan,
+  type MarkdownBlock,
+} from "./markdown";
 
 /** The spans of a one-paragraph source, for exact span assertions. */
 function paragraphSpans(source: string) {
@@ -346,11 +353,252 @@ describe("markdown features the chat renders", () => {
     const blocks = markdownBlocks("> **quoted** text");
     expect(blocks[0]).toMatchObject({
       kind: "quote",
-      spans: [
-        { kind: "bold", text: "quoted" },
-        { kind: "text", text: " text" },
+      blocks: [
+        {
+          kind: "paragraph",
+          spans: [
+            { kind: "bold", text: "quoted" },
+            { kind: "text", text: " text" },
+          ],
+        },
       ],
     });
+  });
+});
+
+describe("GitHub-flavoured markdown", () => {
+  it("nests bold in italic and italic in bold, with stars and underscores", () => {
+    expect(paragraphSpans("*a **b** c*")).toEqual([
+      {
+        kind: "italic",
+        text: "a **b** c",
+        spans: [
+          { kind: "text", text: "a " },
+          { kind: "bold", text: "b" },
+          { kind: "text", text: " c" },
+        ],
+      },
+    ]);
+    expect(paragraphSpans("_a __b__ c_")).toMatchObject([
+      { kind: "italic", spans: [{}, { kind: "bold", text: "b" }, {}] },
+    ]);
+    expect(paragraphSpans("__a _b_ c__")).toMatchObject([
+      { kind: "bold", spans: [{}, { kind: "italic", text: "b" }, {}] },
+    ]);
+  });
+
+  it("reads triple stars and underscores as bold italic", () => {
+    expect(paragraphSpans("***x***")).toEqual([
+      { kind: "italic", text: "**x**", spans: [{ kind: "bold", text: "x" }] },
+    ]);
+    expect(paragraphSpans("___x___")).toEqual([
+      { kind: "italic", text: "__x__", spans: [{ kind: "bold", text: "x" }] },
+    ]);
+    expect(paragraphSpans("***bold** italic*")).toMatchObject([
+      {
+        kind: "italic",
+        spans: [
+          { kind: "bold", text: "bold" },
+          { kind: "text", text: " italic" },
+        ],
+      },
+    ]);
+  });
+
+  it("strikes through double tildes and leaves a single tilde alone", () => {
+    expect(paragraphSpans("~~gone~~ and ~5 min")).toEqual([
+      { kind: "strike", text: "gone" },
+      { kind: "text", text: " and ~5 min" },
+    ]);
+    expect(paragraphSpans("~~**old** plan~~")).toMatchObject([
+      {
+        kind: "strike",
+        spans: [
+          { kind: "bold", text: "old" },
+          { kind: "text", text: " plan" },
+        ],
+      },
+    ]);
+    expect(paragraphSpans("a ~~ b ~~ c")).toEqual([{ kind: "text", text: "a ~~ b ~~ c" }]);
+  });
+
+  it("draws horizontal rules from dashes, stars and underscores", () => {
+    expect(
+      markdownBlocks("a\n\n---\n\n***\n\n___\n\n- - -\n\nb").map((block) => block.kind),
+    ).toEqual(["paragraph", "rule", "rule", "rule", "rule", "paragraph"]);
+  });
+
+  it("reads task list items, open and done", () => {
+    const blocks = markdownBlocks(
+      "- [ ] write\n- [x] test\n- [X] ship\n1. [ ] numbered\n- [link](https://e.com)",
+    );
+    expect(
+      blocks.map((block) =>
+        block.kind === "bullet" || block.kind === "number" ? [block.task, block.text] : [],
+      ),
+    ).toEqual([
+      ["open", "write"],
+      ["done", "test"],
+      ["done", "ship"],
+      ["open", "numbered"],
+      [undefined, "[link](https://e.com)"],
+    ]);
+  });
+
+  it("keeps each heading level and its source form", () => {
+    const blocks = markdownBlocks(
+      "# h1\n## h2\n### h3\n#### h4\n##### h5\n###### h6\n####### seven\n## closed ##\n#tag",
+    );
+    expect(
+      blocks.map((block) =>
+        block.kind === "heading" ? `h${block.level}:${block.text}` : block.kind,
+      ),
+    ).toEqual([
+      "h1:h1",
+      "h2:h2",
+      "h3:h3",
+      "h4:h4",
+      "h5:h5",
+      "h6:h6",
+      "paragraph",
+      "h2:closed",
+      "paragraph",
+    ]);
+    expect(blocks[6]).toMatchObject({ text: "####### seven" });
+    expect(blocks[8]).toMatchObject({ text: "#tag" });
+    expect(
+      markdownBlocks("Title\n===\n\nSub\n---").map((block) =>
+        block.kind === "heading" ? block.level : 0,
+      ),
+    ).toEqual([1, 2]);
+  });
+
+  it("keeps formatting in a link label and parentheses in its address", () => {
+    expect(paragraphSpans("[**the** plan](https://example.com/a_(b))")).toEqual([
+      {
+        kind: "link",
+        text: "the plan",
+        href: "https://example.com/a_(b)",
+        spans: [
+          { kind: "bold", text: "the" },
+          { kind: "text", text: " plan" },
+        ],
+      },
+    ]);
+    expect(paragraphSpans('[a [b] c](https://e.com/x "Title")')).toEqual([
+      { kind: "link", text: "a [b] c", href: "https://e.com/x" },
+    ]);
+    expect(paragraphSpans("[spaced](<docs/my file.md>)")).toMatchObject([
+      { kind: "file", path: "docs/my file.md", label: "spaced" },
+    ]);
+    expect(paragraphSpans("<https://example.com/x>")).toEqual([
+      { kind: "link", text: "https://example.com/x", href: "https://example.com/x" },
+    ]);
+  });
+
+  it("reads double-backtick code that holds a backtick", () => {
+    expect(paragraphSpans("run ``a ` b`` now")).toEqual([
+      { kind: "text", text: "run " },
+      { kind: "code", text: "a ` b" },
+      { kind: "text", text: " now" },
+    ]);
+    expect(paragraphSpans("`` `tick` ``")).toEqual([{ kind: "code", text: "`tick`" }]);
+    expect(paragraphSpans("```one line```")).toEqual([{ kind: "code", text: "one line" }]);
+    expect(paragraphSpans("an `unclosed span")).toEqual([
+      { kind: "text", text: "an `unclosed span" },
+    ]);
+  });
+
+  it("reads tilde fences, longer fences and language tags with symbols", () => {
+    expect(markdownBlocks("~~~python\nprint(1)\n~~~")).toEqual([
+      { kind: "code", text: "print(1)", language: "python" },
+    ]);
+    expect(markdownBlocks("````md\n```ts\nx\n```\n````")).toEqual([
+      { kind: "code", text: "```ts\nx\n```", language: "md" },
+    ]);
+    expect(markdownBlocks("```c++\nint a;\n```")).toEqual([
+      { kind: "code", text: "int a;", language: "c++" },
+    ]);
+    expect(markdownBlocks('```ts title="a.ts"\nx\n```')).toEqual([
+      { kind: "code", text: "x", language: "ts" },
+    ]);
+    expect(
+      markdownBlocks("1. Run:\n   ```bash\n   npm i\n     nested\n   ```\n2. Next"),
+    ).toMatchObject([
+      { kind: "number", text: "Run:" },
+      { kind: "code", text: "npm i\n  nested", language: "bash" },
+      { kind: "number", text: "Next" },
+    ]);
+  });
+
+  it("keeps backslash-escaped markup literal", () => {
+    expect(paragraphSpans("\\*not italic\\* \\_nor\\_ \\`code\\` \\[link](x) \\\\ end")).toEqual([
+      { kind: "text", text: "*not italic* _nor_ `code` [link](x) \\ end" },
+    ]);
+    expect(paragraphSpans("C:\\Users\\me")).toEqual([{ kind: "text", text: "C:\\Users\\me" }]);
+  });
+
+  it("keeps a multi-line quote together and parses what it holds", () => {
+    const blocks = markdownBlocks("> first\n> second\nlazy\n>\n> - item\n> > deeper\n\nafter");
+    expect(blocks.map((block) => block.kind)).toEqual(["quote", "paragraph"]);
+    expect(blocks[0]).toMatchObject({
+      kind: "quote",
+      blocks: [
+        { kind: "paragraph", text: "first\nsecond\nlazy" },
+        { kind: "bullet", text: "item" },
+        { kind: "quote", blocks: [{ kind: "paragraph", text: "deeper" }] },
+      ],
+    });
+  });
+
+  it("continues a list item over its wrapped lines", () => {
+    const blocks = markdownBlocks(
+      "- first line\n  continues **here**\nlazy too\n- second\n\nafter",
+    );
+    expect(blocks.map((block) => [block.kind, "text" in block ? block.text : ""])).toEqual([
+      ["bullet", "first line\ncontinues **here**\nlazy too"],
+      ["bullet", "second"],
+      ["paragraph", "after"],
+    ]);
+  });
+
+  it("keeps snake_case, spaced stars and stray markers literal", () => {
+    expect(paragraphSpans("call get_user_by_id and __init__ but not file_name_")).toEqual([
+      { kind: "text", text: "call get_user_by_id and " },
+      { kind: "bold", text: "init" },
+      { kind: "text", text: " but not file_name_" },
+    ]);
+    expect(paragraphSpans("2 * 3 * 4 = 24 and a*b*c")).toEqual([
+      { kind: "text", text: "2 * 3 * 4 = 24 and a" },
+      { kind: "italic", text: "b" },
+      { kind: "text", text: "c" },
+    ]);
+    expect(paragraphSpans("**unclosed and *also")).toEqual([
+      { kind: "text", text: "**unclosed and *also" },
+    ]);
+  });
+
+  it("parses a streamed reply the same as the finished one at every length", () => {
+    const doc = [
+      "# Plan",
+      "> quoted **line**\n> more",
+      "- [ ] task one\n  wrapped\n- [x] task two",
+      "~~~py\nx = 1\n\ny = 2\n~~~",
+      "---",
+      "Para with ***both*** and ~~strike~~ and [**l**](https://e.com/a_(b)).",
+      "Setext\n===",
+    ].join("\n\n");
+    for (let len = 1; len <= doc.length; len += 3) {
+      const slice = doc.slice(0, len);
+      expect(markdownBlocks(slice)).toEqual(markdownBlocks(`fresh-${len}\n\n${slice}`).slice(1));
+    }
+  });
+
+  it("reads a long message full of stray markers as one paragraph", () => {
+    const noisy = "[_*<~".repeat(4000);
+    const blocks = markdownBlocks(noisy);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({ kind: "paragraph", text: noisy });
   });
 });
 
@@ -580,22 +828,29 @@ describe("file links", () => {
 /** Every path the phone draws as a tappable file, in block order. */
 function renderedFilePaths(source: string): ReadonlySet<string> {
   const paths = new Set<string>();
-  const visitSpans = (spans: ReadonlyArray<import("./markdown").InlineSpan>) => {
+  const visitSpans = (spans: ReadonlyArray<InlineSpan>) => {
     for (const span of spans) {
       if (span.kind === "file") paths.add(span.path);
-      else if (span.kind === "bold" || span.kind === "italic") visitSpans(span.spans ?? []);
+      else if (span.kind !== "text" && span.kind !== "code") visitSpans(span.spans ?? []);
     }
   };
-  for (const block of markdownBlocks(source)) {
-    if (block.kind === "table") {
-      for (const cell of [...block.table.header, ...block.table.rows.flat()])
-        visitSpans(cell.spans);
-      continue;
+  const visitBlocks = (blocks: ReadonlyArray<MarkdownBlock>) => {
+    for (const block of blocks) {
+      if (block.kind === "table") {
+        for (const cell of [...block.table.header, ...block.table.rows.flat()])
+          visitSpans(cell.spans);
+        continue;
+      }
+      if (block.kind === "quote") {
+        visitBlocks(block.blocks);
+        continue;
+      }
+      if (block.kind === "code" || block.kind === "rule") continue;
+      visitSpans(block.spans);
+      for (const file of block.files ?? []) paths.add(file.path);
     }
-    if (block.kind === "code") continue;
-    visitSpans(block.spans);
-    if ("files" in block) for (const file of block.files ?? []) paths.add(file.path);
-  }
+  };
+  visitBlocks(markdownBlocks(source));
   return paths;
 }
 
@@ -620,6 +875,21 @@ describe("messageFileLinkPaths", () => {
     "[bad](file:///tmp/100%.md) and [good](docs/ok.md)",
     "Plain /home/harout/x.md and [web](https://example.com/a/b) and [call](tel:5551234).",
     "Run `vp test` and `/`.",
+    "> quoted [a](docs/a.md)\n> > nested `qa/b.md`\nlazy [c](docs/c.md)",
+    "~~gone [a](docs/a.md)~~ and ***both `qa/b.md`***",
+    "- [ ] todo [a](docs/a.md)\n- [x] done `qa/b.md`\n  continued [c](docs/c.md)",
+    "## [a](docs/a.md)\nSetext [b](docs/b.md)\n---",
+    "[**bold** label](docs/a.md) and [`code` label](https://example.com)",
+    '[paren](docs/a_(1).md) [angle](<docs/my file.md>) [title](docs/t.md "T")',
+    "\\[not](docs/a.md) \\\\[yes](docs/b.md) \\`not/code.md\\`",
+    "~~~\n[hidden](docs/a.md)\n~~~\n````md\n```\n[hidden](docs/b.md)\n```\n````\n[shown](docs/c.md)",
+    "   ```c++\n   [hidden](docs/a.md)\n   ```",
+    "``code with ` tick and qa/x.md`` and ``qa/y.md``",
+    "snake_case_[a](docs/a_b.md)_tail and 2 * [b](docs/b.md) * 4",
+    "<https://example.com/a> and https://example.com/b_(c) [d](docs/d.md)",
+    "| [a](docs/a.md) | ~~`qa/b.md`~~ |\n| --- | --- |\n| > not quote [c](docs/c.md) | x |",
+    "* * *\n___\n[after rule](docs/a.md)",
+    "**unclosed [a](docs/a.md)\n\n*also `qa/b.md`",
   ];
 
   it("returns exactly the paths the chat renderer draws as files", () => {
