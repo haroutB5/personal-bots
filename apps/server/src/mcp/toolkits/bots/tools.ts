@@ -200,14 +200,12 @@ export type GetTaskResult = typeof GetTaskResult.Type;
 export const UpdateWorkRecordInput = Schema.Struct({
   done: Schema.optional(
     Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(6)).annotate({
-      description:
-        "What you finished since your last update, one short line each (under 12 words, e.g. 'Card made full width'). Added to the record; the user sees the latest on the task card while you work.",
+      description: "One short line per thing finished; shown on the task card.",
     }),
   ),
   decisions: Schema.optional(
     Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(6)).annotate({
-      description:
-        "Decisions since your last update, each short and self-contained. Added to the record.",
+      description: "Decisions since your last update, short and self-contained. Added.",
     }),
   ),
   evidence: Schema.optional(
@@ -220,18 +218,17 @@ export const UpdateWorkRecordInput = Schema.Struct({
       }),
     )
       .check(Schema.isMaxLength(6))
-      .annotate({ description: "Where the proof is. Added to the record, once per ref." }),
+      .annotate({ description: "Where the proof is. Added once per ref." }),
   ),
   outstanding: Schema.optional(
     Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(10)).annotate({
       description:
-        "Everything still left to do. REPLACES the list: send the whole list (empty means nothing is left).",
+        "Everything still left. REPLACES the list: send all of it (empty means nothing is left).",
     }),
   ),
   nextStep: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description:
-        "The very next thing to do. Replaces the previous one; send it with each update so it never goes stale.",
+      description: "The very next thing to do. Replaces the previous one.",
     }),
   ),
 });
@@ -723,7 +720,7 @@ const GetTaskTool = Tool.make("get_task", {
 
 const UpdateWorkRecordTool = Tool.make("update_work_record", {
   description:
-    "Keep this task's work record up to date: the short, durable state that survives a long chat, compaction or restart. Call it after each milestone (add what you finished to done: the user watches those points on the task card while you work), and when you decide something, find proof, or what is left changes; a few lines, not a report. Done, decisions and evidence are added; outstanding work and the next step are replaced. A reopened task starts from this record, so write what a colleague would need to carry on. Only for a task you are running (delegated, routine run or reopened); never put passwords, tokens or keys in it. It keeps nothing from a chat that had a site the user marked sensitive open.",
+    "Keep this task's work record current: the state that survives compaction or restart. Call it after each milestone (done: what you finished) and when decisions, proof or what is left change; a few lines. Done, decisions and evidence are added; outstanding work and the next step are replaced. A reopened task starts from this record. Only for a task you are running; never put passwords, tokens or keys in it. It keeps nothing from a chat that had a site the user marked sensitive open.",
   parameters: UpdateWorkRecordInput,
   success: UpdateWorkRecordResult,
   failure: BotsToolFailure,
