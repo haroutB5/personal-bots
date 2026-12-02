@@ -311,7 +311,7 @@ export function deriveDelegationCard(input: {
   /** The child's chat has a turn running now: a re-invoked task is plain "Working" again. */
   readonly turnLive?: boolean;
   /** The child's work record, when the card has it: the source of its progress points. */
-  readonly workRecord?: PersonalTaskWorkRecord | null;
+  readonly workRecord?: PersonalTaskWorkRecord | null | undefined;
 }): DelegationCardModel {
   const { task } = input;
   const canCancel = !isTerminal(task);

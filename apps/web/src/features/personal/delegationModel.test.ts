@@ -261,7 +261,16 @@ describe("deriveDelegationCard", () => {
   it("shows only the status row when the child has no activity yet", () => {
     expect(
       deriveDelegationCard({ task: child({ status: "queued" }), entries: [], labelOf }),
-    ).toEqual({ tone: "neutral", status: "Queued", steps: [], detail: null, canCancel: true });
+    ).toEqual({
+      tone: "neutral",
+      status: "Queued",
+      steps: [],
+      detail: null,
+      canCancel: true,
+      points: [],
+      pointsKind: "done",
+      nextStep: null,
+    });
     expect(
       deriveDelegationCard({ task: child({ status: "running" }), entries: [], labelOf }),
     ).toMatchObject({ status: "Working", steps: [] });
@@ -292,7 +301,16 @@ describe("deriveDelegationCard", () => {
         entries,
         labelOf,
       }),
-    ).toEqual({ tone: "done", status: "Done", steps: [], detail: "PONG", canCancel: false });
+    ).toEqual({
+      tone: "done",
+      status: "Done",
+      steps: [],
+      detail: "PONG",
+      canCancel: false,
+      points: [],
+      pointsKind: "done",
+      nextStep: null,
+    });
     expect(
       deriveDelegationCard({ task: child({ status: "waiting_for_user" }), entries, labelOf }),
     ).toMatchObject({ tone: "review", status: "Needs your input", steps: [] });
