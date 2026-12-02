@@ -1469,9 +1469,12 @@ class Run:
         if not card:
             shown = [t for t in s.texts() if re.search(r"Working|Done|Queued|Developer|Next|Card made|Unit tests|Command|update", t)]
             return "FAIL", f"the running card never listed the three done points and the next step in 45 s; on screen: {shown[:10]}"
-        opener = next((n for n in s.find(desc=r"Open Developer's chat for this task") if n.clickable), None)
+        # The card that holds the points: an older Developer card (a re-run on this AVD) may sit above it.
+        heading = drawn_text(s, r"(?i)Done so far")
+        holds = lambda n, inner: n.box[0] <= inner.box[0] and inner.box[2] <= n.box[2] and n.box[1] <= inner.box[1] and inner.box[3] <= n.box[3]
+        opener = next((n for n in s.find(desc=r"Open Developer's chat for this task") if n.clickable and holds(n, heading)), None)
         if not opener:
-            return "FAIL", "the task card has no way into Developer's chat"
+            return "FAIL", "no Developer task card holds the 'Done so far' points"
         cl, ct, cr, cb = opener.box
         width = (cr - cl) / s.width
         inside = lambda n: cl <= n.box[0] and n.box[2] <= cr and ct <= n.box[1] and n.box[3] <= cb
@@ -1479,9 +1482,12 @@ class Run:
         model = next((n for n in s.find(text=r".+ · .+") if inside(n) and n is not name), None)
         stop = next((n for n in s.find(text=r"Interrupt") if inside(n)), None)
         toggle = next((n for n in s.find(text=r"Work record") if inside(n)), None)
-        if not (name and model and stop and toggle):
-            return "FAIL", f"card parts missing: name {bool(name)}, model line {bool(model)}, Interrupt {bool(stop)}, Work record {bool(toggle)}"
-        dp = s.width / 360
+        working = next((n for n in s.find(text=r"Working") if inside(n)), None)
+        if not (name and model and stop and toggle and working):
+            return "FAIL", (f"card parts missing: name {bool(name)}, model line {bool(model)}, Interrupt {bool(stop)}, "
+                            f"Work record {bool(toggle)}, Working {bool(working)}")
+        density = re.search(r"(\d+)\s*$", self.d.sh("wm density").strip())
+        dp = (int(density.group(1)) / 160) if density else s.width / 360
         name_w, model_w = (name.box[2] - name.box[0]) / dp, (model.box[2] - model.box[0]) / dp
         stop_h, stop_w = (stop.box[3] - stop.box[1]) / dp, (stop.box[2] - stop.box[0]) / dp
         problems = []

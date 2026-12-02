@@ -386,7 +386,7 @@ describe("progress points from the child's work record (1.67.81)", () => {
     expect(card.steps).toEqual([{ id: "run", label: "run", state: "current" }]);
   });
 
-  it("puts the next step in place of the raw step row", () => {
+  it("shows the next step and still the live step row (the next step can be stale)", () => {
     const card = deriveDelegationCard({
       task: child({ status: "running" }),
       entries,
@@ -395,7 +395,7 @@ describe("progress points from the child's work record (1.67.81)", () => {
     });
     expect(card.points).toEqual(["Tests pass"]);
     expect(card.nextStep).toBe("Run the emulator flow");
-    expect(card.steps).toEqual([]);
+    expect(card.steps).toEqual([{ id: "run", label: "run", state: "current" }]);
   });
 
   it("falls back to decisions, then to the recent steps", () => {
@@ -428,6 +428,7 @@ describe("progress points from the child's work record (1.67.81)", () => {
       record({ done: ["Logged in with token=abc123secretvalue99"] }),
     );
     expect(progress.points[0]).not.toContain("abc123secretvalue99");
+    expect(workRecordProgress(record({ done: ["A", "B", "A"] })).points).toEqual(["B", "A"]);
     expect(
       deriveDelegationCard({
         task: child({ status: "completed", result: { summary: "Done" } }),
@@ -456,6 +457,10 @@ describe("progress points from the child's work record (1.67.81)", () => {
     expect(
       workRecordRefreshKey([entry("x", { toolTitle: "mcp__t3-code__update_work_record" })]).record,
     ).not.toBe("");
+    // A command that only mentions the tool is not a call.
+    expect(
+      workRecordRefreshKey([entry("g", { label: "Run", command: "rg update_work_record" })]).record,
+    ).toBe("");
   });
 });
 

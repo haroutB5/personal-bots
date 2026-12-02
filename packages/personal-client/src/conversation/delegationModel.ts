@@ -228,8 +228,8 @@ export interface DelegationCardModel {
   readonly nextStep: string | null;
   /**
    * Real child activity, only while the child runs; never invented. With
-   * progress points it is only the current step, and none when the record
-   * names the next step instead.
+   * progress points it is only the step it is on: a next step the bot wrote
+   * earlier can be stale, the live row is not.
    */
   readonly steps: ReadonlyArray<DelegationStep>;
   /** Result summary, or the reason the child stopped. */
@@ -257,8 +257,10 @@ export function workRecordProgress(record: PersonalTaskWorkRecord | null | undef
   const pointsKind = done.length > 0 ? "done" : "decisions";
   const source = done.length > 0 ? done : masked.decisions.filter((text) => text.trim() !== "");
   const next = masked.nextStep.trim();
+  // Masking can make two points read the same: show it once.
+  const distinct = source.filter((text, index) => source.lastIndexOf(text) === index);
   return {
-    points: source.slice(-MAX_PROGRESS_POINTS),
+    points: distinct.slice(-MAX_PROGRESS_POINTS),
     pointsKind,
     nextStep: next.length > 0 ? next : null,
   };
@@ -275,7 +277,8 @@ export function workRecordRefreshKey(entries: ReadonlyArray<WorkLogEntry>): {
   readonly record: string;
 } {
   const calls = entries.filter((entry) =>
-    [entry.label, entry.toolTitle, entry.detail, entry.command].some(
+    // Only the call's own name: a command that greps for the tool is not a call.
+    [entry.label, entry.toolTitle].some(
       (text) => text !== undefined && WORK_RECORD_TOOL.test(text),
     ),
   );
@@ -320,10 +323,9 @@ export function deriveDelegationCard(input: {
       const background = isTaskWaitingOnBackground(task) && input.turnLive !== true;
       const progress = workRecordProgress(input.workRecord);
       // Points say what got done; the raw rows only fill in while there are
-      // none, then shrink to the one step it is on (or none, beside a next step).
-      const stepCount =
-        progress.points.length === 0 ? MAX_STEPS : progress.nextStep === null ? 1 : 0;
-      const recent = stepCount === 0 ? [] : currentTurnEntries(input.entries).slice(-stepCount);
+      // none, then shrink to the one step it is on.
+      const stepCount = progress.points.length === 0 ? MAX_STEPS : 1;
+      const recent = currentTurnEntries(input.entries).slice(-stepCount);
       const steps = recent.map((entry, index): DelegationStep => ({
         id: entry.id,
         label: input.labelOf(entry),

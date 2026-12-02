@@ -230,7 +230,8 @@ export const UpdateWorkRecordInput = Schema.Struct({
   ),
   nextStep: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description: "The very next thing to do. Replaces the previous one.",
+      description:
+        "The very next thing to do. Replaces the previous one; send it with each update so it never goes stale.",
     }),
   ),
 });

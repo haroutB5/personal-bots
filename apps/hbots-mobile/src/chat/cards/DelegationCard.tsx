@@ -227,6 +227,7 @@ export function DelegationCard({
             accessibilityRole="button"
             accessibilityState={{ disabled: cancelling, busy: cancelling }}
             disabled={cancelling}
+            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
             onPress={() => void onCancel()}
             style={({ pressed }) => [
               styles.cancel,

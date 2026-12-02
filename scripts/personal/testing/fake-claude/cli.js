@@ -182,6 +182,9 @@ const lifecycle = (commandUuid, state) =>
 // running turn the way the real CLI folds a steer - an in-turn "Folded in:"
 // reply with no result of its own, so the slow job's result is the only one.
 let slowJobActive = false;
+// The live WRPROGRESS hold: an interrupt ends that turn, so its late answer must not
+// finish whichever turn comes next.
+let wrProgressTimer = null;
 const respond = (request, response) =>
   out({
     type: "control_response",
@@ -536,6 +539,10 @@ lines.on("line", async (line) => {
     }
     if (subtype === "interrupt") {
       log("interrupt");
+      if (wrProgressTimer !== null) {
+        clearTimeout(wrProgressTimer);
+        wrProgressTimer = null;
+      }
       respond(message, {});
       finish("Interrupted", true);
       return;
@@ -782,8 +789,9 @@ lines.on("line", async (line) => {
         content: [{ type: "tool_result", tool_use_id: toolId, content: outcome, is_error: false }],
       },
     });
-    setTimeout(
+    wrProgressTimer = setTimeout(
       () => {
+        wrProgressTimer = null;
         const reply = `WRPROGRESS ${outcome}`;
         assistant(reply);
         finish(reply, false);
