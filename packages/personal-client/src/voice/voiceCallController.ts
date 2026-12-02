@@ -28,6 +28,9 @@
  *   model said anything, mints a fresh pass and reconnects at once without
  *   Search, with `search_web` (answered by our own server) in its place. The
  *   owner sees "Connecting" a moment longer and no error.
+ * - The primary model can be missing on Google's side: a model-unavailable 1008
+ *   on a socket that opened spends the single-use pass, so the call mints one
+ *   fresh pass (`model_fallback`) and reconnects at once on the fallback model.
  *
  * Everything the voice is told about the chat goes through `redactForVoice`
  * and is length-capped first: the server redacts too, but the browser must not
@@ -43,6 +46,7 @@ import {
   ThreadId,
   VOICE_CALL_SEARCH_INPUT_CHARS,
   VoiceCallTranscriptEntry,
+  type VoiceCallRenewReason,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -121,14 +125,16 @@ export interface VoiceCallPort {
     }>
   >;
   /**
-   * A fresh single-use pass for this call, after Google's Search ran out of
-   * quota. The server remembers that for later calls and mints through the
-   * same path as `start`; it allows one per call.
+   * A fresh single-use pass for this call: after Google's Search ran out of
+   * quota (`search_quota`, which the server remembers for later calls), or
+   * after the primary model was missing and the fallback model needs a pass
+   * of its own (`model_fallback`). It mints through the same path as `start`
+   * and allows one of each reason per call.
    */
   renewPass(input: {
     readonly threadId: string;
     readonly callId: string;
-    readonly reason: "search_quota";
+    readonly reason: VoiceCallRenewReason;
   }): Promise<VoiceApiResult<VoiceCallRenewPassResult>>;
   /**
    * The voice's own web search (`search_web`), answered by the server with a
@@ -369,6 +375,8 @@ export function createVoiceCallController(
   let googleSearchOn = true;
   /** The one retry without Search has been spent. */
   let searchRetryUsed = false;
+  /** The one fresh pass for the fallback model has been spent. */
+  let modelFallbackUsed = false;
   /** The model has said or finished something: a quota close after it is not at setup. */
   let modelHeard = false;
   let errorDetail: string | null = null;
@@ -1200,6 +1208,60 @@ export function createVoiceCallController(
     openSocket();
   };
 
+  /**
+   * The primary model closed an opened socket with a model-unavailable 1008
+   * before setup finished. That socket spent the single-use pass (`uses: 1`),
+   * so mint a fresh one (`model_fallback`) and reconnect at once on the
+   * fallback model. Once per call; as with Search, nothing is shown but
+   * "Connecting" and `errorDetail` stays empty unless this fails too.
+   */
+  const retryWithFallbackModel = async (): Promise<void> => {
+    if (session === null) return;
+    const fallbackModel = session.fallbackModel;
+    modelFallbackUsed = true;
+    generation += 1;
+    try {
+      live?.stop();
+    } catch {
+      // Already closed.
+    }
+    everConnected = false;
+    publish({ status: "connecting", pill: "none", hint: null });
+    armConnectTimer();
+    let result: VoiceApiResult<VoiceCallRenewPassResult>;
+    try {
+      result = await options.api.renewPass({
+        threadId: options.threadId,
+        callId: session.callId,
+        reason: "model_fallback",
+      });
+    } catch (error) {
+      result = {
+        ok: false,
+        code: "google_unavailable",
+        detail: error instanceof Error ? error.message : "The fresh pass could not be minted.",
+      };
+    }
+    if (ended || disposed) return;
+    if (!result.ok) {
+      errorDetail = result.detail;
+      publish({ status: "error", errorCode: result.code, pill: "none", hint: null });
+      end("failed");
+      return;
+    }
+    // The fallback is now the only model: a second miss is a real failure.
+    session = {
+      ...session,
+      model: fallbackModel,
+      fallbackModel,
+      token: result.value.token,
+      tokenExpiresAt: result.value.tokenExpiresAt,
+      newSessionExpiresAt: result.value.newSessionExpiresAt,
+    };
+    googleSearchOn = googleSearchOn && result.value.googleSearch;
+    openSocket();
+  };
+
   const openSocket = () => {
     if (session === null || ended || disposed) return;
     // Read the handle before the old client is replaced: a goAway's handle is
@@ -1306,8 +1368,21 @@ export function createVoiceCallController(
           if (myGeneration !== generation) return;
           goAwayAtMs ??= now();
         },
-        onClosed: ({ refused, code, reason, quota }) => {
+        onClosed: ({ refused, code, reason, quota, modelUnavailable }) => {
           if (myGeneration !== generation || ended) return;
+          // The primary model is missing and this socket spent the pass: one
+          // fresh pass, then the fallback model, before the call fails.
+          if (
+            modelUnavailable === true &&
+            !everConnected &&
+            !modelFallbackUsed &&
+            session !== null &&
+            session.fallbackModel.length > 0 &&
+            session.fallbackModel !== session.model
+          ) {
+            void retryWithFallbackModel();
+            return;
+          }
           // Google Search ran out of quota: the voice model is fine, so the
           // call goes on without it instead of failing. Once per call, and only
           // while the model has not said anything yet.

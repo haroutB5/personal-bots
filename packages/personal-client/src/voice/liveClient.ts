@@ -239,13 +239,17 @@ export interface LiveEvents {
    * The session is over for good. `refused` marks a token/auth refusal
    * (1007/1008); `quota` marks Google pausing the key (1011, or its own quota
    * words), which is terminal too: a single-use pass must not be spent
-   * retrying endpoints that will answer the same thing.
+   * retrying endpoints that will answer the same thing. `modelUnavailable`
+   * marks a 1008 saying the model is missing on a socket that had opened, so
+   * the single-use pass is spent: the caller mints a fresh one for the
+   * fallback model (`model_fallback`) instead of this client reusing it.
    */
   readonly onClosed?: (payload: {
     readonly code: number;
     readonly reason: string;
     readonly refused: boolean;
     readonly quota: boolean;
+    readonly modelUnavailable?: boolean;
   }) => void;
   readonly onSetupTimeout?: (payload: { readonly ms: number }) => void;
   readonly onError?: (payload: { readonly message: string }) => void;
@@ -382,7 +386,13 @@ export function connectLive(options: LiveClientOptions): LiveClient {
     }
   };
 
-  const fail = (payload: { code: number; reason: string; refused: boolean; quota: boolean }) => {
+  const fail = (payload: {
+    code: number;
+    reason: string;
+    refused: boolean;
+    quota: boolean;
+    modelUnavailable?: boolean;
+  }) => {
     clearSetupTimer();
     ready = false;
     if (stopped) return;
@@ -571,12 +581,15 @@ export function connectLive(options: LiveClientOptions): LiveClient {
       return;
     }
     socket = next;
+    /** This socket opened, so Google has seen (and spent) the single-use pass. */
+    let opened = false;
 
     setupTimer = setTimeout(() => {
       options.events.onSetupTimeout?.({ ms: setupTimeoutMs });
     }, setupTimeoutMs);
 
     next.onopen = () => {
+      opened = true;
       options.events.onOpen?.();
       sendSetup();
     };
@@ -599,6 +612,14 @@ export function connectLive(options: LiveClientOptions): LiveClient {
       // Google pausing the key: terminal, and never worth a second endpoint.
       const quota =
         !refused && !modelUnavailable && (code === 1011 || /quota|billing/i.test(reason));
+      if (!ready && modelUnavailable && opened) {
+        // The model is missing, but this socket opened, so the single-use pass
+        // (`uses: 1`) is spent: another endpoint or the fallback model on the
+        // same token would only be refused. Hand it back to the caller, which
+        // mints a fresh pass for the fallback model.
+        fail({ code, reason, refused, quota, modelUnavailable: true });
+        return;
+      }
       if (!ready && !refused && !quota && endpointIndex + 1 < LIVE_ENDPOINTS.length) {
         // The constrained method may live on the other API version.
         endpointIndex += 1;

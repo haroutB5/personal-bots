@@ -22,7 +22,6 @@ import * as NodeCrypto from "node:crypto";
 import {
   botTakesVoiceCalls,
   ComposerContextId,
-  CommandId,
   MessageId,
   PERSONAL_VOICE_CALL_CONTEXT_KIND,
   profileVoiceCallSettings,
@@ -58,6 +57,7 @@ import {
   type VoiceCallMemoryEntry,
   type VoiceCallRecord,
   type VoiceCallRenewPassResult,
+  type VoiceCallRenewReason,
   type VoiceCallSearchWebResult,
   type VoiceCallSendResult,
   type VoiceCallSnapshotResult,
@@ -182,14 +182,16 @@ export class PersonalVoiceCallService extends Context.Service<
       readonly query: string;
     }) => Effect.Effect<VoiceCallLookupMemoryResult, PersonalVoiceCallsError>;
     /**
-     * A fresh single-use pass for a call that is already open, after Google's
-     * own Search ran out of quota. The server remembers that (until the next
-     * midnight Pacific) so later calls start without it. Once per call.
+     * A fresh single-use pass for a call that is already open. `search_quota`:
+     * Google's own Search ran out of quota; the server remembers that (until
+     * the next midnight Pacific) so later calls start without it.
+     * `model_fallback`: the primary model was missing and spent the first
+     * pass, so the fallback model needs its own. Once per reason per call.
      */
     readonly renewPass: (input: {
       readonly threadId: ThreadId;
       readonly callId: string;
-      readonly reason: "search_quota";
+      readonly reason: VoiceCallRenewReason;
     }) => Effect.Effect<VoiceCallRenewPassResult, PersonalVoiceCallsError>;
     /**
      * The voice's `search_web`: a few short results from the same keyless web
@@ -280,12 +282,12 @@ export const make = Effect.gen(function* () {
   const nowMs = Effect.map(DateTime.now, DateTime.toEpochMillis);
 
   /**
-   * Calls that got their one fresh pass (Google Search out of quota). Read by
-   * `renewPass` to refuse a second one, and by `finish`: a renewed call that
-   * still failed on quota proves the voice model itself is out, not Search, so
-   * the Search memory is dropped again.
+   * The fresh passes each open call got, by reason. Read by `renewPass` to
+   * refuse a second one for the same reason, and by `finish`: a call renewed
+   * without Search that still failed on quota proves the voice model itself is
+   * out, not Search, so the Search memory is dropped again.
    */
-  const renewedCalls = new Set<string>();
+  const renewedCalls = new Map<string, Set<VoiceCallRenewReason>>();
   /** One search limiter per open call, dropped with the call's lease. */
   const searchLimiters = new Map<string, ReturnType<typeof createVoiceCallRateLimiter>>();
 
@@ -839,7 +841,7 @@ export const make = Effect.gen(function* () {
       // A call that was renewed without Search and still died on quota: the
       // voice model is what ran out, so Search was not proven to be the cause.
       if (
-        renewedCalls.has(input.callId) &&
+        renewedCalls.get(input.callId)?.has("search_quota") === true &&
         input.endReason === "failed" &&
         /quota/i.test(input.detail ?? "")
       ) {
@@ -1101,16 +1103,36 @@ export const make = Effect.gen(function* () {
         const chat = yield* callableChat(input.threadId);
         yield* requireCall(input.callId, chat.threadId);
         yield* refuseSensitiveChat(chat.threadId);
-        if (renewedCalls.has(input.callId)) {
+        const renewed = renewedCalls.get(input.callId) ?? new Set<VoiceCallRenewReason>();
+        if (renewed.has(input.reason)) {
           return yield* fail("rate_limited", "This call already has a fresh pass.");
         }
         const saved = yield* sessions.secretsForThread(chat.threadId);
         const key = yield* requireKey(saved);
-        // Marked before the mint: one retry per call, whatever Google answers.
-        renewedCalls.add(input.callId);
+        // Marked before the mint: one retry per reason per call, whatever Google answers.
+        renewed.add(input.reason);
+        renewedCalls.set(input.callId, renewed);
         const startedAt = yield* DateTime.now;
         const ttlSeconds = Math.max(VOICE_CALL_TOKEN_TTL_SECONDS, VOICE_CALL_MAX_MINUTES * 60);
         const token = yield* mint(key, ttlSeconds);
+        const expiry = {
+          token,
+          tokenExpiresAt: DateTime.add(startedAt, { seconds: ttlSeconds }),
+          newSessionExpiresAt: DateTime.add(startedAt, {
+            seconds: VOICE_CALL_NEW_SESSION_TTL_SECONDS,
+          }),
+        };
+        if (input.reason === "model_fallback") {
+          // The primary model was missing on Google's side and spent the first
+          // pass. Search is untouched: the fallback gets what a new call would.
+          const googleSearch = yield* googleSearchAvailable;
+          yield* Effect.logInfo("personal voice call pass renewed for the fallback model", {
+            threadId: chat.threadId,
+            callId: input.callId,
+            reason: input.reason,
+          });
+          return { ...expiry, googleSearch } satisfies VoiceCallRenewPassResult;
+        }
         // Google closed the session with a quota error after a setup that had
         // Search in it: remember that until its daily reset, so the next call
         // does not spend a second connection finding out. Written only once the
@@ -1121,14 +1143,7 @@ export const make = Effect.gen(function* () {
           callId: input.callId,
           reason: input.reason,
         });
-        return {
-          token,
-          tokenExpiresAt: DateTime.add(startedAt, { seconds: ttlSeconds }),
-          newSessionExpiresAt: DateTime.add(startedAt, {
-            seconds: VOICE_CALL_NEW_SESSION_TTL_SECONDS,
-          }),
-          googleSearch: false,
-        } satisfies VoiceCallRenewPassResult;
+        return { ...expiry, googleSearch: false } satisfies VoiceCallRenewPassResult;
       }),
     );
 

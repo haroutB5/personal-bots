@@ -343,15 +343,19 @@ export const VoiceCallLookupMemoryResult = Schema.Struct({
 export type VoiceCallLookupMemoryResult = typeof VoiceCallLookupMemoryResult.Type;
 
 // ---------------------------------------------------------------------------
-// renewPass (Google Search out of quota: reconnect without it)
+// renewPass (a fresh single-use pass for a call that is already open)
 // ---------------------------------------------------------------------------
 
 /**
- * Why the client wants a fresh pass for a call it already has. Only one reason
- * exists today: the session closed with a quota error before the model said
- * anything, and its setup had included Google Search.
+ * Why the client wants a fresh pass for a call it already has. Each reason is
+ * allowed once per call:
+ * - `search_quota`: the session closed with a quota error before the model
+ *   said anything, and its setup had included Google Search.
+ * - `model_fallback`: the primary model (`VOICE_CALL_MODEL`) closed an opened
+ *   socket with a model-unavailable 1008 before setup finished. The first
+ *   pass (`uses: 1`) is spent, so the fallback model needs a fresh one.
  */
-export const VoiceCallRenewReason = Schema.Literals(["search_quota"]);
+export const VoiceCallRenewReason = Schema.Literals(["search_quota", "model_fallback"]);
 export type VoiceCallRenewReason = typeof VoiceCallRenewReason.Type;
 
 export const VoiceCallRenewPassInput = Schema.Struct({
@@ -365,7 +369,10 @@ export const VoiceCallRenewPassResult = Schema.Struct({
   token: Schema.String,
   tokenExpiresAt: Schema.DateTimeUtcFromString,
   newSessionExpiresAt: Schema.DateTimeUtcFromString,
-  /** Always false: the renewed session runs without Google's Search. */
+  /**
+   * Whether the renewed session may include Google's Search: always false
+   * after `search_quota`; after `model_fallback`, what a new call would get.
+   */
   googleSearch: Schema.Boolean,
 });
 export type VoiceCallRenewPassResult = typeof VoiceCallRenewPassResult.Type;

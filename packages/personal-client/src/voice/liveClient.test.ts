@@ -392,7 +392,7 @@ describe("connectLive", () => {
     });
   });
 
-  it("falls back to fallbackModel when 1008 reports the primary model is unavailable", () => {
+  it("falls back to fallbackModel when the primary model is refused before any socket opens", () => {
     const onClosed = vi.fn();
     const onSetupComplete = vi.fn();
     connectLive({
@@ -400,23 +400,11 @@ describe("connectLive", () => {
       model: "gemini-4-live",
       fallbackModel: "gemini-3.8-live",
     });
-    const first = latestSocket();
-    first.open();
-    expect((first.sentOf("setup")[0]!.setup as { model: string }).model).toBe(
-      "models/gemini-4-live",
-    );
-    first.close(
-      1008,
-      "models/gemini-4-live is not found for API version v1main, or is not supported for bidiGenerateContent.",
-    );
-    // Tries v1alpha next before advancing to fallbackModel.
+    // Neither socket opened, so the single-use pass was never presented.
+    latestSocket().close(1008, "models/gemini-4-live is not found for API version v1beta");
     const second = latestSocket();
     expect(second.url).toContain("v1alpha");
-    second.open();
-    second.close(
-      1008,
-      "models/gemini-4-live is not found for API version v1alpha, or is not supported for bidiGenerateContent.",
-    );
+    second.close(1008, "models/gemini-4-live is not found for API version v1alpha");
     const third = latestSocket();
     expect(third.url).toContain("v1beta");
     third.open();
@@ -426,6 +414,41 @@ describe("connectLive", () => {
     third.setupComplete();
     expect(onSetupComplete).toHaveBeenCalledOnce();
     expect(onClosed).not.toHaveBeenCalled();
+  });
+
+  it("hands a model-unavailable 1008 on an opened socket back to the caller (the pass is spent)", () => {
+    const onClosed = vi.fn();
+    connectLive({
+      ...options({ onClosed }),
+      model: "gemini-4-live",
+      fallbackModel: "gemini-3.8-live",
+    });
+    const first = latestSocket();
+    first.open();
+    expect((first.sentOf("setup")[0]!.setup as { model: string }).model).toBe(
+      "models/gemini-4-live",
+    );
+    const reason =
+      "models/gemini-4-live is not found for API version v1beta, or is not supported for bidiGenerateContent.";
+    first.close(1008, reason);
+    // No second socket on the same uses:1 token: the caller mints a fresh one.
+    expect(FakeLiveSocket.instances).toHaveLength(1);
+    expect(onClosed).toHaveBeenCalledWith({
+      code: 1008,
+      reason,
+      refused: false,
+      quota: false,
+      modelUnavailable: true,
+    });
+  });
+
+  it("does not mark an auth 1008 on an opened socket as model-unavailable", () => {
+    const onClosed = vi.fn();
+    connectLive({ ...options({ onClosed }), fallbackModel: "gemini-3.8-live" });
+    latestSocket().open();
+    latestSocket().close(1008, "Method doesn't allow unregistered callers");
+    expect(onClosed).toHaveBeenCalledWith(expect.objectContaining({ refused: true, quota: false }));
+    expect(onClosed.mock.calls[0]![0].modelUnavailable).toBeUndefined();
   });
 
   it("retries the next endpoint when the socket closes before setup", () => {

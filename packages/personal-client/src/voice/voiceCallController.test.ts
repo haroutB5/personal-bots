@@ -171,7 +171,7 @@ function harness(overrides: HarnessOverrides = {}): Harness {
             value: { ...SESSION, googleSearch: overrides.googleSearch ?? true },
           } as const);
     },
-    async renewPass(input: { callId: string; reason: "search_quota" }) {
+    async renewPass(input: { callId: string; reason: "search_quota" | "model_fallback" }) {
       renews.push({ callId: input.callId, reason: input.reason });
       return (
         overrides.renewResult?.() ??
@@ -1614,6 +1614,144 @@ describe("Google Search out of quota", () => {
     expect(test.last().state.status).not.toBe("error");
     second.setupComplete();
     expect(test.last().state.status).toBe("live");
+  });
+});
+
+describe("the primary model is missing (model_fallback)", () => {
+  const MISSING =
+    "models/gemini-4-live is not found for API version v1beta, or is not supported for bidiGenerateContent.";
+  const setupModel = (socket: FakeLiveSocket) =>
+    (socket.sentOf("setup")[0]!.setup as { model: string }).model;
+
+  it("mints a fresh single-use pass and reconnects on the fallback model, showing no error", async () => {
+    const test = harness();
+    await test.controller.start();
+    const first = latestSocket();
+    first.open();
+    expect(setupModel(first)).toBe("models/gemini-4-live");
+    // The socket opened, so Google spent the uses:1 pass before refusing the model.
+    first.close(1008, MISSING);
+    expect(test.last().state.status).toBe("connecting");
+    expect(test.last().state.errorCode).toBeNull();
+    expect(test.controller.ended).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.api.renews).toEqual([{ callId: "call-1", reason: "model_fallback" }]);
+    expect(test.api.startCalls).toBe(1);
+    const second = latestSocket();
+    expect(second).not.toBe(first);
+    expect(second.url).toContain("access_token=pass-renewed");
+    expect(second.url).toContain("v1beta");
+    second.open();
+    expect(setupModel(second)).toBe("models/gemini-3.8-live");
+    second.setupComplete();
+    expect(test.last().state.status).toBe("live");
+    expect(test.last().state.errorCode).toBeNull();
+    test.controller.end("hung_up");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.api.finishes).toHaveLength(1);
+    expect(test.api.finishes[0]!.endReason).toBe("hung_up");
+    expect(test.api.finishes[0]!.detail).toBeUndefined();
+  });
+
+  it("keeps Google Search when the fresh pass allows it", async () => {
+    const test = harness({
+      renewResult: () => ({
+        ok: true,
+        value: {
+          token: "pass-fallback",
+          tokenExpiresAt: DateTime.makeUnsafe("2026-10-15T18:30:00.000Z"),
+          newSessionExpiresAt: DateTime.makeUnsafe("2026-10-15T18:01:00.000Z"),
+          googleSearch: true,
+        },
+      }),
+    });
+    await test.controller.start();
+    latestSocket().open();
+    latestSocket().close(1008, MISSING);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = latestSocket();
+    expect(second.url).toContain("access_token=pass-fallback");
+    second.open();
+    const setup = second.sentOf("setup")[0]!.setup as {
+      tools: ReadonlyArray<Record<string, unknown>>;
+    };
+    expect(setup.tools.some((tool) => "googleSearch" in tool)).toBe(true);
+  });
+
+  it("drops Google Search when the server says it is out", async () => {
+    const test = harness();
+    await test.controller.start();
+    latestSocket().open();
+    latestSocket().close(1008, MISSING);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = latestSocket();
+    second.open();
+    const setup = second.sentOf("setup")[0]!.setup as {
+      tools: ReadonlyArray<Record<string, unknown>>;
+    };
+    expect(setup.tools.some((tool) => "googleSearch" in tool)).toBe(false);
+  });
+
+  it("renews once: the fallback model missing too fails the call", async () => {
+    const test = harness();
+    await test.controller.start();
+    latestSocket().open();
+    latestSocket().close(1008, MISSING);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = latestSocket();
+    second.open();
+    second.close(
+      1008,
+      "models/gemini-3.8-live is not found for API version v1beta, or is not supported for bidiGenerateContent.",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.api.renews).toHaveLength(1);
+    expect(test.last().state.status).toBe("error");
+    expect(test.last().state.errorCode).toBe("google_unavailable");
+    expect(test.api.finishes).toHaveLength(1);
+    expect(test.api.finishes[0]!.endReason).toBe("failed");
+  });
+
+  it("an auth refusal is not a missing model: no renewal", async () => {
+    const test = harness();
+    await test.controller.start();
+    latestSocket().open();
+    latestSocket().close(1008, "Method doesn't allow unregistered callers");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.api.renews).toHaveLength(0);
+    expect(test.last().state.errorCode).toBe("key_rejected");
+  });
+
+  it("shows the card with the server's code when the fresh pass cannot be minted", async () => {
+    const test = harness({
+      renewResult: () => ({ ok: false, code: "rate_limited", detail: "Already renewed" }),
+    });
+    await test.controller.start();
+    latestSocket().open();
+    latestSocket().close(1008, MISSING);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.last().state.status).toBe("error");
+    expect(test.last().state.errorCode).toBe("rate_limited");
+    expect(test.api.finishes).toHaveLength(1);
+  });
+
+  it("after a fallback pass without Search, a quota close is the voice model's own", async () => {
+    const test = harness();
+    await test.controller.start();
+    latestSocket().open();
+    latestSocket().close(1008, MISSING);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = latestSocket();
+    second.open();
+    second.close(
+      1011,
+      "You exceeded your current quota, please check your plan and billing details.",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    // The fallback pass came back with Search off, so there is nothing to drop.
+    expect(test.api.renews).toEqual([{ callId: "call-1", reason: "model_fallback" }]);
+    expect(test.last().state.errorCode).toBe("key_quota");
   });
 });
 

@@ -1411,6 +1411,111 @@ describe("PersonalVoiceCallService Google Search out of quota", () => {
   );
 });
 
+describe("PersonalVoiceCallService model_fallback pass renewal", () => {
+  it.effect(
+    "mints a fresh single-use pass for the fallback model and leaves Search memory alone",
+    () => {
+      const calls: Array<HttpCall> = [];
+      return withService({ calls, harness: makePersonalEngineHarness() }, (service) =>
+        Effect.gen(function* () {
+          const started = yield* service.start({ threadId: CTO_CHAT });
+          const renewed = yield* service.renewPass({
+            threadId: CTO_CHAT,
+            callId: started.callId,
+            reason: "model_fallback",
+          });
+          // A second single-use pass (uses: 1) through the same mint, never the key.
+          expect(calls).toHaveLength(2);
+          expect(calls[1]!.request.url).toBe(
+            "https://generativelanguage.googleapis.com/v1beta/auth_tokens",
+          );
+          expect(JSON.parse(String(calls[1]!.request.body)).uses).toBe(1);
+          expect(renewed.token).toBe("auth_tokens/test-single-use");
+          expect(JSON.stringify(renewed)).not.toContain(KEY_VALUE);
+          // Search is what a new call would get, and nothing is remembered.
+          expect(renewed.googleSearch).toBe(true);
+          expect(yield* searchQuotaRow()).toBeNull();
+          expect((yield* service.start({ threadId: CTO_CHAT })).googleSearch).toBe(true);
+        }),
+      );
+    },
+  );
+
+  it.effect("reports Search off when it is remembered out of quota", () =>
+    withService({ calls: [], harness: makePersonalEngineHarness() }, (service) =>
+      Effect.gen(function* () {
+        const started = yield* service.start({ threadId: CTO_CHAT });
+        yield* service.renewPass({
+          threadId: CTO_CHAT,
+          callId: started.callId,
+          reason: "search_quota",
+        });
+        const renewed = yield* service.renewPass({
+          threadId: CTO_CHAT,
+          callId: started.callId,
+          reason: "model_fallback",
+        });
+        expect(renewed.googleSearch).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect("allows one model_fallback per call, separate from search_quota", () => {
+    const calls: Array<HttpCall> = [];
+    return withService({ calls, harness: makePersonalEngineHarness() }, (service) =>
+      Effect.gen(function* () {
+        const started = yield* service.start({ threadId: CTO_CHAT });
+        const input = {
+          threadId: CTO_CHAT,
+          callId: started.callId,
+          reason: "model_fallback" as const,
+        };
+        yield* service.renewPass(input);
+        const error = yield* Effect.flip(service.renewPass(input));
+        expect(error.code).toBe("rate_limited");
+        // The other reason still has its own allowance.
+        yield* service.renewPass({ ...input, reason: "search_quota" });
+        // Start, one model_fallback, one search_quota: the refused one minted nothing.
+        expect(calls).toHaveLength(3);
+      }),
+    );
+  });
+
+  it.effect("a failed call after only a model_fallback keeps the Search memory untouched", () =>
+    withService({ calls: [], harness: makePersonalEngineHarness() }, (service) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const now = yield* DateTime.now;
+        const started = yield* service.start({ threadId: CTO_CHAT });
+        yield* service.renewPass({
+          threadId: CTO_CHAT,
+          callId: started.callId,
+          reason: "model_fallback",
+        });
+        // Search was remembered out by another call meanwhile.
+        yield* sql`
+          INSERT INTO personal_meta (key, value)
+          VALUES (${VOICE_SEARCH_QUOTA_META_KEY}, ${DateTime.formatIso(now)})
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        `;
+        const at = DateTime.makeUnsafe("2026-10-16T09:00:00.000Z");
+        yield* service.finish({
+          threadId: CTO_CHAT,
+          callId: started.callId,
+          startedAt: at,
+          endedAt: at,
+          endReason: "failed",
+          transcript: [],
+          sentMessageIds: [],
+          detail: "You exceeded your current quota, please check your plan and billing details.",
+        });
+        // Only a search_quota renewal can clear what Search was blamed for.
+        expect(yield* searchQuotaRow()).not.toBeNull();
+      }),
+    ),
+  );
+});
+
 describe("PersonalVoiceCallService.searchWeb", () => {
   it.effect("answers with a few short results and nothing else", () =>
     withService({ calls: [], harness: makePersonalEngineHarness() }, (service) =>
