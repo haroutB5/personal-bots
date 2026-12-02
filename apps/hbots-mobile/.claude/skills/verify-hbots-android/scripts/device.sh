@@ -54,6 +54,9 @@ presets() {
   $ADBP shell cmd uimode night yes >/dev/null 2>&1
   for k in window_animation_scale transition_animation_scale animator_duration_scale; do $ADBP shell settings put global $k 0; done
   $ADBP shell settings put system font_scale 1.0
+  # No stylus handwriting: after the raw multi-touch of flow 15 the keyboard can take the next composer tap for a stylus and
+  # open its one-time "Try out your stylus" sheet over the composer, which swallows the typed message (flow 16, 1.67.81).
+  $ADBP shell settings put secure stylus_handwriting_enabled 0 >/dev/null 2>&1 || true
   $ADBP shell input keyevent KEYCODE_WAKEUP; $ADBP shell wm dismiss-keyguard >/dev/null 2>&1
 }
 cmd=${1:-}; shift || true
