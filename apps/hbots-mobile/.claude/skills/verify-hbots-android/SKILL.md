@@ -1,6 +1,6 @@
 ---
 name: verify-hbots-android
-description: "Installs an x86_64 hbots APK on a throwaway Android emulator, pairs it with a throwaway server and a fake Claude bot, and drives fifteen daily-use flows (a phone release runs all fifteen before it arms) the way a thumb does: chat send and reply, swipe-to-quote, long-press then Reply, one camera entry, three photos at once, work card for unread questions only, in-app versus push, open and back with a clean logcat, pinch zoom and landscape in the Computer live view. Run it before every phone release and before committing changes to the chat screen, composer, attachments, Work view, presence or push code. Does not cover a real arm64 phone, FCM, voice, most of Settings, Team, Files content or light mode."
+description: "Installs an x86_64 hbots APK on a throwaway Android emulator, pairs it with a throwaway server and a fake Claude bot, and drives sixteen daily-use flows (a phone release runs all sixteen before it arms) the way a thumb does: chat send and reply, swipe-to-quote, long-press then Reply, one camera entry, three photos at once, work card for unread questions only, in-app versus push, open and back with a clean logcat, pinch zoom and landscape in the Computer live view, a delegated task card with its progress points. Run it before every phone release and before committing changes to the chat screen, composer, attachments, Work view, presence or push code. Does not cover a real arm64 phone, FCM, voice, most of Settings, Team, Files content or light mode."
 ---
 
 # Verify hbots Android
@@ -11,11 +11,11 @@ Surface: the hbots Android app (`apps/hbots-mobile`). One command installs an AP
 env -u NODE_ENV bash apps/hbots-mobile/.claude/skills/verify-hbots-android/scripts/verify.sh <x86_64.apk> [label] [--only 1,2 | --tier blocking|async --base <live release sha>]
 ```
 
-### A phone release runs all 15 flows before it arms (1.67.56; 15 since 1.67.80)
+### A phone release runs all 16 flows before it arms (1.67.56; 16 since 1.67.81)
 
 Run `verify.sh <x86_64.apk> <label>` with no `--tier`, with `VERIFY_RELEASE` set to the staged release, before arming, and pass no `--emulator-apk` to `tools/hbots-release-finish.sh`. Opusito's decision after Fable's review (P1, 23 Nov 2026): replayed over the last 25 releases the selector picked all 14 flows for 23 of them, so it saved almost nothing, and the split between tiers could leave a flow in neither (F3). A full run takes about 4.3 min.
 
-**Parked, not used by releases:** `select-flows.mjs` and `--tier blocking|async --base <sha>` (the core is setup, flow 1 and flow 8; the rules are in `RULES`; any shared or unsure change selects all 15), and the async emulator tier (`hbots-release-finish.sh --emulator-apk`, which runs `--tier async` against the live release, retries a failed flow once, and rolls back only for a flow that fails twice). Both keep their tests (`select-flows.test.mjs`, `tools.test.mjs`). `node select-flows.mjs --repo . --base <sha> --head HEAD` still prints the split and why.
+**Parked, not used by releases:** `select-flows.mjs` and `--tier blocking|async --base <sha>` (the core is setup, flow 1 and flow 8; the rules are in `RULES`; any shared or unsure change selects all 16), and the async emulator tier (`hbots-release-finish.sh --emulator-apk`, which runs `--tier async` against the live release, retries a failed flow once, and rolls back only for a flow that fails twice). Both keep their tests (`select-flows.test.mjs`, `tools.test.mjs`). `node select-flows.mjs --repo . --base <sha> --head HEAD` still prints the split and why.
 
 Exit 0 is every flow PASS. Exit 1 is a failed flow. Exit 2 is a setup, device, doctor or link failure: a refusal, a usage error, a rig that is not free, or the link to the throwaway server dropping mid-run (below). The last line is always a RESULT line, also after a refusal: `RESULT PASS|FAIL|SETUP-FAIL (<why, for SETUP-FAIL>) in <total>s total, <queue>s waiting for a heavy-job slot, <work>s of work`. Judge speed by the work number.
 

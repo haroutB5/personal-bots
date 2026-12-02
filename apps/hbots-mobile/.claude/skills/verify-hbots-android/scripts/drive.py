@@ -1451,10 +1451,65 @@ class Run:
 
         return ComputerZoom(self).run()
 
+    def f16(self):
+        """Delegated task card (1.67.81): Assistant delegates to Developer, whose fake turn (WRPROGRESS50) calls update_work_record with
+        three done points and a next step, then stays running 50 s. While it runs, the card in Assistant's chat must be the full row
+        (at least 88% of the screen), draw the bot's name and its provider · model · effort line unsqueezed, list the three points under
+        "Done so far" with "Next: Run the emulator flow", and keep Interrupt in its own footer row, a full-size target below the header.
+        Interrupt then ends the task, and the points go with the Working state."""
+        night = self.d.sh("cmd uimode night").strip()
+        size = self.d.sh("wm size").strip() + "; " + self.d.sh("wm density").strip()
+        points = ("Card made full width", "Header names provider and effort", "Unit tests pass")
+        self.f14_open_lead("Assistant")
+        self.say("Assistant", 'MCPONCE delegate_task {"targetBot":"Developer","title":"QA progress card","objective":"WRPROGRESS50"}')
+        drawn_text = lambda s, pat: next((n for n in s.find(text=pat) if s.drawn(n)), None)
+        s, card = self.d.wait(lambda s: drawn_text(s, r"(?i)Done so far") and all(drawn_text(s, re.escape(p)) for p in points)
+                              and drawn_text(s, r"Next: Run the emulator flow") and drawn_text(s, r"Working"), 45)
+        self.shot("f16-card-progress")
+        if not card:
+            shown = [t for t in s.texts() if re.search(r"Working|Done|Queued|Developer|Next|Card made|Unit tests|Command|update", t)]
+            return "FAIL", f"the running card never listed the three done points and the next step in 45 s; on screen: {shown[:10]}"
+        opener = next((n for n in s.find(desc=r"Open Developer's chat for this task") if n.clickable), None)
+        if not opener:
+            return "FAIL", "the task card has no way into Developer's chat"
+        cl, ct, cr, cb = opener.box
+        width = (cr - cl) / s.width
+        inside = lambda n: cl <= n.box[0] and n.box[2] <= cr and ct <= n.box[1] and n.box[3] <= cb
+        name = next((n for n in s.find(text=r"Developer") if inside(n)), None)
+        model = next((n for n in s.find(text=r".+ · .+") if inside(n) and n is not name), None)
+        stop = next((n for n in s.find(text=r"Interrupt") if inside(n)), None)
+        toggle = next((n for n in s.find(text=r"Work record") if inside(n)), None)
+        if not (name and model and stop and toggle):
+            return "FAIL", f"card parts missing: name {bool(name)}, model line {bool(model)}, Interrupt {bool(stop)}, Work record {bool(toggle)}"
+        dp = s.width / 360
+        name_w, model_w = (name.box[2] - name.box[0]) / dp, (model.box[2] - model.box[0]) / dp
+        stop_h, stop_w = (stop.box[3] - stop.box[1]) / dp, (stop.box[2] - stop.box[0]) / dp
+        problems = []
+        if width < 0.88:
+            problems.append(f"card is {width:.0%} of the screen")
+        if model_w < 120:
+            problems.append(f"model line squeezed to {model_w:.0f} dp")
+        if stop.box[1] < model.box[3]:
+            problems.append("Interrupt is still beside the header")
+        if not (abs(stop.center[1] - toggle.center[1]) < 12 * dp):
+            problems.append("Interrupt is not in the footer row with Work record")
+        if problems:
+            return "FAIL", "; ".join(problems)
+        # Interrupt ends the task; the progress points go with the Working state.
+        self.d.tap(stop)
+        s, ended = self.d.wait(lambda s: not drawn_text(s, r"(?i)Done so far") and not drawn_text(s, r"Interrupt"), 20)
+        self.shot("f16-card-after-interrupt")
+        if not ended:
+            return "FAIL", "after Interrupt the card still shows its points or the Interrupt button"
+        self.leave_chat()
+        return "PASS", (f"card {width:.0%} of the screen wide ({(cr - cl) / dp:.0f} dp); name {name.text!r} {name_w:.0f} dp; model line {model.text!r} {model_w:.0f} dp; "
+                        f"Done so far {list(points)} + 'Next: Run the emulator flow' while Working; Interrupt {stop_w:.0f}x{stop_h:.0f} dp in the footer "
+                        f"beside Work record, below the header; Interrupt cleared the points; device {night}; {size}")
+
     def flows(self):
         order = [(1, "chat-send-reply", self.f1), (7, "swipe-quote", self.f7), (9, "long-press-reply", self.f9), (3, "camera-entry-once", self.f3), (2, "pick-three-photos", self.f2),
                  ("4s", None, self.f4_seed), (5, "in-app-on-tasks-tab", self.f5), (4, "work-card-unread-only", self.f4), (6, "background-goes-push", self.f6), (8, "open-and-back-logcat-clean", self.f8), (10, "tool-approval-card", self.f10), (11, "restart-laptop-dry-run", self.f11), (12, "secret-card-problem", self.f12),
-                 (13, "email-integrations", self.f13), (14, "working-in-background", self.f14), (15, "computer-zoom-landscape", self.f15)]
+                 (13, "email-integrations", self.f13), (14, "working-in-background", self.f14), (15, "computer-zoom-landscape", self.f15), (16, "delegation-card-progress", self.f16)]
         only = set(self.a.only.split(",")) if self.a.only else None
         seed_secs = 0
         self.order = order

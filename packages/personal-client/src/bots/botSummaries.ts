@@ -1,6 +1,7 @@
 import type { EnvironmentThreadShell } from "./threadShell.ts";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
+  botEffectiveModelSelection,
   botTeam,
   isBotPinned,
   isProviderAvailable,
@@ -23,7 +24,11 @@ import {
   THINKING_LABEL,
 } from "../conversation/conversationModel.ts";
 import { WORKING_IN_BACKGROUND_LABEL } from "../conversation/delegationModel.ts";
-import { botActiveModelLabel, botActiveModelShortLabel } from "./botModelLabel.ts";
+import {
+  botActiveModelLabel,
+  botActiveModelShortLabel,
+  botActiveModelWideLabel,
+} from "./botModelLabel.ts";
 import { chatActivityMs, chatActivityMsUncached } from "./chatActivity.ts";
 import { isChatArchived, isChatSnoozed } from "./chatState.ts";
 import type { PerfOptimization } from "../perf/perfFlags.ts";
@@ -141,6 +146,22 @@ export function taskCardBotLine(
     botActiveModelShortLabel(bot, providers) ??
     resolveBotProvider(bot.modelSelection.instanceId, providers).label
   );
+}
+
+/**
+ * The line under a bot's name on a delegated-task card, which has the room:
+ * the provider it runs on, the model and the effort in words ("Claude Code ·
+ * Opus 5.5 · High effort"). Only the provider when the bot has no model to
+ * name; null when the bot itself is gone.
+ */
+export function delegationCardBotLine(
+  bot: Pick<PersonalBot, "modelSelection" | "fallbackActive"> | null,
+  providers: ReadonlyArray<ServerProvider>,
+): string | null {
+  if (bot === null) return null;
+  const provider = resolveBotProvider(botEffectiveModelSelection(bot).instanceId, providers).label;
+  const model = botActiveModelWideLabel(bot, providers);
+  return model === null ? provider : `${provider} · ${model}`;
 }
 
 /** The bots' test message failed on the installed version; a verdict for another version says nothing. */

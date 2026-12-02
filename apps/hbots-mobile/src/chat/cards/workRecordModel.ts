@@ -12,6 +12,7 @@ export function cardWorkRecord(record: PersonalTaskWorkRecord): PersonalTaskWork
 /** Whether the record holds anything the bot or the server added beyond the objective. */
 export function workRecordIsEmpty(record: PersonalTaskWorkRecord): boolean {
   return (
+    (record.done ?? []).length === 0 &&
     record.decisions.length === 0 &&
     record.evidence.length === 0 &&
     record.outstanding.length === 0 &&

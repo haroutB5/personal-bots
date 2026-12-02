@@ -167,6 +167,48 @@ export function botModelShortLabel(
   return `${name} · ${abbreviation}${mode}`;
 }
 
+/** The effort in words, for a line with room for it (the delegation card). */
+const EFFORT_WORDS: Readonly<Record<string, string>> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+/**
+ * The model label for a line with room: "Opus 5.5 · High effort", "GPT-6
+ * Astra · Medium effort", "Haiku 4.5" (no effort set). The model name is the
+ * short one; an effort with no word (an OpenCode variant) shows as the picker
+ * labels it.
+ */
+export function botModelWideLabel(
+  selection: ModelSelection,
+  providers: ReadonlyArray<ServerProvider>,
+): string | null {
+  const resolved = resolveSelection(selection, providers);
+  if (resolved === null) return null;
+  const { slug, provider, listedName, effortId, effort, agentMode } = resolved;
+  const name =
+    listedName === undefined ? unlistedModelName(slug) : shortModelName(listedName) || slug;
+  const mode = agentMode ?? "";
+  if (effort === undefined) return `${name}${mode}`;
+  const word =
+    EFFORT_WORDS[effort] ??
+    (provider?.models === undefined
+      ? undefined
+      : getProviderOptionDescriptors({
+          caps: providerModelCapabilities(provider.models, slug, provider.driver),
+        })
+          .find(
+            (descriptor): descriptor is SelectProviderOptionDescriptor =>
+              descriptor.type === "select" && descriptor.id === effortId,
+          )
+          ?.options.find((option) => option.id === effort)?.label) ??
+    effort;
+  return `${name} · ${word} effort${mode}`;
+}
+
 /** The word the short label ends with while a bot runs on its fallback model. */
 export const FALLBACK_LABEL_MARKER = "fallback";
 
@@ -336,10 +378,27 @@ export function botActiveModelShortLabel(
   providers: ReadonlyArray<ServerProvider>,
 ): string | null {
   const label = botModelShortLabel(botEffectiveModelSelection(bot), providers);
-  if (label === null) return null;
+  return label === null ? null : withModelMarker(bot, label);
+}
+
+/** A label with the short marker that says why the model is not the bot's own, if it is not. */
+function withModelMarker(bot: BotWithFallback, label: string): string {
   if (onDeepSeekPeak(bot) || onScheduledDeepSeekPeak(bot)) {
     return `${label} · ${DEEPSEEK_PEAK_SHORT_LABEL}`;
   }
   if (onModelSchedule(bot)) return `${label} · ${SCHEDULED_MODEL_SHORT_LABEL}`;
   return botFallbackActive(bot) === null ? label : `${label} · ${FALLBACK_LABEL_MARKER}`;
+}
+
+/**
+ * The wide model label for a bot: what it runs on right now with the effort
+ * in words, and the same marker as the short label ("Sonnet 5.5 · High effort
+ * · fallback").
+ */
+export function botActiveModelWideLabel(
+  bot: BotWithFallback,
+  providers: ReadonlyArray<ServerProvider>,
+): string | null {
+  const label = botModelWideLabel(botEffectiveModelSelection(bot), providers);
+  return label === null ? null : withModelMarker(bot, label);
 }

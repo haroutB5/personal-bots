@@ -234,6 +234,12 @@ export type PersonalTaskRelatedInput = typeof PersonalTaskRelatedInput.Type;
  */
 export const PersonalTaskWorkRecord = Schema.Struct({
   objective: Schema.String,
+  /**
+   * What the bot finished so far, one short line each, newest last (from
+   * 1.67.81). The delegation card shows the latest while the task runs; a
+   * record written before then has none.
+   */
+  done: Schema.optional(Schema.Array(Schema.String)),
   decisions: Schema.Array(Schema.String),
   evidence: Schema.Array(Schema.Struct({ label: Schema.String, ref: Schema.String })),
   outstanding: Schema.Array(Schema.String),

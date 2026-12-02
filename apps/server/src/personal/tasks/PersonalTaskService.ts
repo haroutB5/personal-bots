@@ -253,7 +253,7 @@ export class PersonalTaskService extends Context.Service<
       readonly taskId: PersonalTaskId;
     }) => Effect.Effect<PersonalTaskWorkRecord | null, PersonalTasksError>;
     /**
-     * A bot's update to its task's work record (decisions and evidence are
+     * A bot's update to its task's work record (done, decisions and evidence are
      * added, outstanding work and the next step replaced). Refused for a task
      * whose tree had a site the user marked sensitive open: nothing from it is
      * kept.

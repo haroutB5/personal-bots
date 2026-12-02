@@ -77,6 +77,11 @@ export function WorkRecordCard({
               <Text style={cardStyles.body}>{record.nextStep}</Text>
             </Section>
           ) : null}
+          {(record.done ?? []).length > 0 ? (
+            <Section label="Done so far">
+              <List items={record.done ?? []} />
+            </Section>
+          ) : null}
           {record.outstanding.length > 0 ? (
             <Section label="Left to do">
               <List items={record.outstanding} />

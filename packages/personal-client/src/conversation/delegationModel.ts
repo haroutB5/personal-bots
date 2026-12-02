@@ -6,6 +6,7 @@ import {
   type PersonalTask,
   type PersonalTaskSource,
   type PersonalTaskTurnKind,
+  type PersonalTaskWorkRecord,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -13,7 +14,7 @@ import * as Schema from "effect/Schema";
 
 import type { WorkLogEntry } from "./types.ts";
 
-import { plainErrorText, taskStatusLabel } from "./taskPresentation.ts";
+import { maskedWorkRecord, plainErrorText, taskStatusLabel } from "./taskPresentation.ts";
 
 /** Resolves a bot id to its display name; null when the bot is unknown. */
 export type BotNameOf = (botId: string) => string | null;
@@ -203,6 +204,8 @@ export function delegatedChildren(
     .toSorted((left, right) => taskCreatedMs(left) - taskCreatedMs(right));
 }
 
+export type DelegationPointsKind = "done" | "decisions";
+
 export type DelegationTone = "neutral" | "live" | "review" | "done" | "error";
 
 export interface DelegationStep {
@@ -214,7 +217,20 @@ export interface DelegationStep {
 export interface DelegationCardModel {
   readonly tone: DelegationTone;
   readonly status: string;
-  /** Real child activity, only while the child runs; never invented. */
+  /**
+   * What the child has got done so far, from its work record, newest last;
+   * only while it runs. Empty until the child writes its first point.
+   */
+  readonly points: ReadonlyArray<string>;
+  /** done: what it finished; decisions: a bot that wrote no done points yet. */
+  readonly pointsKind: DelegationPointsKind;
+  /** The child's own next step from its work record, shown beside the points. */
+  readonly nextStep: string | null;
+  /**
+   * Real child activity, only while the child runs; never invented. With
+   * progress points it is only the current step, and none when the record
+   * names the next step instead.
+   */
   readonly steps: ReadonlyArray<DelegationStep>;
   /** Result summary, or the reason the child stopped. */
   readonly detail: string | null;
@@ -222,6 +238,53 @@ export interface DelegationCardModel {
 }
 
 const MAX_STEPS = 3;
+/** Progress points a running card shows: enough to follow, few enough for a phone. */
+export const MAX_PROGRESS_POINTS = 3;
+
+/**
+ * The latest points of a running task's work record, masked as the record is
+ * on the task screen: what it finished (`done`), or, from a bot that has not
+ * written any yet, its decisions. Newest last.
+ */
+export function workRecordProgress(record: PersonalTaskWorkRecord | null | undefined): {
+  readonly points: ReadonlyArray<string>;
+  readonly pointsKind: DelegationPointsKind;
+  readonly nextStep: string | null;
+} {
+  if (record == null) return { points: [], pointsKind: "done", nextStep: null };
+  const masked = maskedWorkRecord(record);
+  const done = (masked.done ?? []).filter((text) => text.trim().length > 0);
+  const pointsKind = done.length > 0 ? "done" : "decisions";
+  const source = done.length > 0 ? done : masked.decisions.filter((text) => text.trim() !== "");
+  const next = masked.nextStep.trim();
+  return {
+    points: source.slice(-MAX_PROGRESS_POINTS),
+    pointsKind,
+    nextStep: next.length > 0 ? next : null,
+  };
+}
+
+const WORK_RECORD_TOOL = /update[\s_-]*work[\s_-]*record/i;
+
+/**
+ * What tells a running card to re-read its child's work record: `record`
+ * changes when an update_work_record call appears or finishes in the child's
+ * activity (the record is written when the call returns).
+ */
+export function workRecordRefreshKey(entries: ReadonlyArray<WorkLogEntry>): {
+  readonly record: string;
+} {
+  const calls = entries.filter((entry) =>
+    [entry.label, entry.toolTitle, entry.detail, entry.command].some(
+      (text) => text !== undefined && WORK_RECORD_TOOL.test(text),
+    ),
+  );
+  return {
+    record: calls
+      .map((entry) => `${entry.toolCallId ?? entry.id}:${entry.toolLifecycleStatus ?? ""}`)
+      .join("|"),
+  };
+}
 
 /** The latest turn's work entries: an earlier attempt's activity is not this run's progress. */
 function currentTurnEntries(entries: ReadonlyArray<WorkLogEntry>): ReadonlyArray<WorkLogEntry> {
@@ -244,15 +307,23 @@ export function deriveDelegationCard(input: {
   readonly waitingFor?: string | null;
   /** The child's chat has a turn running now: a re-invoked task is plain "Working" again. */
   readonly turnLive?: boolean;
+  /** The child's work record, when the card has it: the source of its progress points. */
+  readonly workRecord?: PersonalTaskWorkRecord | null;
 }): DelegationCardModel {
   const { task } = input;
   const canCancel = !isTerminal(task);
+  const idle = { points: [], pointsKind: "done", nextStep: null } as const;
   switch (task.status) {
     case "running": {
       // The turn ended and a background job will wake the bot: nothing is
       // current, the last turn's steps are all done.
       const background = isTaskWaitingOnBackground(task) && input.turnLive !== true;
-      const recent = currentTurnEntries(input.entries).slice(-MAX_STEPS);
+      const progress = workRecordProgress(input.workRecord);
+      // Points say what got done; the raw rows only fill in while there are
+      // none, then shrink to the one step it is on (or none, beside a next step).
+      const stepCount =
+        progress.points.length === 0 ? MAX_STEPS : progress.nextStep === null ? 1 : 0;
+      const recent = stepCount === 0 ? [] : currentTurnEntries(input.entries).slice(-stepCount);
       const steps = recent.map((entry, index): DelegationStep => ({
         id: entry.id,
         label: input.labelOf(entry),
@@ -266,21 +337,39 @@ export function deriveDelegationCard(input: {
       return {
         tone: "live",
         status: background ? WORKING_IN_BACKGROUND_LABEL : "Working",
+        points: progress.points,
+        pointsKind: progress.pointsKind,
+        nextStep: progress.points.length === 0 ? null : progress.nextStep,
         steps,
         detail: null,
         canCancel,
       };
     }
     case "queued":
-      return { tone: "neutral", status: "Queued", steps: [], detail: null, canCancel };
+      return { tone: "neutral", status: "Queued", ...idle, steps: [], detail: null, canCancel };
     case "waiting_for_user":
-      return { tone: "review", status: "Needs your input", steps: [], detail: null, canCancel };
+      return {
+        tone: "review",
+        status: "Needs your input",
+        ...idle,
+        steps: [],
+        detail: null,
+        canCancel,
+      };
     case "waiting_for_browser":
-      return { tone: "review", status: "Needs the browser", steps: [], detail: null, canCancel };
+      return {
+        tone: "review",
+        status: "Needs the browser",
+        ...idle,
+        steps: [],
+        detail: null,
+        canCancel,
+      };
     case "waiting_for_agent":
       return {
         tone: "neutral",
         status: input.waitingFor ?? taskStatusLabel(task.status),
+        ...idle,
         steps: [],
         detail: null,
         canCancel,
@@ -289,6 +378,7 @@ export function deriveDelegationCard(input: {
       return {
         tone: "review",
         status: taskStatusLabel(task.status),
+        ...idle,
         steps: [],
         detail: plainErrorText(task.errorMessage),
         canCancel,
@@ -297,6 +387,7 @@ export function deriveDelegationCard(input: {
       return {
         tone: "done",
         status: "Done",
+        ...idle,
         steps: [],
         detail: task.result?.summary.trim() || null,
         canCancel,
@@ -306,6 +397,7 @@ export function deriveDelegationCard(input: {
       return {
         tone: "error",
         status: taskStatusLabel(task.status),
+        ...idle,
         steps: [],
         detail: plainErrorText(task.errorMessage) ?? "No reason was reported.",
         canCancel,
@@ -314,6 +406,7 @@ export function deriveDelegationCard(input: {
       return {
         tone: "neutral",
         status: "Cancelled",
+        ...idle,
         steps: [],
         detail: plainErrorText(task.errorMessage),
         canCancel,

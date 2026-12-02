@@ -192,12 +192,18 @@ export const GetTaskResult = Schema.Struct({
   children: Schema.Array(TaskSummary),
   /** Updates sent into the task with steer_task, oldest first. */
   steers: Schema.Array(TaskSteer),
-  /** The task's work record (decisions, evidence, outstanding work, next step), when it has one. */
+  /** The task's work record (done, decisions, evidence, outstanding work, next step), when it has one. */
   workRecord: Schema.optional(Schema.NullOr(PersonalTaskWorkRecord)),
 });
 export type GetTaskResult = typeof GetTaskResult.Type;
 
 export const UpdateWorkRecordInput = Schema.Struct({
+  done: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(6)).annotate({
+      description:
+        "What you finished since your last update, one short line each (under 12 words, e.g. 'Card made full width'). Added to the record; the user sees the latest on the task card while you work.",
+    }),
+  ),
   decisions: Schema.optional(
     Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(6)).annotate({
       description:
@@ -716,7 +722,7 @@ const GetTaskTool = Tool.make("get_task", {
 
 const UpdateWorkRecordTool = Tool.make("update_work_record", {
   description:
-    "Keep this task's work record up to date: the short, durable state that survives a long chat, compaction or restart. Call it when you decide something, find proof, or what is left changes; a few lines, not a report. Decisions and evidence are added; outstanding work and the next step are replaced. A reopened task starts from this record, so write what a colleague would need to carry on. Only for a task you are running (delegated, routine run or reopened); never put passwords, tokens or keys in it. It keeps nothing from a chat that had a site the user marked sensitive open.",
+    "Keep this task's work record up to date: the short, durable state that survives a long chat, compaction or restart. Call it after each milestone (add what you finished to done: the user watches those points on the task card while you work), and when you decide something, find proof, or what is left changes; a few lines, not a report. Done, decisions and evidence are added; outstanding work and the next step are replaced. A reopened task starts from this record, so write what a colleague would need to carry on. Only for a task you are running (delegated, routine run or reopened); never put passwords, tokens or keys in it. It keeps nothing from a chat that had a site the user marked sensitive open.",
   parameters: UpdateWorkRecordInput,
   success: UpdateWorkRecordResult,
   failure: BotsToolFailure,

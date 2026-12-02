@@ -14,6 +14,8 @@ import {
   serverTurnLabel,
   threadIdsWithEndedTasks,
   waitingLabelsByThread,
+  workRecordProgress,
+  workRecordRefreshKey,
 } from "./delegationModel.ts";
 
 const decodeTask = Schema.decodeUnknownSync(PersonalTask);
@@ -260,7 +262,16 @@ describe("deriveDelegationCard", () => {
   it("shows only the status row when the child has no activity yet", () => {
     expect(
       deriveDelegationCard({ task: child({ status: "queued" }), entries: [], labelOf }),
-    ).toEqual({ tone: "neutral", status: "Queued", steps: [], detail: null, canCancel: true });
+    ).toEqual({
+      tone: "neutral",
+      status: "Queued",
+      points: [],
+      pointsKind: "done",
+      nextStep: null,
+      steps: [],
+      detail: null,
+      canCancel: true,
+    });
     expect(
       deriveDelegationCard({ task: child({ status: "running" }), entries: [], labelOf }),
     ).toMatchObject({ status: "Working", steps: [] });
@@ -291,7 +302,16 @@ describe("deriveDelegationCard", () => {
         entries,
         labelOf,
       }),
-    ).toEqual({ tone: "done", status: "Done", steps: [], detail: "PONG", canCancel: false });
+    ).toEqual({
+      tone: "done",
+      status: "Done",
+      points: [],
+      pointsKind: "done",
+      nextStep: null,
+      steps: [],
+      detail: "PONG",
+      canCancel: false,
+    });
     expect(
       deriveDelegationCard({ task: child({ status: "waiting_for_user" }), entries, labelOf }),
     ).toMatchObject({ tone: "review", status: "Needs your input", steps: [] });
@@ -325,6 +345,117 @@ describe("deriveDelegationCard", () => {
         waitingFor: "Waiting on Researcher",
       }),
     ).toMatchObject({ status: "Waiting on Researcher", canCancel: true });
+  });
+});
+
+describe("progress points from the child's work record (1.67.81)", () => {
+  const child = (overrides: Record<string, unknown>) =>
+    task({ taskId: "child", parentTaskId: "root", botId: "bot-developer", ...overrides });
+  const record = (overrides: Record<string, unknown> = {}) =>
+    ({
+      objective: "Ship it",
+      done: [],
+      decisions: [],
+      evidence: [],
+      outstanding: [],
+      nextStep: "",
+      lastStatus: null,
+      lastResult: "",
+      updates: [],
+      updatedAt: "2026-12-02T10:00:00.000Z",
+      ...overrides,
+    }) as never;
+  const entries = [
+    entry("read", { turnId: "turn-1" as never }),
+    entry("search", { turnId: "turn-1" as never }),
+    entry("run", { turnId: "turn-1" as never }),
+  ];
+
+  it("shows the latest three done points and only the step it is on", () => {
+    const card = deriveDelegationCard({
+      task: child({ status: "running" }),
+      entries,
+      labelOf,
+      workRecord: record({
+        done: ["Worktree ready", "Card full width", "Tests pass", "APK built"],
+      }),
+    });
+    expect(card.points).toEqual(["Card full width", "Tests pass", "APK built"]);
+    expect(card.pointsKind).toBe("done");
+    expect(card.nextStep).toBeNull();
+    expect(card.steps).toEqual([{ id: "run", label: "run", state: "current" }]);
+  });
+
+  it("puts the next step in place of the raw step row", () => {
+    const card = deriveDelegationCard({
+      task: child({ status: "running" }),
+      entries,
+      labelOf,
+      workRecord: record({ done: ["Tests pass"], nextStep: " Run the emulator flow " }),
+    });
+    expect(card.points).toEqual(["Tests pass"]);
+    expect(card.nextStep).toBe("Run the emulator flow");
+    expect(card.steps).toEqual([]);
+  });
+
+  it("falls back to decisions, then to the recent steps", () => {
+    const fromDecisions = deriveDelegationCard({
+      task: child({ status: "running" }),
+      entries,
+      labelOf,
+      workRecord: record({ decisions: ["Use slot 2"] }),
+    });
+    expect(fromDecisions.points).toEqual(["Use slot 2"]);
+    expect(fromDecisions.pointsKind).toBe("decisions");
+
+    // A record written before 1.67.81 has no done list at all.
+    const { done: _done, ...old } = record() as unknown as Record<string, unknown>;
+    for (const workRecord of [null, undefined, record(), old as never]) {
+      const card = deriveDelegationCard({
+        task: child({ status: "running" }),
+        entries,
+        labelOf,
+        workRecord,
+      });
+      expect(card.points).toEqual([]);
+      expect(card.nextStep).toBeNull();
+      expect(card.steps.map((step) => step.id)).toEqual(["read", "search", "run"]);
+    }
+  });
+
+  it("masks commands and credentials as the task screen does, and shows no points once it ends", () => {
+    const progress = workRecordProgress(
+      record({ done: ["Logged in with token=abc123secretvalue99"] }),
+    );
+    expect(progress.points[0]).not.toContain("abc123secretvalue99");
+    expect(
+      deriveDelegationCard({
+        task: child({ status: "completed", result: { summary: "Done" } }),
+        entries,
+        labelOf,
+        workRecord: record({ done: ["Tests pass"] }),
+      }).points,
+    ).toEqual([]);
+  });
+
+  it("changes the refresh key only when a work record call appears or finishes", () => {
+    const plain = [entry("read"), entry("run")];
+    const before = workRecordRefreshKey(plain).record;
+    expect(before).toBe("");
+    expect(workRecordRefreshKey([...plain, entry("edit")]).record).toBe(before);
+    const started = workRecordRefreshKey([
+      ...plain,
+      entry("wr", { label: "update work record", toolLifecycleStatus: "inProgress" as never }),
+    ]).record;
+    const finished = workRecordRefreshKey([
+      ...plain,
+      entry("wr", { label: "update work record", toolLifecycleStatus: "completed" as never }),
+    ]).record;
+    expect(started).not.toBe(before);
+    expect(finished).not.toBe(started);
+    expect(
+      workRecordRefreshKey([entry("x", { toolTitle: "mcp__t3-code__update_work_record" })]).record,
+    ).not.toBe("");
   });
 });
 

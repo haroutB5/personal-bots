@@ -77,17 +77,17 @@ NodeTest.test("a feature change blocks its own flows plus the core", () => {
         `${SRC}chat/cards/DelegationCard.tsx`,
         "packages/personal-client/src/conversation/delegationModel.ts",
       ],
-      [14],
+      [14, 16],
     ],
     [[`${SRC}chat/AttachSheet.tsx`], [3, 2]],
     [[`${SRC}chat/Composer.tsx`], [7, 9, 3, 2]],
     // The list scrolls a pending card into view (flows 10 and 12), so it is every chat flow.
-    [[`${SRC}chat/MessageList.tsx`], [7, 9, 3, 2, 10, 11, 13, 12, 14]],
-    [[`${SRC}chat/jumpToLatest.ts`], [7, 9, 3, 2, 10, 11, 13, 12, 14]],
+    [[`${SRC}chat/MessageList.tsx`], [7, 9, 3, 2, 10, 11, 13, 12, 14, 16]],
+    [[`${SRC}chat/jumpToLatest.ts`], [7, 9, 3, 2, 10, 11, 13, 12, 14, 16]],
     [[`${SRC}tasks/TasksScreen.tsx`], [5, 4]],
     [[`${SRC}notifications/pushController.ts`], [5, 6]],
-    [[`${SRC}chat/useChatCards.ts`], [10, 7, 9, 3, 2, 11, 13, 12, 14, 4]],
-    [[`${SRC}chat/chatModel.ts`], [7, 9, 3, 2, 10, 11, 13, 12, 14]],
+    [[`${SRC}chat/useChatCards.ts`], [10, 7, 9, 3, 2, 11, 13, 12, 14, 4, 16]],
+    [[`${SRC}chat/chatModel.ts`], [7, 9, 3, 2, 10, 11, 13, 12, 14, 16]],
     [[`${SRC}shell/BotsScreen.tsx`], [6, 10, 7, 9, 3, 2, 11, 13, 12, 14]],
     [[`${SRC}settings/MemoryScreen.tsx`], []],
   ];
@@ -177,13 +177,13 @@ NodeTest.test(
   () => {
     const { entries } = flowOrder(driveParts(DRIVE).get("flows"));
     NodeAssert.ok(entries.length >= FLOWS.length);
-    // Take the last flow (15) out of the base: the head adds it (and its method).
-    const without15 = DRIVE.replace(/, \(15, "computer-zoom-landscape", self\.f15\)/, "").replace(
-      /\n    def f15\(self\):[\s\S]*?(?=\n    def )/,
+    // Take the last flow (16) out of the base: the head adds it (and its method).
+    const without16 = DRIVE.replace(/, \(16, "delegation-card-progress", self\.f16\)/, "").replace(
+      /\n    def f16\(self\):[\s\S]*?(?=\n    def )/,
       "",
     );
-    NodeAssert.notEqual(without15, DRIVE);
-    NodeAssert.deepEqual(driveFlows(without15, DRIVE).flows, [15]);
+    NodeAssert.notEqual(without16, DRIVE);
+    NodeAssert.deepEqual(driveFlows(without16, DRIVE).flows, [16]);
     // A change to flows() outside the order list is shared.
     const loop = DRIVE.replace("seed_secs = 0\n", "seed_secs = 0.0\n");
     NodeAssert.notEqual(loop, DRIVE);

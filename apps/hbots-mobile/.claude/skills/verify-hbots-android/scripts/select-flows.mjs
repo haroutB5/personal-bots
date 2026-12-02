@@ -7,7 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-export const FLOWS = [1, 7, 9, 3, 2, 5, 4, 6, 8, 10, 11, 12, 13, 14, 15];
+export const FLOWS = [1, 7, 9, 3, 2, 5, 4, 6, 8, 10, 11, 12, 13, 14, 15, 16];
 /** drive.py's F10_FILLERS. */
 export const F10_FILLERS = [1, 7, 9, 3, 2, 11, 13, 12];
 export const CORE = [1, 8];
@@ -19,10 +19,10 @@ const PC = "packages/personal-client/src/";
 const SERVER = "apps/server/src/";
 
 // Chat flows: everything that opens a chat and reads it.
-const CHAT = [7, 9, 3, 2, 10, 12, 14];
+const CHAT = [7, 9, 3, 2, 10, 12, 14, 16];
 const ROWS = [6, 10, 14]; // what a Chats row says: reply preview, Needs approval, Working in background
 const TASKS = [5, 4, 8];
-const CARDS = [10, 12, 14, 4];
+const CARDS = [10, 12, 14, 4, 16];
 
 // [pattern, flows, why]. A string ending in "/" is a prefix, other strings are exact paths,
 // a RegExp is tested against the whole path. The first matching row wins, so specific rows
@@ -59,7 +59,7 @@ export const RULES = [
     "secret card",
   ],
   [new RegExp(`^${SRC}chat/(secretOutcome)`), [12], "secret card outcome"],
-  [new RegExp(`^${SRC}chat/cards/DelegationCard`), [14], "delegation card"],
+  [new RegExp(`^${SRC}chat/cards/DelegationCard`), [14, 16], "delegation card"],
   [new RegExp(`^${SRC}chat/cards/QuestionCard|^${SRC}chat/ChoiceButtons`), [4, 8], "question card"],
   [
     new RegExp(`^${SRC}chat/cards/(registry|cardKinds|types|cardStyles)|^${SRC}chat/useChatCards`),
@@ -125,7 +125,7 @@ export const RULES = [
   // personal-client.
   [`${PC}bots/`, [5, ...ROWS], "bot summaries (row status, presence)"],
   [new RegExp(`^${PC}conversation/toolApprovalCards`), [10], "tool approval cards"],
-  [new RegExp(`^${PC}conversation/delegationModel`), [14], "delegation model"],
+  [new RegExp(`^${PC}conversation/delegationModel`), [14, 16], "delegation model"],
   [`${PC}conversation/`, CHAT, "the conversation model"],
   [`${PC}work/`, TASKS, "the Work timeline"],
   [`${PC}connections/`, [13], "connections"],
@@ -141,7 +141,7 @@ export const RULES = [
     [5, 6],
     "server push and presence",
   ],
-  [new RegExp(`^${SERVER}personal/(tasks|delegat)`), [14], "server tasks"],
+  [new RegExp(`^${SERVER}personal/(tasks|delegat)`), [14, 16], "server tasks"],
   [`${SERVER}assets/`, [2], "server attachments"],
   [`${SERVER}`, [], "server code no flow targets (core and gates)"],
   [/^packages\/contracts\//, ALL, "the shared contracts"],
@@ -188,9 +188,10 @@ export const DRIVE_METHODS = {
   f13_find: [13],
   f13_scroll_to: [13],
   f13: [13],
-  f14_open_lead: [14],
+  f14_open_lead: [14, 16],
   f14: [14],
   f15: [15],
+  f16: [16],
   // The offline-draft probe is not a verification flow.
   attach_three: [],
   draft_state: [],

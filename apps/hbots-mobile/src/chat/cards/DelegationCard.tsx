@@ -1,10 +1,13 @@
 import type { PersonalTask } from "@t3tools/contracts";
 import { workEntriesFromActivities } from "@hbots/personal-client/feed/chatFeed";
-import { taskCardBotLine } from "@hbots/personal-client/bots/botSummaries";
-import { deriveDelegationCard } from "@hbots/personal-client/conversation/delegationModel";
+import { delegationCardBotLine } from "@hbots/personal-client/bots/botSummaries";
+import {
+  deriveDelegationCard,
+  workRecordRefreshKey,
+} from "@hbots/personal-client/conversation/delegationModel";
 import { hidesBotPreviews } from "@hbots/personal-client/conversation/previewPrivacy";
 import { IconChevronRight } from "../../ui/icons";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { useThreadDetailView, useThreadRef } from "../chatEnvironment";
@@ -13,6 +16,9 @@ import { tokens } from "../../shell/tokens";
 import { cardStyles } from "./cardStyles";
 import type { CardContext } from "./types";
 import { WorkRecordCard } from "./WorkRecordCard";
+
+/** While the child runs, its record is re-read this often. */
+const RECORD_REFRESH_MS = 20_000;
 
 const TONE_COLOR: Record<string, string> = {
   neutral: tokens.textTertiary,
@@ -44,14 +50,33 @@ export function DelegationCard({
   const cancel = context.native.client.useAtomCommand(context.native.bots.personalTasksCancel, {
     reportFailure: false,
   });
+  // A running child's work record carries its progress points, so the card
+  // reads it while the child runs, not only when the record is opened.
+  const watchRecord = task.status === "running" && !hidden;
   const detail = context.native.bots.usePersonalTaskDetail(
     context.environmentId,
-    expanded ? task.taskId : null,
+    expanded || watchRecord ? task.taskId : null,
   );
   const entries = useMemo(
     () => (childThread === null ? [] : workEntriesFromActivities(childThread.activities)),
     [childThread],
   );
+  const recordKey = useMemo(() => workRecordRefreshKey(entries).record, [entries]);
+  const refresh = detail.refresh;
+  // Re-read at once when the child's update_work_record call shows up or
+  // finishes, and every 20 s while it runs: a call the card cannot see (a
+  // provider that reports no tool rows) still reaches it.
+  const seenKey = useRef(recordKey);
+  useEffect(() => {
+    if (!watchRecord || seenKey.current === recordKey) return;
+    seenKey.current = recordKey;
+    refresh();
+  }, [watchRecord, recordKey, refresh]);
+  useEffect(() => {
+    if (!watchRecord) return;
+    const timer = setInterval(refresh, RECORD_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [watchRecord, refresh]);
   const derived = deriveDelegationCard({
     task,
     entries,
@@ -62,16 +87,19 @@ export function DelegationCard({
       (childThread.latestTurn?.state === "running" ||
         childThread.session?.status === "running" ||
         childThread.session?.status === "starting"),
+    workRecord: watchRecord ? detail.data?.workRecord : null,
   });
   const card = hidden
     ? {
         ...derived,
+        points: [],
+        nextStep: null,
         steps: [],
         detail: derived.detail === null ? null : "Previews are hidden for this bot.",
       }
     : derived;
   const name = bot?.name ?? "Deleted bot";
-  const modelLabel = taskCardBotLine(bot, context.providers);
+  const modelLabel = delegationCardBotLine(bot, context.providers);
   const openChat = () => {
     if (task.threadId !== null) context.onOpenChat(task.botId, task.threadId);
   };
@@ -108,32 +136,15 @@ export function DelegationCard({
           <View style={styles.missingAvatar} />
         )}
         <View style={styles.headerText}>
-          <Text style={styles.name} numberOfLines={1}>
+          <Text style={styles.name} numberOfLines={2}>
             {name}
           </Text>
           {modelLabel !== null ? (
-            <Text style={styles.model} numberOfLines={1}>
+            <Text style={styles.model} numberOfLines={2}>
               {modelLabel}
             </Text>
           ) : null}
         </View>
-        {card.canCancel ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ disabled: cancelling, busy: cancelling }}
-            disabled={cancelling}
-            onPress={() => void onCancel()}
-            style={({ pressed }) => [
-              styles.cancel,
-              cancelling ? cardStyles.buttonDisabled : null,
-              pressed ? cardStyles.pressed : null,
-            ]}
-          >
-            <Text style={styles.cancelText}>
-              {task.status === "running" ? "Interrupt" : "Cancel"}
-            </Text>
-          </Pressable>
-        ) : null}
         {task.threadId !== null ? (
           <IconChevronRight size={18} color={tokens.textTertiary} strokeWidth={2} />
         ) : null}
@@ -147,6 +158,30 @@ export function DelegationCard({
           {card.status}
         </Text>
       </View>
+
+      {card.points.length > 0 ? (
+        <View style={styles.points}>
+          <Text style={styles.pointsLabel}>
+            {card.pointsKind === "done" ? "Done so far" : "Progress notes"}
+          </Text>
+          {card.points.map((point) => (
+            <View key={point} style={styles.point}>
+              <View style={styles.pointMark} />
+              <Text style={styles.pointText} numberOfLines={2}>
+                {point}
+              </Text>
+            </View>
+          ))}
+          {card.nextStep !== null ? (
+            <View style={styles.point} accessibilityLabel={`Next: ${card.nextStep}`}>
+              <View style={[styles.pointMark, styles.nextMark]} />
+              <Text style={styles.nextText} numberOfLines={2}>
+                Next: {card.nextStep}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
 
       {card.steps.length > 0 ? (
         <View style={styles.steps} accessibilityLabel="Recent steps">
@@ -178,14 +213,33 @@ export function DelegationCard({
 
       {error !== null ? <Text style={cardStyles.error}>{error}</Text> : null}
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        onPress={() => setExpanded((value) => !value)}
-        style={({ pressed }) => [styles.workToggle, pressed ? cardStyles.pressed : null]}
-      >
-        <Text style={styles.workToggleText}>{expanded ? "Hide work record" : "Work record"}</Text>
-      </Pressable>
+      <View style={styles.footer}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          onPress={() => setExpanded((value) => !value)}
+          style={({ pressed }) => [styles.workToggle, pressed ? cardStyles.pressed : null]}
+        >
+          <Text style={styles.workToggleText}>{expanded ? "Hide work record" : "Work record"}</Text>
+        </Pressable>
+        {card.canCancel ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: cancelling, busy: cancelling }}
+            disabled={cancelling}
+            onPress={() => void onCancel()}
+            style={({ pressed }) => [
+              styles.cancel,
+              cancelling ? cardStyles.buttonDisabled : null,
+              pressed ? cardStyles.pressed : null,
+            ]}
+          >
+            <Text style={styles.cancelText}>
+              {task.status === "running" ? "Interrupt" : "Cancel"}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
       {expanded ? (
         detail.data?.workRecord != null ? (
           <WorkRecordCard record={detail.data.workRecord} defaultOpen />
@@ -200,10 +254,11 @@ export function DelegationCard({
 }
 
 const styles = StyleSheet.create({
+  // The list already pads 16 on each side: the card takes the full row, so
+  // the name and the model line are never squeezed (1.67.81).
   card: {
-    marginHorizontal: 16,
-    maxWidth: "94%",
-    alignSelf: "flex-start",
+    marginHorizontal: 0,
+    alignSelf: "stretch",
   },
   header: {
     flexDirection: "row",
@@ -232,13 +287,62 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   cancel: {
-    minHeight: 36,
-    borderRadius: 18,
+    minHeight: 40,
+    minWidth: 96,
+    alignItems: "center",
+    borderRadius: 20,
     borderWidth: 1,
     borderColor: tokens.border,
     backgroundColor: tokens.surface,
     paddingHorizontal: 12,
     justifyContent: "center",
+  },
+  footer: {
+    marginTop: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  points: {
+    marginTop: 10,
+    gap: 6,
+  },
+  pointsLabel: {
+    color: tokens.textSecondary,
+    fontSize: 12,
+    fontWeight: "600",
+    letterSpacing: 0.4,
+    textTransform: "uppercase",
+  },
+  point: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+  },
+  pointMark: {
+    marginTop: 6,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: tokens.working,
+  },
+  nextMark: {
+    backgroundColor: "transparent",
+    borderWidth: 1.5,
+    borderColor: tokens.textSecondary,
+  },
+  pointText: {
+    flex: 1,
+    color: tokens.text,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  nextText: {
+    flex: 1,
+    color: tokens.textSecondary,
+    fontSize: 14,
+    lineHeight: 20,
   },
   cancelText: {
     color: tokens.text,
@@ -295,8 +399,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   workToggle: {
-    marginTop: 10,
-    minHeight: 36,
+    minHeight: 40,
     justifyContent: "center",
   },
   workToggleText: {

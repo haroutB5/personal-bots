@@ -18,7 +18,7 @@ import {
   fallbackNoteLabel,
   splitModelMarker,
 } from "./botModelLabel.ts";
-import { taskCardBotLine } from "./botSummaries.ts";
+import { delegationCardBotLine, taskCardBotLine } from "./botSummaries.ts";
 
 const select = (id: string, options: ReadonlyArray<readonly [string, string]>) => ({
   id,
@@ -306,6 +306,14 @@ describe("a bot on its fallback model", () => {
   it("marks the task card's bot line too", () => {
     expect(taskCardBotLine(onFallback(), providers)).toBe("Sonnet 5.5 · H · fallback");
     expect(taskCardBotLine(atHome, providers)).toBe("GPT-6 Astra · M");
+  });
+
+  it("names provider, model and effort in words on the delegation card (1.67.81)", () => {
+    expect(delegationCardBotLine(atHome, providers)).toBe("Codex · GPT-6 Astra · Medium effort");
+    expect(delegationCardBotLine(onFallback(), providers)).toBe(
+      "Claude Code · Sonnet 5.5 · High effort · fallback",
+    );
+    expect(delegationCardBotLine(null, providers)).toBeNull();
   });
 
   it("leaves the time out when the provider gave no reset", () => {

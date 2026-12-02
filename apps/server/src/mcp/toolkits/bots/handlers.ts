@@ -828,6 +828,7 @@ const make = Effect.gen(function* () {
           .updateWorkRecord({
             taskId: task.value.taskId,
             patch: {
+              ...(input.done === undefined ? {} : { done: input.done }),
               ...(input.decisions === undefined ? {} : { decisions: input.decisions }),
               ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
               ...(input.outstanding === undefined ? {} : { outstanding: input.outstanding }),

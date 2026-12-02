@@ -259,6 +259,9 @@ export function maskedWorkRecord(record: PersonalTaskWorkRecord): PersonalTaskWo
   return {
     ...record,
     objective: maskCommandText(record.objective),
+    ...(record.done === undefined
+      ? {}
+      : { done: record.done.map((item) => maskCommandText(item)) }),
     decisions: record.decisions.map((decision) => maskCommandText(decision)),
     evidence: record.evidence.map((item) => ({
       label: maskCommandText(item.label),
@@ -277,6 +280,7 @@ export function maskedWorkRecord(record: PersonalTaskWorkRecord): PersonalTaskWo
 /** Whether the record holds anything the bot or the server added beyond the objective. */
 export function workRecordIsEmpty(record: PersonalTaskWorkRecord): boolean {
   return (
+    (record.done ?? []).length === 0 &&
     record.decisions.length === 0 &&
     record.evidence.length === 0 &&
     record.outstanding.length === 0 &&

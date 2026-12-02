@@ -13,6 +13,9 @@ import { looksLikeSecret, redactSecrets } from "../secretText.ts";
 
 export const WORK_RECORD_LIMITS = {
   objective: 600,
+  /** One finished point: short, it is read on a phone card. */
+  doneItem: 160,
+  done: 12,
   decision: 300,
   decisions: 12,
   evidenceLabel: 80,
@@ -55,6 +58,7 @@ const safe = (text: string, max: number): string => {
 
 export const emptyWorkRecord = (objective: string, nowIso: string): PersonalTaskWorkRecord => ({
   objective: safe(objective, WORK_RECORD_LIMITS.objective),
+  done: [],
   decisions: [],
   evidence: [],
   outstanding: [],
@@ -65,9 +69,10 @@ export const emptyWorkRecord = (objective: string, nowIso: string): PersonalTask
   updatedAt: nowIso,
 });
 
-/** What a bot may change: decisions and evidence are added to, outstanding and nextStep replaced. */
+/** What a bot may change: done, decisions and evidence are added to, outstanding and nextStep replaced. */
 export interface WorkRecordPatch {
   readonly objective?: string | undefined;
+  readonly done?: ReadonlyArray<string> | undefined;
   readonly decisions?: ReadonlyArray<string> | undefined;
   readonly evidence?: ReadonlyArray<{ readonly label: string; readonly ref: string }> | undefined;
   readonly outstanding?: ReadonlyArray<string> | undefined;
@@ -97,6 +102,9 @@ export function applyWorkRecordPatch(
   nowIso: string,
 ): PersonalTaskWorkRecord {
   const L = WORK_RECORD_LIMITS;
+  const done = (patch.done ?? [])
+    .map((text) => safe(text, L.doneItem))
+    .filter((text) => text.length > 0);
   const decisions = (patch.decisions ?? [])
     .map((text) => safe(text, L.decision))
     .filter((text) => text.length > 0);
@@ -111,6 +119,7 @@ export function applyWorkRecordPatch(
     ...record,
     objective:
       patch.objective === undefined ? record.objective : safe(patch.objective, L.objective),
+    done: addDistinct(record.done ?? [], done, dedupeKey, L.done),
     decisions: addDistinct(record.decisions, decisions, dedupeKey, L.decisions),
     evidence: addDistinct(record.evidence, evidence, (item) => item.ref, L.evidence),
     outstanding:
@@ -187,6 +196,7 @@ export function recordSteer(
 
 /** Whether the record says anything beyond the objective the task was handed. */
 export const workRecordHasContent = (record: PersonalTaskWorkRecord): boolean =>
+  (record.done ?? []).length > 0 ||
   record.decisions.length > 0 ||
   record.evidence.length > 0 ||
   record.outstanding.length > 0 ||
@@ -214,6 +224,8 @@ export const WORK_RECORD_APP_GROUP =
  */
 export function renderWorkRecord(record: PersonalTaskWorkRecord): string {
   const bot: Array<string> = [];
+  const done = record.done ?? [];
+  if (done.length > 0) bot.push("Done so far:", ...done.map((text) => `- ${text}`));
   if (record.decisions.length > 0) {
     bot.push("Decisions:", ...record.decisions.map((text) => `- ${text}`));
   }

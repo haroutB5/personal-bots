@@ -51,6 +51,9 @@
 //   BGSTART  starts a background command the way the real CLI reports one (a task_started frame, task
 //     bg-fake) and ends the turn with it still running, so the server's roster lists live background work.
 //   BGEND  ends that command (a task_notification frame) and answers.
+//   WRPROGRESS<n>  a delegated task's progress (1.67.81): shows an update_work_record tool call the way the
+//     real CLI does, makes that call (three done points and a next step), then keeps the turn live for n
+//     seconds before it answers, so the task card shows the points while the task still runs.
 //   CTXSETTINGS  reports the context caps this session was started with (1.66.80): the --settings
 //     autoCompactWindow and bashOutputMaxChars, and CLAUDE_CODE_SUBAGENT_MODEL from its environment.
 //   AUTOCOMPACT  does what the real CLI does when the context passes its auto-compact threshold, when
@@ -730,6 +733,63 @@ lines.on("line", async (line) => {
     log(reply);
     assistant(reply);
     finish(reply, false);
+    return;
+  }
+  const wrProgress = /WRPROGRESS(\d+)/.exec(ownerText);
+  if (wrProgress && !/MCP(?:TOOL|ONCE) /.test(ownerText)) {
+    const args = {
+      done: ["Card made full width", "Header names provider and effort", "Unit tests pass"],
+      nextStep: "Run the emulator flow",
+    };
+    const toolId = `toolu_${NodeCrypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
+    const toolMessage = `msg_${NodeCrypto.randomUUID()}`;
+    startAssistantMessage(toolMessage);
+    out({
+      type: "assistant",
+      session_id: sessionId,
+      uuid: NodeCrypto.randomUUID(),
+      parent_tool_use_id: null,
+      message: {
+        id: toolMessage,
+        type: "message",
+        role: "assistant",
+        model: "claude-sonnet-5-5",
+        content: [
+          { type: "tool_use", id: toolId, name: "mcp__t3-code__update_work_record", input: args },
+        ],
+        stop_reason: "tool_use",
+        usage: { input_tokens: 10, output_tokens: 5 },
+      },
+    });
+    let outcome;
+    try {
+      const result = await mcpCall("update_work_record", args);
+      outcome = result?.error !== undefined || result?.result?.isError === true ? "refused" : "ok";
+      log(
+        `wrprogress ${outcome} ${JSON.stringify(result?.result ?? result?.error ?? result).slice(0, 300)}`,
+      );
+    } catch (err) {
+      outcome = "failed";
+      log(`wrprogress failed ${err}`);
+    }
+    out({
+      type: "user",
+      session_id: sessionId,
+      uuid: NodeCrypto.randomUUID(),
+      parent_tool_use_id: null,
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: toolId, content: outcome, is_error: false }],
+      },
+    });
+    setTimeout(
+      () => {
+        const reply = `WRPROGRESS ${outcome}`;
+        assistant(reply);
+        finish(reply, false);
+      },
+      Number(wrProgress[1]) * 1000,
+    );
     return;
   }
   if (text.includes("BGEND") && !/MCP(?:TOOL|ONCE) /.test(text)) {

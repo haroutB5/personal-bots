@@ -58,6 +58,46 @@ describe("a task's work record", () => {
     expect(applyWorkRecordPatch(second, { outstanding: [] }, LATER).outstanding).toEqual([]);
   });
 
+  it("adds what the bot finished, once each, short and newest last (1.67.81)", () => {
+    const first = applyWorkRecordPatch(
+      emptyWorkRecord("o", AT),
+      { done: ["Card made full width", "  "] },
+      AT,
+    );
+    expect(first.done).toEqual(["Card made full width"]);
+    expect(workRecordHasContent(first)).toBe(true);
+    const second = applyWorkRecordPatch(
+      first,
+      { done: ["card made full width", "Tests pass", "x".repeat(400)] },
+      LATER,
+    );
+    expect(second.done?.slice(0, 2)).toEqual(["Card made full width", "Tests pass"]);
+    expect(second.done?.[2]?.length).toBe(WORK_RECORD_LIMITS.doneItem);
+    const many = applyWorkRecordPatch(
+      emptyWorkRecord("o", AT),
+      { done: Array.from({ length: 6 }, (_, index) => `step ${index}`) },
+      AT,
+    );
+    const more = applyWorkRecordPatch(
+      many,
+      { done: Array.from({ length: 10 }, (_, index) => `later ${index}`) },
+      AT,
+    );
+    expect(more.done).toHaveLength(WORK_RECORD_LIMITS.done);
+    expect(more.done?.at(-1)).toBe("later 9");
+    // A record saved before 1.67.81 has no list; a patch without done keeps it absent-safe.
+    const { done: _done, ...old } = emptyWorkRecord("o", AT);
+    expect(applyWorkRecordPatch(old, { decisions: ["d"] }, AT).done).toEqual([]);
+    expect(applyWorkRecordPatch(old, { done: ["Built"] }, AT).done).toEqual(["Built"]);
+    expect(
+      applyWorkRecordPatch(old, { done: ["token sk-live-abcdefghijklmnopqrstuvwx"] }, AT).done?.[0],
+    ).not.toContain("abcdefghijklmnopqrstuvwx");
+    expect(renderWorkRecord(second)).toContain(
+      "Done so far:\n- Card made full width\n- Tests pass",
+    );
+    expect(renderWorkRecord(old)).not.toContain("Done so far");
+  });
+
   it("stays small: texts are clipped and the oldest entries go first", () => {
     const L = WORK_RECORD_LIMITS;
     const many = Array.from({ length: 20 }, (_, i) => `Decision ${i} ${"x".repeat(500)}`);

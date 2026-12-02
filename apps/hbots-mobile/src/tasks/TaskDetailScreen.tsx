@@ -68,6 +68,16 @@ function WorkRecordCard({ record }: { readonly record: PersonalTaskWorkRecord })
               </Text>
             </View>
           ) : null}
+          {(record.done ?? []).length > 0 ? (
+            <View>
+              <SectionLabel>Done so far</SectionLabel>
+              {(record.done ?? []).map((item) => (
+                <Text key={item} style={styles.bodyText} maxFontSizeMultiplier={1.6}>
+                  · {item}
+                </Text>
+              ))}
+            </View>
+          ) : null}
           {record.outstanding.length > 0 ? (
             <View>
               <SectionLabel>Left to do</SectionLabel>
