@@ -1694,6 +1694,18 @@ def run_all(r, a):
         r.probe_offline_draft()
         json.dump({"version": r.version, "probe": a.probe, "flows_seconds": round(time.time() - t), "setup_reason": "", "results": []}, open(f"{r.ev}/drive.json", "w"), indent=1)
         return 0
+    if a.probe == "battery":
+        from batteryprobe import Battery  # noqa: E402
+
+        t = time.time()
+        try:
+            Battery(r).run()
+        except Exception as e:
+            r.note(f"PROBE FAILED: {type(e).__name__}: {e}")
+            r.save_diag("probe-fail")
+            return 1
+        json.dump({"version": r.version, "probe": a.probe, "flows_seconds": round(time.time() - t), "setup_reason": "", "results": []}, open(f"{r.ev}/drive.json", "w"), indent=1)
+        return 0
     if a.probe == "chat-perf":
         from perfprobe import ChatPerf  # noqa: E402
 
