@@ -1482,6 +1482,12 @@ class Run:
         model = next((n for n in s.find(text=r".+ · .+") if inside(n) and n is not name), None)
         stop = next((n for n in s.find(text=r"Interrupt") if inside(n)), None)
         toggle = next((n for n in s.find(text=r"Work record") if inside(n)), None)
+        # The button itself, not its label: the smallest clickable node around the "Interrupt" text.
+        button = None
+        if stop:
+            button = min((n for n in s.nodes if n.clickable and holds(n, stop) and n is not opener),
+                         key=lambda n: (n.box[2] - n.box[0]) * (n.box[3] - n.box[1]), default=None)
+            stop = button or stop
         working = next((n for n in s.find(text=r"Working") if inside(n)), None)
         if not (name and model and stop and toggle and working):
             return "FAIL", (f"card parts missing: name {bool(name)}, model line {bool(model)}, Interrupt {bool(stop)}, "
@@ -1495,6 +1501,8 @@ class Run:
             problems.append(f"card is {width:.0%} of the screen")
         if model_w < 120:
             problems.append(f"model line squeezed to {model_w:.0f} dp")
+        if button is not None and stop_h < 36:
+            problems.append(f"Interrupt is only {stop_h:.0f} dp tall")
         if stop.box[1] < model.box[3]:
             problems.append("Interrupt is still beside the header")
         if not (abs(stop.center[1] - toggle.center[1]) < 12 * dp):
@@ -1509,7 +1517,7 @@ class Run:
             return "FAIL", "after Interrupt the card still shows its points or the Interrupt button"
         self.leave_chat()
         return "PASS", (f"card {width:.0%} of the screen wide ({(cr - cl) / dp:.0f} dp); name {name.text!r} {name_w:.0f} dp; model line {model.text!r} {model_w:.0f} dp; "
-                        f"Done so far {list(points)} + 'Next: Run the emulator flow' while Working; Interrupt {stop_w:.0f}x{stop_h:.0f} dp in the footer "
+                        f"Done so far {list(points)} + 'Next: Run the emulator flow' while Working; Interrupt {'button' if button else 'label'} {stop_w:.0f}x{stop_h:.0f} dp in the footer "
                         f"beside Work record, below the header; Interrupt cleared the points; device {night}; {size}")
 
     def flows(self):
