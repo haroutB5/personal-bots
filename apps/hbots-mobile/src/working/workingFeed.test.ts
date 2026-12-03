@@ -132,6 +132,26 @@ describe("createWorkingPublisher", () => {
     expect(calls).toEqual(["set:Juno", "set:Juno"]);
   });
 
+  it("refresh sends the newest feed once, even after a reset or when unchanged", () => {
+    const { calls, publisher } = setup();
+    publisher.update(juno);
+    publisher.reset();
+    publisher.refresh(juno);
+    publisher.refresh(both);
+    // The change was sent by refresh, so an update with the same feed sends nothing more.
+    publisher.update(both);
+    expect(calls).toEqual(["set:Juno", "set:Juno", "set:Juno,Atlas"]);
+  });
+
+  it("refresh clears an ended run once and keeps the current feed while the read is not ready", () => {
+    const { calls, publisher } = setup();
+    publisher.update(juno);
+    publisher.refresh(null);
+    publisher.refresh([]);
+    publisher.refresh([]);
+    expect(calls).toEqual(["set:Juno", "set:Juno", "clear"]);
+  });
+
   it("keys on id, name and note", () => {
     expect(feedKey(juno)).not.toBe(feedKey([{ ...juno[0]!, note: "x" }]));
   });

@@ -22,6 +22,7 @@ object PushIngest {
         return
       }
     }
+    if (payload.kind in DONE_KINDS && payload.botId.isNotEmpty()) WorkingController.botDone(context, payload.botId)
     val policy = PolicyStore.read(context)
     val content = if (wantsContent(policy, payload)) {
       (ContentFetcher.fetch(http, payload) as? FetchOutcome.Found)?.content
@@ -35,6 +36,9 @@ object PushIngest {
     PendingStore.putPlan(plan)
     NotificationSender.post(context, plan)
   }
+
+  /** Pushes that mean the bot's run ended: a "bots working" notice the app stopped updating drops the bot. */
+  private val DONE_KINDS = setOf(PushKind.CHAT_REPLY, PushKind.TASK, PushKind.FAILURE)
 
   /** A fetch that could not be shown is a fetch that did not need to happen. */
   internal fun wantsContent(policy: NotifyPolicy, payload: PushPayload): Boolean {

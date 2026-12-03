@@ -119,9 +119,26 @@ object WorkingController {
     handler.post { run(app, gate.update(System.currentTimeMillis(), bots)) }
   }
 
+  /** Always removes the notice, also one an earlier process left that this gate never saw. */
   fun clear(context: Context) {
     val app = context.applicationContext
-    handler.post { run(app, gate.clear()) }
+    handler.post {
+      gate.clear()
+      cancelTimer()
+      WorkingNotification.cancel(app)
+    }
+  }
+
+  /** The app is on screen: see [WorkingGate.attach]. */
+  fun attach(context: Context) {
+    val app = context.applicationContext
+    handler.post { run(app, gate.attach()) }
+  }
+
+  /** A push says this bot finished: see [WorkingGate.botDone]. */
+  fun botDone(context: Context, botId: String) {
+    val app = context.applicationContext
+    handler.post { run(app, gate.botDone(System.currentTimeMillis(), botId)) }
   }
 
   /** The app closed its socket behind another app: keep the notice, marked not live, for longer. */

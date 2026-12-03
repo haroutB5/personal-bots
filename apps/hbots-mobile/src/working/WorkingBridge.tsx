@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { AppState } from "react-native";
 
 import { nativeNotify } from "../notifications/nativeNotify";
+import { androidPerfOptimizationOn } from "../perfFlags";
 import type { NativePersonal } from "../personal/nativePersonalClient";
 import {
   buildWorkingFeed,
@@ -43,19 +44,42 @@ export function WorkingBridge({ native }: { readonly native: NativePersonal }) {
     [view],
   );
 
+  const latestFeed = useRef(feed);
   useEffect(() => {
+    latestFeed.current = feed;
     publisher.current?.update(feed);
   }, [feed]);
 
   useEffect(() => {
-    // Only while connected: back from the background the last list may be minutes old, and the
-    // fresh one replaces a detached notice as soon as it arrives.
+    const suspendOn = () => androidPerfOptimizationOn("android-background-suspend");
+    // With android-background-suspend, only while connected: back from the background the last list
+    // may be minutes old. The list is sent again even if unchanged, so it replaces the not-live notice.
     const heartbeat = () => {
-      if (native.readConnection().connected) publisher.current?.heartbeat();
+      if (!suspendOn()) {
+        publisher.current?.heartbeat();
+        return;
+      }
+      if (native.readConnection().connected) publisher.current?.refresh(latestFeed.current);
     };
+    // On screen: a notice marked not live, or one a killed process left, goes at once; the live list
+    // follows as soon as the app has one.
+    const attach = () => {
+      if (!suspendOn()) {
+        heartbeat();
+        return;
+      }
+      try {
+        nativeNotify?.attachWorking?.();
+      } catch (cause) {
+        console.warn("Could not refresh the working notification.", cause);
+      }
+      publisher.current?.reset();
+      heartbeat();
+    };
+    if (suspendOn() && AppState.currentState === "active") attach();
     const timer = setInterval(heartbeat, HEARTBEAT_MS);
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") heartbeat();
+      if (state === "active") attach();
     });
     return () => {
       clearInterval(timer);

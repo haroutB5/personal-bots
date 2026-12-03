@@ -66,6 +66,36 @@ class WorkingGate(private val minGapMs: Long = MIN_GAP_MS) {
     return WorkingDecision.Post(bots, startedAt, detached = true)
   }
 
+  /**
+   * A push says this bot finished (a reply, a task, a failure). A detached notice drops it, as the app
+   * is not there to; a process that has posted nothing clears whatever an earlier process left.
+   */
+  @Synchronized
+  fun botDone(now: Long, botId: String): WorkingDecision {
+    if (lastPostAt == null) return WorkingDecision.Clear
+    if (!detached) return WorkingDecision.Nothing
+    val rest = (pending ?: shown).filter { it.botId != botId }
+    if (rest.isEmpty()) {
+      reset()
+      return WorkingDecision.Clear
+    }
+    lastPostAt = now
+    shown = rest
+    pending = null
+    return WorkingDecision.Post(rest, startedAt, detached = true)
+  }
+
+  /**
+   * The app is on screen again. A detached notice, or one an earlier process left, is removed; the app
+   * sends the live list as soon as it has one. A live notice stays.
+   */
+  @Synchronized
+  fun attach(): WorkingDecision {
+    if (lastPostAt != null && !detached) return WorkingDecision.Nothing
+    reset()
+    return WorkingDecision.Clear
+  }
+
   @Synchronized
   fun clear(): WorkingDecision {
     val wasShowing = lastPostAt != null

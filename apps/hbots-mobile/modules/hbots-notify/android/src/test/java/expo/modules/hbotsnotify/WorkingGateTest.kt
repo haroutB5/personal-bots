@@ -131,4 +131,42 @@ class WorkingGateTest {
     gate.detach(1_000)
     assertEquals(WorkingDecision.Clear, gate.update(2_000, emptyList()))
   }
+
+  @Test fun aDonePushDropsItsBotFromADetachedNotice() {
+    val gate = WorkingGate()
+    gate.update(0, listOf(a, b))
+    gate.detach(1_000)
+    assertEquals(WorkingDecision.Post(listOf(b), 0, detached = true), gate.botDone(60_000, "a"))
+    assertEquals(WorkingDecision.Clear, gate.botDone(90_000, "b"))
+    assertEquals(WorkingDecision.Post(listOf(a), 95_000), gate.update(95_000, listOf(a)))
+  }
+
+  @Test fun aDonePushLeavesALiveNoticeToTheApp() {
+    val gate = WorkingGate()
+    gate.update(0, listOf(a, b))
+    assertEquals(WorkingDecision.Nothing, gate.botDone(1_000, "a"))
+  }
+
+  @Test fun aDonePushInAProcessThatPostedNothingClearsAnEarlierProcesssNotice() {
+    assertEquals(WorkingDecision.Clear, WorkingGate().botDone(1_000, "a"))
+  }
+
+  @Test fun comingBackRemovesADetachedNoticeAndTheNextListIsLive() {
+    val gate = WorkingGate()
+    gate.update(0, listOf(a))
+    gate.detach(1_000)
+    assertEquals(WorkingDecision.Clear, gate.attach())
+    assertEquals(WorkingDecision.Post(listOf(a), 2_000), gate.update(2_000, listOf(a)))
+  }
+
+  @Test fun comingBackInAProcessThatPostedNothingClearsAnEarlierProcesssNotice() {
+    assertEquals(WorkingDecision.Clear, WorkingGate().attach())
+  }
+
+  @Test fun comingBackLeavesALiveNotice() {
+    val gate = WorkingGate()
+    gate.update(0, listOf(a))
+    assertEquals(WorkingDecision.Nothing, gate.attach())
+    assertEquals(WorkingDecision.Nothing, gate.update(5_000, listOf(a)))
+  }
 }

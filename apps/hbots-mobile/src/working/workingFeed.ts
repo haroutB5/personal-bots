@@ -72,6 +72,11 @@ export interface WorkingPublisher {
   update(feed: ReadonlyArray<WorkingFeedBot> | null): void;
   /** Sends the current feed again so native keeps the notification alive. */
   heartbeat(): void;
+  /**
+   * The heartbeat with the newest feed: sends it even when unchanged (it replaces a notice marked not
+   * live), clears when it is empty, and falls back to the heartbeat while the read is not ready.
+   */
+  refresh(feed: ReadonlyArray<WorkingFeedBot> | null): void;
   reset(): void;
 }
 
@@ -82,7 +87,7 @@ export const HEARTBEAT_MS = 15_000;
 export function createWorkingPublisher(sink: WorkingSink): WorkingPublisher {
   let lastKey = "";
   let current: ReadonlyArray<WorkingFeedBot> = [];
-  return {
+  const publisher: WorkingPublisher = {
     update(feed) {
       if (feed === null) return;
       if (feed.length === 0) {
@@ -100,9 +105,23 @@ export function createWorkingPublisher(sink: WorkingSink): WorkingPublisher {
     heartbeat() {
       if (current.length > 0) sink.set(current);
     },
+    refresh(feed) {
+      if (feed === null) {
+        publisher.heartbeat();
+        return;
+      }
+      if (feed.length === 0) {
+        publisher.update(feed);
+        return;
+      }
+      current = feed;
+      lastKey = feedKey(feed);
+      sink.set(feed);
+    },
     reset() {
       current = [];
       lastKey = "";
     },
   };
+  return publisher;
 }
