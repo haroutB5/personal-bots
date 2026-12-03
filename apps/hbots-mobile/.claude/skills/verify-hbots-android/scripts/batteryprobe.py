@@ -1,12 +1,28 @@
-"""battery probe (1.67.82): the app's own CPU, wakeups and frames in three everyday states.
+"""battery probe (1.67.82, background window 1.67.83): the app's own CPU, wakeups and frames.
 
 Run through verify.sh with VERIFY_PROBE=battery. After the usual setup (pairing) it repeats
-VERIFY_BATTERY_REPS (3) rounds of three windows of VERIFY_BATTERY_WINDOW (40) seconds each:
+VERIFY_BATTERY_REPS (3) rounds of windows of VERIFY_BATTERY_WINDOW (40) seconds each:
 
-  idle    the Developer chat open, seeded with a few long markdown reports, nothing happening;
-  stream  the same chat while a PERFLIVE turn streams (Bash steps, then markdown in 40 ms deltas);
-  live    the Computer tab's browser live view full screen, on a page that animates all the time
-          (served here on 127.0.0.1 and opened by the fake bot in the throwaway server's browser).
+  idle      the Developer chat open, seeded with a few long markdown reports, nothing happening;
+  stream    the same chat while a PERFLIVE turn streams (Bash steps, then markdown in 40 ms deltas);
+  live      the Computer tab's browser live view full screen, on a page that animates all the time
+            (served here on 127.0.0.1 and opened by the fake bot in the throwaway server's browser);
+  bgstream  (VERIFY_BATTERY_BACKGROUND=1, the default) a PERFLIVE turn streams while the app is in
+            the background (HOME pressed in the open chat), measured after VERIFY_BATTERY_BG_SETTLE
+            (75) seconds: past the app's 60 s background grace (android-background-suspend).
+            The emulator's Android cuts a cached app off (the freezer, and the APP_BACKGROUND
+            firewall chain, which also destroys its sockets), so it does no work whatever it does;
+            Harout's ColorOS phone did not (14.2 mAh cpu:cached in a day). With
+            VERIFY_BATTERY_BG_UNFREEZE=1 (the default) the app runs in the background as there:
+            unfrozen (`am unfreeze --sticky`) and on the battery-saver allowlist (`cmd deviceidle
+            whitelist`, a phone's "unrestricted" battery setting), which the chain lets through.
+            Each bgstream window records `frozen` and `netBlocked`, what the device said at its end.
+
+After each bgstream window the app is brought back while the turn still streams, and the resume
+check records resumeMs: from the launcher intent to the first change of the streamed reply on the
+screen (live updates flowing again), and whether an offline banner showed on the way (it must not).
+VERIFY_BATTERY_FOREGROUND=0 runs only bgstream and the resume check: with VERIFY_BATTERY_BG_SETTLE=20
+and VERIFY_BATTERY_WINDOW=20 the app is back about 42 s after HOME, a quick switch inside the grace.
 
 Each window is read twice, at its start and end, with one shell command on the device and no screen
 dump in between: the persistent UI dumper is stopped first, because its accessibility connection
@@ -25,6 +41,7 @@ import json
 import os
 import re
 import statistics
+import sys
 import time
 
 from computer_zoom import TestPage
@@ -34,6 +51,19 @@ BOT = os.environ.get("VERIFY_BATTERY_BOT", "Developer")
 REPS = int(os.environ.get("VERIFY_BATTERY_REPS", "3"))
 WINDOW = float(os.environ.get("VERIFY_BATTERY_WINDOW", "40"))
 SEED = int(os.environ.get("VERIFY_BATTERY_SEED", "6"))
+BACKGROUND = os.environ.get("VERIFY_BATTERY_BACKGROUND", "1") != "0"
+BG_SETTLE = float(os.environ.get("VERIFY_BATTERY_BG_SETTLE", "75"))
+BG_UNFREEZE = os.environ.get("VERIFY_BATTERY_BG_UNFREEZE", "1") == "1"
+# 0 skips the idle, stream and live windows: only bgstream and its resume check (a quick-switch run
+# sets VERIFY_BATTERY_BG_SETTLE and VERIFY_BATTERY_WINDOW so the app is back inside the 60 s grace).
+FOREGROUND = os.environ.get("VERIFY_BATTERY_FOREGROUND", "1") != "0"
+RESUME_TIMEOUT = 30.0
+# Dumps in the resume check do not wait for a quiet screen: a streaming chat is never quiet, and a
+# dump that waits up to 3 s for it would hide the latency being measured.
+RESUME_DUMP_IDLE_MS, RESUME_DUMP_GLOBAL_MS = 50, 250
+# The offline banner and the composer's offline line (drive.OFFLINE_TEXT): a resume must show neither.
+OFFLINE_TEXT = re.compile(r"Laptop offline.*|Reconnecting to your laptop.*|Messages you send will go out when it reconnects\.|"
+                          r"\d+ messages? (?:is|are) waiting to send\..*|Offline\. .*")
 HZ = 100.0  # USER_HZ on Android
 
 # A page that changes every frame, so the live view keeps receiving pictures the whole window.
@@ -197,6 +227,9 @@ class Battery:
         host = os.getloadavg()
         self.out["hostLoadBefore"] = [round(x, 2) for x in host]
         for rep in range(1, REPS + 1):
+            if not FOREGROUND:
+                self.background_stream(rep)
+                continue
             # idle: the chat open, nothing arriving.
             r.open_bot(BOT)
             d.key(111)
@@ -216,11 +249,96 @@ class Battery:
             self.open_live()
             self.measure("live", rep, 5.0)
             self.close_live()
+            if BACKGROUND:
+                self.background_stream(rep)
         self.out["hostLoadAfter"] = [round(x, 2) for x in os.getloadavg()]
         self.out["summary"] = self.summary()
         with open(f"{r.ev}/battery.json", "w") as f:
             json.dump(self.out, f, indent=1)
         r.note("battery: summary " + json.dumps(self.out["summary"]))
+
+    def background_stream(self, rep):
+        """bgstream: a live turn streams while the app is in the background, then the resume check."""
+        r, d = self.r, self.d
+        r.reset()
+        r.open_bot(BOT)
+        live_secs = int(BG_SETTLE + WINDOW + RESUME_TIMEOUT + 20)
+        r.say(BOT, f"PERFLIVE{live_secs}")
+        started = time.time()
+        d.key(111)
+        uid = re.search(r"uid:(\d+)", d.sh(f"cmd package list packages -U {PKG}"))
+        uid = uid.group(1) if uid else None
+        if BG_UNFREEZE:
+            d.sh(f"cmd deviceidle whitelist +{PKG}")
+        time.sleep(4.0)
+        d.key(3)  # HOME: the app leaves the screen with the turn streaming into it
+        if BG_UNFREEZE:
+            d.sh(f"am unfreeze --sticky {PKG}")
+        stats = self.measure("bgstream", rep, BG_SETTLE)
+        stats["unfreeze"] = BG_UNFREEZE
+        stats["frozen"] = d.sh(f"am isfrozen {PKG}").strip()
+        blocked = re.search(rf"UID={uid} .*?effective=(\S+?)}}", d.sh("dumpsys netpolicy | grep 'blocked_state'")) if uid else None
+        stats["netBlocked"] = blocked.group(1) if blocked else None
+        r.note(f"battery: bgstream rep {rep}: unfreeze {BG_UNFREEZE}, at the end frozen {stats['frozen']}, network blocked {stats['netBlocked']}")
+        self.resume(rep)
+        if BG_UNFREEZE:
+            d.sh(f"cmd deviceidle whitelist -{PKG}")
+        left = live_secs - (time.time() - started) + 6
+        if left > 0:
+            time.sleep(left)
+
+    def resume(self, rep):
+        """Bring the app back while the turn streams; time until the reply on screen moves again."""
+        r, d = self.r, self.d
+        ui = sys.modules[type(d).__module__]
+        saved = ui.DUMP_IDLE_MS, ui.DUMP_GLOBAL_MS
+        ui.DUMP_IDLE_MS, ui.DUMP_GLOBAL_MS = RESUME_DUMP_IDLE_MS, RESUME_DUMP_GLOBAL_MS
+        d.stop_dumper()
+        d.start_dumper(d.dumper_cache)
+        try:
+            self._resume(rep)
+        finally:
+            d.stop_dumper()
+            ui.DUMP_IDLE_MS, ui.DUMP_GLOBAL_MS = saved
+            d.start_dumper(d.dumper_cache)
+
+    def _resume(self, rep):
+        r, d = self.r, self.d
+
+        def content(s):
+            return tuple(t for t in s.texts() if len(t) > 30 and not OFFLINE_TEXT.fullmatch(t))
+
+        t0 = time.monotonic()
+        d.sh(f"monkey -p {PKG} -c android.intent.category.LAUNCHER 1")
+        first_at, first, moved_at, banner, dumps = None, None, None, False, 0
+        while time.monotonic() - t0 < RESUME_TIMEOUT:
+            s = d.dump()
+            dumps += 1
+            now = time.monotonic()
+            if any(OFFLINE_TEXT.fullmatch(t) for t in s.texts()):
+                banner = True
+            seen = content(s)
+            if not seen:
+                continue
+            if first is None:
+                first_at, first = now, seen
+                continue
+            if seen != first:
+                moved_at = now
+                break
+        out = {
+            "kind": "resume",
+            "rep": rep,
+            "firstDrawMs": None if first_at is None else round((first_at - t0) * 1000),
+            "resumeMs": None if moved_at is None else round((moved_at - t0) * 1000),
+            "offlineBanner": banner,
+            "dumps": dumps,
+        }
+        self.out.setdefault("resumes", []).append(out)
+        r.note(f"battery: resume rep {rep}: first draw {out['firstDrawMs']} ms, reply moving again {out['resumeMs']} ms ({dumps} dumps), offline banner {banner}")
+        # Recorded, not fatal: the build before the change is measured with the same probe.
+        if banner or moved_at is None:
+            r.note(f"battery: resume rep {rep}: NOT CLEAN (offline banner {banner}, reply moved {moved_at is not None})")
 
     def open_live(self):
         r, d = self.r, self.d
@@ -252,7 +370,18 @@ class Battery:
 
     def summary(self):
         out = {}
-        for kind in ("idle", "stream", "live"):
+        resumes = self.out.get("resumes", [])
+        if resumes:
+            moved = [x["resumeMs"] for x in resumes if x["resumeMs"] is not None]
+            drawn = [x["firstDrawMs"] for x in resumes if x["firstDrawMs"] is not None]
+            out["resume"] = {
+                "resumeMs": round(statistics.median(moved)) if moved else None,
+                "resumeMsAll": [x["resumeMs"] for x in resumes],
+                "firstDrawMs": round(statistics.median(drawn)) if drawn else None,
+                "offlineBanners": sum(1 for x in resumes if x["offlineBanner"]),
+                "notMoved": sum(1 for x in resumes if x["resumeMs"] is None),
+            }
+        for kind in ("idle", "stream", "live", "bgstream"):
             ws = [w for w in self.out["windows"] if w["kind"] == kind]
             if not ws:
                 continue
