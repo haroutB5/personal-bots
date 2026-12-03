@@ -30,3 +30,20 @@ After 1.67.83 closes the laptop WebSocket 60 s after hbots leaves the screen, so
 
 - Sealed gates (`gate-evidence.json` on `f98b5c762430`): `hbots-mobile` PASS (2,324 tests, lint, tsc), `hbots-mobile-kotlin` PASS (178 tests incl. 19/19 `LaptopWatchModelTest`), `parity` PASS.
 - Signed arm64 release APK (`versionCode 1067084`): `dev-team/qa/hbots-16784/hbots-1.67.84-arm64-release.apk`, `50356867` bytes, SHA-256 `143f02e36b73b4b1e5fc1e0d69b350dcb8eaeb53fa5c5b09baa1821e0008bae5`, signer matches `release-cert.sha256` (`bf2aaabe597d0d35538d995c784d31c029cb1adfcf38d3f958593429273af76f`).
+
+## Gate evidence
+
+<!-- gate-evidence:begin sha=undefined release=f98b5c762430 json-sha256=81dc9427236c03c6d125f3828ea1636f78f988128976dbe85ca3113ee5b4389b result=PASS -->
+
+- server-tests: SKIPPED, skip: no changed path is an input of server-tests: apps/server, packages, scripts/personal/adblock, scripts/personal/dsh-runtime, scripts/personal/updates, scripts/personal/sync, scripts/personal/testing (not packages/personal-client/, packages/client-runtime/)
+- server-tsc: SKIPPED, skip: no changed path is an input of server-tsc: apps/server, packages (not packages/personal-client/, packages/client-runtime/)
+- web-tests: SKIPPED, skip: no changed path is an input of web-tests: apps/web, packages
+- web-tsc: SKIPPED, skip: no changed path is an input of web-tsc: apps/web, packages
+- e2e: SKIPPED, skip: no changed path is an input of e2e: apps/server, apps/web, packages, scripts/personal/e2e, scripts/personal/node/e2e-smoke.mjs, scripts/personal/testing
+- personal-client: SKIPPED, skip: no changed path is an input of personal-client: packages/personal-client, packages/client-runtime, packages/contracts, packages/shared
+- hbots-mobile: PASS, exit 0
+- hbots-mobile-kotlin: PASS, selected: hbots-mobile-kotlin inputs changed: apps/hbots-mobile/modules/hbots-notify/android/src/main/java/expo/modules/hbotsnotify/LaptopWatch.kt, apps/hbots-mobile/modules/hbots-notify/android/src/main/java/expo/modules/hbotsnotify/LaptopWatchModel.kt, apps/hbots-mobile/modules/hbots-notify/android/src/test/java/expo/modules/hbotsnotify/LaptopWatchModelTest.kt; selected 1 Gradle tasks
+- parity: PASS, exit 0
+- release-tools: SKIPPED, skip: no changed path is an input of release-tools: scripts/personal/linux, scripts/personal/node, scripts/personal/migration-check.cjs, scripts/personal/sqlite-, scripts/personal/copy-externals.mjs, scripts/personal/idle-classification-, scripts/personal/dsh-runtime, scripts/personal/release-runner
+
+<!-- gate-evidence:end -->
