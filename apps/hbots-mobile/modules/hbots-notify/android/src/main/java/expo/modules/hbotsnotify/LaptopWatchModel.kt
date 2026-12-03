@@ -66,10 +66,11 @@ object LaptopWatchModel {
   const val MAX_RUN_GAP_MS = 3 * 60 * 60_000L
 
   /**
-   * A live app socket moves the pending check only when that moves it by at least this much, so a
-   * socket that stays up re-arms the alarm about once a minute, not on every report.
+   * A frame from the laptop moves the pending check only when that moves it by at least this much,
+   * so an app that reports once a minute re-arms the alarm once a minute (less than the minute, so
+   * a report a few ms early is not skipped), not on every report.
    */
-  const val PROOF_MIN_SHIFT_MS = 60_000L
+  const val PROOF_MIN_SHIFT_MS = 50_000L
 
   /**
    * The app's live socket to the laptop proved it reachable at [now] (android-laptop-watch-proof):

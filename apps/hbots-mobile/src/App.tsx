@@ -427,17 +427,18 @@ function App() {
     });
   }, [checkForUpdate, readyNative]);
 
-  // Behind another app the socket closes after a grace window (backgroundSuspend.ts), and while it
-  // is up it stands in for the laptop-offline alarm's check (laptopProof.ts).
+  // Behind another app the socket closes after a grace window (backgroundSuspend.ts), and the
+  // laptop's frames stand in for the laptop-offline alarm's check (laptopProof.ts).
   useEffect(() => {
     if (readyNative === null) {
       return;
     }
     const stopSuspend = startBackgroundSuspend(readyNative);
     const stopProof = startLaptopProof({
-      subscribeConnected: readyNative.subscribeConnected,
+      subscribeFrames: readyNative.subscribeFrames,
       report: () => nativeNotify?.laptopReachable?.(),
       isOn: () => androidPerfOptimizationOn("android-laptop-watch-proof"),
+      now: Date.now,
     });
     return () => {
       stopSuspend();
