@@ -6,6 +6,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -40,7 +43,7 @@ object LaptopWatch {
   private const val FIRST_CHECK_MS = 60_000L
 
   /** An alarm this late has been lost (process killed mid-check, a failed set): set it again. */
-  private const val OVERDUE_MS = 20 * 60_000L
+  private const val OVERDUE_MS = 35 * 60_000L
 
   private val lock = Any()
   private val executor = Executors.newSingleThreadExecutor { task ->
@@ -66,6 +69,23 @@ object LaptopWatch {
   /** Changes on every phone boot; elapsedRealtime values from another boot mean nothing. */
   private fun bootCount(context: Context): Int =
     runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1) }.getOrDefault(-1)
+
+  /** True when the active network is metered or cellular (5G/LTE/hotspot); false if unknown. */
+  private fun isMeteredOrCellular(context: Context): Boolean = runCatching {
+    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+    val network = manager.activeNetwork ?: return false
+    val caps = manager.getNetworkCapabilities(network) ?: return false
+    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
+      caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+  }.getOrDefault(false)
+
+  /** True while the screen is interactive; defaults to true if unknown. */
+  private fun isScreenInteractive(context: Context): Boolean = runCatching {
+    context.getSystemService(PowerManager::class.java)?.isInteractive ?: true
+  }.getOrDefault(true)
+
+  private fun steadyCheckEveryMs(context: Context): Long =
+    LaptopWatchModel.steadyCheckIntervalMs(isMeteredOrCellular(context), isScreenInteractive(context))
 
   /**
    * Starts the check chain (app open, sign-in, boot, app update) unless a live alarm is already
@@ -139,7 +159,8 @@ object LaptopWatch {
     val clean = load(context) == LaptopWatchState()
     val prefs = prefs(context)
     val nextAt = if (prefs.getInt("alarmBoot", -2) == bootCount(context)) prefs.getLong("nextAt", 0) else 0L
-    val at = LaptopWatchModel.checkAfterProof(nextAt, now, clean) ?: return@synchronized
+    val checkEveryMs = steadyCheckEveryMs(context)
+    val at = LaptopWatchModel.checkAfterProof(nextAt, now, clean, checkEveryMs) ?: return@synchronized
     schedule(context, at - now)
   }
 
@@ -165,14 +186,21 @@ object LaptopWatch {
       // A session is stored but could not be read (Keystore or parse error): not a sign-out.
       // Keep the outage state and try again later.
       Log.i(TAG, "session unreadable, check skipped")
-      schedule(context, LaptopWatchModel.CHECK_EVERY_MS)
+      schedule(context, steadyCheckEveryMs(context))
       return@synchronized
     }
     val prefs = prefs(context)
     val observation = LaptopProbe.observe(context, baseUrl, prefs.getBoolean("behindEdge", true)) { edge ->
       prefs.edit().putBoolean("behindEdge", edge).apply()
     }
-    val step = LaptopWatchModel.reduce(load(context), observation, SystemClock.elapsedRealtime(), System.currentTimeMillis())
+    val checkEveryMs = steadyCheckEveryMs(context)
+    val step = LaptopWatchModel.reduce(
+      load(context),
+      observation,
+      SystemClock.elapsedRealtime(),
+      System.currentTimeMillis(),
+      checkEveryMs = checkEveryMs,
+    )
     // Notifications off: the outage stays unannounced, so turning them on mid-outage still shows it.
     val posted = step.notify && postNotice(context, step.state.sinceWall)
     save(context, if (step.notify && !posted) step.state.copy(alerted = false) else step.state)
@@ -188,7 +216,7 @@ object LaptopWatch {
       } catch (error: Throwable) {
         Log.w(TAG, "check crashed ${error.javaClass.simpleName}")
         // Keep the chain alive whatever went wrong.
-        runCatching { schedule(context, LaptopWatchModel.CHECK_EVERY_MS) }
+        runCatching { schedule(context, steadyCheckEveryMs(context)) }
       } finally {
         done()
       }

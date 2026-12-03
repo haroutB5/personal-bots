@@ -23,6 +23,7 @@ class LaptopWatchModelTest {
     startAt: Long = 0,
     jitterMs: (Int) -> Long = { 0 },
     phoneOnline: (Long) -> Boolean = { true },
+    checkEveryMs: Long = LaptopWatchModel.CHECK_EVERY_MS,
     laptopUp: (Long) -> Boolean,
   ): Run {
     var state = LaptopWatchState()
@@ -36,7 +37,13 @@ class LaptopWatchModelTest {
         laptopUp(t) -> LaptopObservation.REACHABLE
         else -> LaptopObservation.UNREACHABLE
       }
-      val step = LaptopWatchModel.reduce(state, observation, 3_600_000L + t, 1_700_000_000_000L + t)
+      val step = LaptopWatchModel.reduce(
+        state,
+        observation,
+        3_600_000L + t,
+        1_700_000_000_000L + t,
+        checkEveryMs = checkEveryMs,
+      )
       state = step.state
       if (step.notify) notifyAt += t
       if (step.clear) clearAt += t
@@ -181,6 +188,68 @@ class LaptopWatchModelTest {
     val ok = LaptopWatchModel.reduce(LaptopWatchState(), LaptopObservation.REACHABLE, 0)
     assertEquals(LaptopWatchModel.CHECK_EVERY_MS, ok.nextDelayMs)
   }
+
+  @Test fun steadyCheckIntervalStretchesOnlyOnCellularWithScreenOff() {
+    assertEquals(LaptopWatchModel.CHECK_EVERY_MS, LaptopWatchModel.steadyCheckIntervalMs(meteredOrCellular = false, screenInteractive = true))
+    assertEquals(LaptopWatchModel.CHECK_EVERY_MS, LaptopWatchModel.steadyCheckIntervalMs(meteredOrCellular = false, screenInteractive = false))
+    assertEquals(LaptopWatchModel.CHECK_EVERY_MS, LaptopWatchModel.steadyCheckIntervalMs(meteredOrCellular = true, screenInteractive = true))
+    assertEquals(LaptopWatchModel.CELLULAR_IDLE_CHECK_EVERY_MS, LaptopWatchModel.steadyCheckIntervalMs(meteredOrCellular = true, screenInteractive = false))
+    assertEquals(15 * min, LaptopWatchModel.CELLULAR_IDLE_CHECK_EVERY_MS)
+  }
+
+  @Test fun cellularIdleCadenceUsesFifteenMinutesSteadyAndDropsToTwoMinutesOnFailure() {
+    val idle = LaptopWatchModel.CELLULAR_IDLE_CHECK_EVERY_MS
+
+    val ok = LaptopWatchModel.reduce(LaptopWatchState(), LaptopObservation.REACHABLE, 0, checkEveryMs = idle)
+    assertEquals(idle, ok.nextDelayMs)
+
+    val unknownClean = LaptopWatchModel.reduce(LaptopWatchState(), LaptopObservation.UNKNOWN, 0, checkEveryMs = idle)
+    assertEquals(idle, unknownClean.nextDelayMs)
+
+    val fail1 = LaptopWatchModel.reduce(LaptopWatchState(), LaptopObservation.UNREACHABLE, 0, checkEveryMs = idle)
+    assertFalse(fail1.notify)
+    assertEquals("first failure drops immediately to 2-min follow-up", LaptopWatchModel.FOLLOW_UP_MS, fail1.nextDelayMs)
+
+    val unknownMidStreak = LaptopWatchModel.reduce(fail1.state, LaptopObservation.UNKNOWN, 2 * min, checkEveryMs = idle)
+    assertEquals("mid-streak UNKNOWN stays at 5 min so the streak does not expire", LaptopWatchModel.CHECK_EVERY_MS, unknownMidStreak.nextDelayMs)
+
+    var st = fail1.state
+    var step = fail1
+    for (m in listOf(2L, 4L, 6L, 8L, 10L)) {
+      step = LaptopWatchModel.reduce(st, LaptopObservation.UNREACHABLE, m * min, checkEveryMs = idle)
+      st = step.state
+      if (m < 10L) {
+        assertFalse("should not alert at ${m}m", step.notify)
+        assertEquals(LaptopWatchModel.FOLLOW_UP_MS, step.nextDelayMs)
+      }
+    }
+    assertTrue("alerts at 10m", step.notify)
+    assertTrue(step.state.alerted)
+    assertEquals("once alerted, steady cadence returns to 15 min", idle, step.nextDelayMs)
+
+    val unknownAlerted = LaptopWatchModel.reduce(step.state, LaptopObservation.UNKNOWN, 25 * min, checkEveryMs = idle)
+    assertEquals(idle, unknownAlerted.nextDelayMs)
+
+    val recovered = LaptopWatchModel.reduce(step.state, LaptopObservation.REACHABLE, 40 * min, checkEveryMs = idle)
+    assertTrue(recovered.clear)
+    assertEquals(idle, recovered.nextDelayMs)
+  }
+
+  @Test fun cellularIdleSimulationChecksFourTimesPerHourAndAlertsPromptlyOnOutage() {
+    val idle = LaptopWatchModel.CELLULAR_IDLE_CHECK_EVERY_MS
+    val healthy = simulate(60 * min, startAt = 15 * min, checkEveryMs = idle) { true }
+    assertEquals("steady 15-min cadence wakes 4 times per hour", 4, healthy.checks)
+    assertTrue(healthy.notifyAt.isEmpty())
+
+    for (downAtSec in 0 until 900 step 29) {
+      val down = 30 * min + downAtSec * 1000L
+      val run = simulate(120 * min, checkEveryMs = idle) { t -> t < down }
+      assertEquals("down at +${downAtSec}s: one alert", 1, run.notifyAt.size)
+      val after = run.notifyAt.single() - down
+      assertTrue("down at +${downAtSec}s: alert after ${after / 1000}s, not before 10 min", after >= 10 * min)
+      assertTrue("down at +${downAtSec}s: alert after ${after / 1000}s, within 27 min", after <= 27 * min)
+    }
+  }
 }
 
 class LaptopProbeTest {
@@ -317,6 +386,18 @@ class LaptopWatchProofTest {
     assertEquals(6 * min, LaptopWatchModel.checkAfterProof(5 * min, min))
     // A check already set later (after an alert, or sooner proofs) is never pulled in.
     assertEquals(null, LaptopWatchModel.checkAfterProof(20 * min, min))
+  }
+
+  @Test fun checkAfterProofRespectsCellularIdleCadenceAndKeepsFastRecheckWhenUnclean() {
+    val idle = LaptopWatchModel.CELLULAR_IDLE_CHECK_EVERY_MS
+    assertEquals(15 * min, LaptopWatchModel.checkAfterProof(0, 0, clean = true, checkEveryMs = idle))
+    assertEquals(15 * min, LaptopWatchModel.checkAfterProof(5 * min, 0, clean = true, checkEveryMs = idle))
+    assertEquals(null, LaptopWatchModel.checkAfterProof(15 * min, 30_000, clean = true, checkEveryMs = idle))
+    assertEquals(16 * min, LaptopWatchModel.checkAfterProof(15 * min, min, clean = true, checkEveryMs = idle))
+    assertEquals(null, LaptopWatchModel.checkAfterProof(20 * min, min, clean = true, checkEveryMs = idle))
+    // Unclean state (failure streak or alert): real check still runs within PROOF_RECHECK_MS (1 min).
+    assertEquals(min, LaptopWatchModel.checkAfterProof(15 * min, 0, clean = false, checkEveryMs = idle))
+    assertEquals(null, LaptopWatchModel.checkAfterProof(30_000, 0, clean = false, checkEveryMs = idle))
   }
 
   @Test fun theAlertKeepsItsTenMinuteTimingWhenTheAppWasConnected() {

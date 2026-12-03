@@ -47,8 +47,15 @@ object LaptopWatchModel {
   const val ALERT_AFTER_MS = 10 * 60_000L
   const val CHECK_EVERY_MS = 5 * 60_000L
 
+  /** On cellular/metered networks with the screen off, wake the radio less often while steady. */
+  const val CELLULAR_IDLE_CHECK_EVERY_MS = 15 * 60_000L
+
   /** While a failure is unconfirmed, check again sooner so a real outage alerts near 10 minutes. */
   const val FOLLOW_UP_MS = 2 * 60_000L
+
+  /** Steady-state check spacing: 15 min when metered/cellular and screen off, else 5 min. */
+  fun steadyCheckIntervalMs(meteredOrCellular: Boolean, screenInteractive: Boolean): Long =
+    if (meteredOrCellular && !screenInteractive) CELLULAR_IDLE_CHECK_EVERY_MS else CHECK_EVERY_MS
 
   /**
    * Two failed checks further apart than this (the phone slept, or had no internet) are not proof
@@ -86,12 +93,17 @@ object LaptopWatchModel {
    * the laptop stopped, so it proves nothing. A real check decides within [PROOF_RECHECK_MS], never
    * later than one already due, and only that check ends the streak or takes the alert down.
    */
-  fun checkAfterProof(nextAt: Long, now: Long, clean: Boolean = true): Long? {
+  fun checkAfterProof(
+    nextAt: Long,
+    now: Long,
+    clean: Boolean = true,
+    checkEveryMs: Long = CHECK_EVERY_MS,
+  ): Long? {
     if (!clean) {
       val soon = now + PROOF_RECHECK_MS
       return if (nextAt <= 0L || nextAt > soon) soon else null
     }
-    val target = now + CHECK_EVERY_MS
+    val target = now + checkEveryMs
     return if (nextAt <= 0L || target - nextAt >= PROOF_MIN_SHIFT_MS) target else null
   }
 
@@ -100,13 +112,24 @@ object LaptopWatchModel {
    * caller starts again from a fresh state, keeping only `alerted`, after a phone reboot.
    * [wallNow] is used only for the notification text.
    */
-  fun reduce(state: LaptopWatchState, observation: LaptopObservation, now: Long, wallNow: Long = now): LaptopWatchStep =
+  fun reduce(
+    state: LaptopWatchState,
+    observation: LaptopObservation,
+    now: Long,
+    wallNow: Long = now,
+    checkEveryMs: Long = CHECK_EVERY_MS,
+  ): LaptopWatchStep =
     when (observation) {
       LaptopObservation.REACHABLE ->
-        LaptopWatchStep(LaptopWatchState(), notify = false, clear = state.alerted, nextDelayMs = CHECK_EVERY_MS)
+        LaptopWatchStep(LaptopWatchState(), notify = false, clear = state.alerted, nextDelayMs = checkEveryMs)
 
       LaptopObservation.UNKNOWN ->
-        LaptopWatchStep(state, notify = false, clear = false, nextDelayMs = CHECK_EVERY_MS)
+        LaptopWatchStep(
+          state,
+          notify = false,
+          clear = false,
+          nextDelayMs = if (state.fails > 0 && !state.alerted) minOf(CHECK_EVERY_MS, checkEveryMs) else checkEveryMs,
+        )
 
       LaptopObservation.UNREACHABLE -> {
         val inOrder = now >= state.lastFailAt
@@ -131,7 +154,7 @@ object LaptopWatchModel {
           after,
           notify = notify,
           clear = false,
-          nextDelayMs = if (after.alerted) CHECK_EVERY_MS else FOLLOW_UP_MS,
+          nextDelayMs = if (after.alerted) checkEveryMs else FOLLOW_UP_MS,
         )
       }
     }
