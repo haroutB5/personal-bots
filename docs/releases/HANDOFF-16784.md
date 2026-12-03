@@ -33,7 +33,7 @@ After 1.67.83 closes the laptop WebSocket 60 s after hbots leaves the screen, so
 
 ## Gate evidence
 
-<!-- gate-evidence:begin sha=undefined release=f98b5c762430 json-sha256=81dc9427236c03c6d125f3828ea1636f78f988128976dbe85ca3113ee5b4389b result=PASS -->
+<!-- gate-evidence:begin sha=f98b5c76243041b4eb5ae92006c1dcba355818ac release=f98b5c762430 json-sha256=81dc9427236c03c6d125f3828ea1636f78f988128976dbe85ca3113ee5b4389b result=PASS -->
 
 - server-tests: SKIPPED, skip: no changed path is an input of server-tests: apps/server, packages, scripts/personal/adblock, scripts/personal/dsh-runtime, scripts/personal/updates, scripts/personal/sync, scripts/personal/testing (not packages/personal-client/, packages/client-runtime/)
 - server-tsc: SKIPPED, skip: no changed path is an input of server-tsc: apps/server, packages (not packages/personal-client/, packages/client-runtime/)
