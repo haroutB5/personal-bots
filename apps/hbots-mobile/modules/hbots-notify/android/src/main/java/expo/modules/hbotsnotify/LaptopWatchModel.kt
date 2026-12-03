@@ -72,6 +72,9 @@ object LaptopWatchModel {
    */
   const val PROOF_MIN_SHIFT_MS = 50_000L
 
+  /** With a failure on record, a frame brings the next real check this close. */
+  const val PROOF_RECHECK_MS = 60_000L
+
   /**
    * The app's live socket to the laptop proved it reachable at [now] (android-laptop-watch-proof):
    * the same fact a passing check records, so the next check can wait [CHECK_EVERY_MS] from here.
@@ -79,8 +82,15 @@ object LaptopWatchModel {
    * none is set). A pending check that is already later than that (after an alert) stays.
    * The alert timing is unchanged: a laptop that goes away is first checked at most
    * [CHECK_EVERY_MS] after the last proof, exactly as after the last passing check.
+   * Not [clean] (a failure streak or an alert on record): the frame may be one held back from before
+   * the laptop stopped, so it proves nothing. A real check decides within [PROOF_RECHECK_MS], never
+   * later than one already due, and only that check ends the streak or takes the alert down.
    */
-  fun checkAfterProof(nextAt: Long, now: Long): Long? {
+  fun checkAfterProof(nextAt: Long, now: Long, clean: Boolean = true): Long? {
+    if (!clean) {
+      val soon = now + PROOF_RECHECK_MS
+      return if (nextAt <= 0L || nextAt > soon) soon else null
+    }
     val target = now + CHECK_EVERY_MS
     return if (nextAt <= 0L || target - nextAt >= PROOF_MIN_SHIFT_MS) target else null
   }

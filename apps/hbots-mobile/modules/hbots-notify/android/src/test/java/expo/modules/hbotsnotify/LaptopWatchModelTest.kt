@@ -273,6 +273,7 @@ class LaptopWatchProofTest {
     durationMs: Long,
     appConnected: (Long) -> Boolean,
     laptopUp: (Long) -> Boolean,
+    heldBackFrameAt: Long? = null,
   ): ProofRun {
     var state = LaptopWatchState()
     var nextAt = 60_000L
@@ -283,9 +284,10 @@ class LaptopWatchProofTest {
       if (nextProof < nextAt) {
         val t = nextProof
         nextProof += min
-        if (!appConnected(t) || !laptopUp(t)) continue
-        state = LaptopWatchModel.reduce(state, LaptopObservation.REACHABLE, 3_600_000L + t).state
-        LaptopWatchModel.checkAfterProof(nextAt, t)?.let { nextAt = it }
+        val heldBack = heldBackFrameAt != null && t == heldBackFrameAt
+        if (!heldBack && (!appConnected(t) || !laptopUp(t))) continue
+        // As LaptopWatch.noteReachable: a frame never changes the state, only when the next check runs.
+        LaptopWatchModel.checkAfterProof(nextAt, t, clean = state == LaptopWatchState())?.let { nextAt = it }
         continue
       }
       val t = nextAt
@@ -338,10 +340,29 @@ class LaptopWatchProofTest {
     assertTrue("alert after ${after / 1000}s", after in 10 * min..17 * min)
   }
 
-  @Test fun aProofEndsAnOutageLikeAPassingCheck() {
-    val down = LaptopWatchState(firstFailAt = 1, lastFailAt = 2, fails = 3, consecutive = 3, consecutiveSince = 1, sinceWall = 5, alerted = true)
-    val step = LaptopWatchModel.reduce(down, LaptopObservation.REACHABLE, 10)
-    assertEquals(LaptopWatchState(), step.state)
-    assertTrue("the offline notice comes down", step.clear)
+  @Test fun withAFailureOnRecordAProofOnlyBringsARealCheckWithinAMinute() {
+    // The check due in 2 minutes (a follow-up) comes to 1 minute from the frame.
+    assertEquals(min, LaptopWatchModel.checkAfterProof(2 * min, 0, clean = false))
+    // One due sooner stays; none pending gets one in a minute.
+    assertEquals(null, LaptopWatchModel.checkAfterProof(30_000, 0, clean = false))
+    assertEquals(min, LaptopWatchModel.checkAfterProof(0, 0, clean = false))
+    // Frames every minute never push it later, so the check runs.
+    assertEquals(null, LaptopWatchModel.checkAfterProof(min, 50_000, clean = false))
+  }
+
+  @Test fun aFrameHeldBackFromBeforeTheOutageDoesNotDelayTheAlert() {
+    // The app is away (no proofs); the laptop dies at 30 min. A frame it sent before dying reaches
+    // JS just after the first failed check, when the alarm thawed the app.
+    val downAt = 30 * min
+    val plain = simulateWithProofs(150 * min, appConnected = { false }, laptopUp = { t -> t < downAt })
+    val firstFail = (1..60).map { it * 5 * min + min }.first { it >= downAt }
+    for (lag in listOf(0L, min)) {
+      val held = simulateWithProofs(150 * min, appConnected = { false }, laptopUp = { t -> t < downAt }, heldBackFrameAt = firstFail + lag)
+      val after = held.notifyAt.single() - downAt
+      assertTrue("alert after ${after / 1000}s", after in 10 * min..17 * min)
+      // The early check shifts the 2-minute follow-ups by at most a minute; a frame that ended the
+      // streak (as before) cost the whole 5-minute wait again.
+      assertTrue("at most a minute later than without the frame", held.notifyAt.single() <= plain.notifyAt.single() + min)
+    }
   }
 }

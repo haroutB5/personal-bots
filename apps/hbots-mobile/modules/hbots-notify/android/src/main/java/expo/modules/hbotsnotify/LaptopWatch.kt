@@ -127,23 +127,19 @@ object LaptopWatch {
   }
 
   /**
-   * The app's socket to the laptop is up (android-laptop-watch-proof): the laptop answered just
-   * now. Records it as a passing check would (an alert or a failure streak ends) and puts the
-   * next alarm check off to [LaptopWatchModel.CHECK_EVERY_MS] from now, so a phone using hbots
-   * is not woken to ask the laptop what the open socket already shows.
+   * A frame from the laptop reached the app (android-laptop-watch-proof). With nothing on record,
+   * the next alarm check is put off to [LaptopWatchModel.CHECK_EVERY_MS] from now, so a phone using
+   * hbots is not woken to ask the laptop what the open socket already shows. With a failure streak or
+   * an alert on record, only a real check ends it, so that check is brought to within a minute.
    */
   fun noteReachable(context: Context) = synchronized(lock) {
     if (!SessionSource.isStored(context)) return@synchronized
     val now = SystemClock.elapsedRealtime()
-    val before = load(context)
-    if (before != LaptopWatchState()) {
-      val step = LaptopWatchModel.reduce(before, LaptopObservation.REACHABLE, now, System.currentTimeMillis())
-      save(context, step.state)
-      if (step.clear) cancelNotice(context)
-    }
+    // A failure on record stays until a real check passes: the frame may predate the outage.
+    val clean = load(context) == LaptopWatchState()
     val prefs = prefs(context)
     val nextAt = if (prefs.getInt("alarmBoot", -2) == bootCount(context)) prefs.getLong("nextAt", 0) else 0L
-    val at = LaptopWatchModel.checkAfterProof(nextAt, now) ?: return@synchronized
+    val at = LaptopWatchModel.checkAfterProof(nextAt, now, clean) ?: return@synchronized
     schedule(context, at - now)
   }
 
