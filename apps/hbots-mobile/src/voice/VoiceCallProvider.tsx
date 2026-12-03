@@ -9,6 +9,7 @@ import {
 import { AppState, PermissionsAndroid } from "react-native";
 
 import { appAtomRegistry } from "../personal/atomRegistry";
+import { setVoiceCallActive } from "../personal/backgroundHolds";
 import type { NativePersonal } from "../personal/nativePersonalClient";
 import {
   createCallSession,
@@ -58,6 +59,17 @@ export function VoiceCallProvider({
       appState.remove();
       registerCallSessionForWipe(null);
       session.dispose();
+    };
+  }, [session]);
+
+  // A call keeps the laptop socket open behind another app (personal/backgroundSuspend.ts).
+  useEffect(() => {
+    const sync = () => setVoiceCallActive(session.getView().call !== null, Date.now());
+    sync();
+    const stop = session.subscribe(sync);
+    return () => {
+      stop();
+      setVoiceCallActive(false, Date.now());
     };
   }, [session]);
 

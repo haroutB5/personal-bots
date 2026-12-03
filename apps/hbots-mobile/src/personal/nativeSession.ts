@@ -67,6 +67,8 @@ export async function connectNativeSession(
   appVersion: string,
   onProviders?: (providers: ReadonlyArray<ServerProvider>) => void,
   signal?: AbortSignal,
+  /** Called on every inbound frame, before it is parsed (backgroundSuspend.ts). Must be cheap. */
+  onFrame?: () => void,
 ): Promise<NativeSession> {
   // Warms the socket's connection while the ticket is fetched, and waits for it after.
   const warmed = preconnectSocket(stored.wsBaseUrl);
@@ -103,6 +105,7 @@ export async function connectNativeSession(
         socket.addEventListener("message", () => {
           inbound.count += 1;
           inbound.lastAt = monotonicNow();
+          onFrame?.();
         });
         socket.addEventListener("close", (event) => {
           observed.close = { code: event.code ?? 1006, reason: event.reason ?? "" };

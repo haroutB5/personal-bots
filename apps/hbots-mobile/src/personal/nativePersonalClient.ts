@@ -211,6 +211,16 @@ export interface NativePersonal {
   /** Calls the listener with whether the socket is up now, and again on each change. Returns the stop function. */
   readonly subscribeConnected: (listener: (connected: boolean) => void) => () => void;
   readonly retry: () => void;
+  /**
+   * Closes the socket and keeps it closed until {@link NativePersonal.resumeConnection}: the app
+   * is in the background and nothing needs the laptop (backgroundSuspend.ts). The UI reads
+   * "connecting" meanwhile, so no offline banner shows on the way back.
+   */
+  readonly suspendConnection: () => void;
+  /** Reopens a suspended socket at once, with no backoff wait. No-op when not suspended. */
+  readonly resumeConnection: () => void;
+  /** Calls the listener on every inbound socket frame. Returns the stop function. */
+  readonly subscribeFrames: (listener: () => void) => () => void;
   readonly dispose: () => Promise<void>;
 }
 
@@ -385,6 +395,18 @@ export function createNativePersonal(
   };
   let unstable = 0;
   /**
+   * Suspended in the background (backgroundSuspend.ts): the loop closes the socket and waits for
+   * {@link resumeSignal} instead of reconnecting.
+   */
+  let suspended = false;
+  /** Counts suspensions, so the loop can tell a socket it closed for the background from a drop. */
+  let suspensions = 0;
+  let wakeResume: (() => void) | null = null;
+  const frameListeners = new Set<() => void>();
+  const onFrame = () => {
+    for (const listener of frameListeners) listener();
+  };
+  /**
    * The phone's own network coming back is the one fact the retry loop cannot
    * see, so a light watcher wakes it at once instead of waiting out the
    * backoff. It only ever wakes the loop: recovery happens in place, with no
@@ -457,6 +479,25 @@ export function createNativePersonal(
     let lastDetail = "Can't reach your laptop.";
     for (;;) {
       if (disposed) return;
+      if (suspended) {
+        // Closed for the background: no backoff, no network watch, until the app is back.
+        // "connecting" keeps the offline banner away while the socket reopens.
+        stopNetworkWatch();
+        setState(connectingState(generation.value, 0));
+        await Promise.race([
+          new Promise<void>((resolve) => {
+            wakeResume = resolve;
+          }),
+          disposedPromise,
+        ]);
+        wakeResume = null;
+        retrySignal = newRetrySignal();
+        retryImmediately = false;
+        attempt = 0;
+        unstable = 0;
+        continue;
+      }
+      const suspensionsAtStart = suspensions;
       try {
         generation.value += 1;
         setState(connectingState(generation.value, attempt));
@@ -468,6 +509,7 @@ export function createNativePersonal(
               Effect.runSync(SubscriptionRef.set(providersRef, providers));
             },
             signal,
+            onFrame,
           ),
         );
         if (disposed) {
@@ -529,8 +571,11 @@ export function createNativePersonal(
             restartStatusTimer = null;
           }
         }
-        // A session that drops within ten seconds is part of the same outage.
-        if (Date.now() - connectedAt >= 10_000) {
+        // A socket closed for the background is not an outage (backgroundSuspend.ts).
+        if (suspensions !== suspensionsAtStart) {
+          // Nothing to count: the loop's top waits until the app is back.
+        } else if (Date.now() - connectedAt >= 10_000) {
+          // A session that drops within ten seconds is part of the same outage.
           unstable = 0;
         } else {
           unstable += 1;
@@ -550,13 +595,22 @@ export function createNativePersonal(
         }
       }
       try {
-        if (shouldResetNetworkClient(unstable)) await resetNetworkClient();
+        const closedForBackground = suspensions !== suspensionsAtStart;
+        if (!closedForBackground && shouldResetNetworkClient(unstable)) await resetNetworkClient();
         if (disposed) return;
         const ended = current;
         current = null;
         if (ended !== null) {
           Effect.runSync(SubscriptionRef.set(sessionRef, Option.none()));
           await Promise.race([ended.dispose(), sleep(3_000)]);
+        }
+        if (closedForBackground) {
+          // Still suspended: the loop's top waits. Already resumed (the app came back while the
+          // socket was closing): reconnect at once, with no backoff and no offline state.
+          retrySignal = newRetrySignal();
+          retryImmediately = false;
+          attempt = 0;
+          continue;
         }
         retrySignal = newRetrySignal();
         attempt += 1;
@@ -719,6 +773,26 @@ export function createNativePersonal(
     },
     readConnection: () => ({ connected: socketAlive, generation: generation.value }),
     subscribeConnected: (listener) => subscribeConnectedPhase(stateRef, listener),
+    suspendConnection: () => {
+      if (disposed || suspended) return;
+      suspended = true;
+      suspensions += 1;
+      // Ends the open socket's wait (or a backoff wait) at once; the loop sees `suspended`.
+      retrySignal.wake();
+    },
+    resumeConnection: () => {
+      if (!suspended) return;
+      suspended = false;
+      const wake = wakeResume;
+      wakeResume = null;
+      wake?.();
+    },
+    subscribeFrames: (listener) => {
+      frameListeners.add(listener);
+      return () => {
+        frameListeners.delete(listener);
+      };
+    },
     retry: () => {
       if (current !== null) {
         const session = current;

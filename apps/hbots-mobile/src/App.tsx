@@ -33,6 +33,9 @@ import { pushController } from "./notifications/pushRuntime";
 import { AppAtomRegistryProvider } from "./personal/atomRegistry";
 import { noteStartMark } from "./personal/startPerf";
 import { createNativePersonal, type NativePersonal } from "./personal/nativePersonalClient";
+import { startBackgroundSuspend } from "./personal/backgroundSocket";
+import { startLaptopProof } from "./notifications/laptopProof";
+import { nativeNotify } from "./notifications/nativeNotify";
 import { getOutboxSnapshot } from "@hbots/personal-client/composer/outbox";
 import { wipeLocalData } from "./platform/nativePorts";
 import { startReconnectCheck } from "./reconnectCheck";
@@ -423,6 +426,24 @@ function App() {
       isOn: () => androidPerfOptimizationOn("android-update-on-reconnect"),
     });
   }, [checkForUpdate, readyNative]);
+
+  // Behind another app the socket closes after a grace window (backgroundSuspend.ts), and while it
+  // is up it stands in for the laptop-offline alarm's check (laptopProof.ts).
+  useEffect(() => {
+    if (readyNative === null) {
+      return;
+    }
+    const stopSuspend = startBackgroundSuspend(readyNative);
+    const stopProof = startLaptopProof({
+      subscribeConnected: readyNative.subscribeConnected,
+      report: () => nativeNotify?.laptopReachable?.(),
+      isOn: () => androidPerfOptimizationOn("android-laptop-watch-proof"),
+    });
+    return () => {
+      stopSuspend();
+      stopProof();
+    };
+  }, [readyNative]);
 
   useEffect(() => {
     const timer = setInterval(() => {

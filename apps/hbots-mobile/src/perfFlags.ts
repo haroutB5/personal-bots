@@ -32,7 +32,11 @@ export type AndroidPerfOptimization =
   /** Back pops a focused chat natively at once instead of waiting for JS (shell/nativeBack.ts). */
   | "android-native-back"
   /** A looping motion (working avatar, live work dot) rests after 15 s without a change (motion/motionRest.ts). */
-  | "android-motion-rest";
+  | "android-motion-rest"
+  /** The laptop socket closes 60 s after the app leaves the screen, unless a call or a send needs it (personal/backgroundSuspend.ts). */
+  | "android-background-suspend"
+  /** A live laptop socket counts as a laptop-offline check, so the alarm check is put off while the app is connected (notifications/laptopProof.ts). */
+  | "android-laptop-watch-proof";
 
 let off: ReadonlySet<string> = new Set();
 const watchers = new Set<() => void>();
