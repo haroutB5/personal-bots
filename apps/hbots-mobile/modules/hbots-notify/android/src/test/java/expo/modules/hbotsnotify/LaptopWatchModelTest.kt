@@ -257,3 +257,91 @@ class LaptopProbeTest {
     assertEquals("hbots has not reached your laptop since 14:05. Open hbots to restart it.", LaptopWatchText.body("14:05"))
   }
 }
+
+/** android-laptop-watch-proof: the app's live socket stands in for a passing check. */
+class LaptopWatchProofTest {
+  private val min = 60_000L
+
+  private data class ProofRun(val alarmChecks: Int, val notifyAt: List<Long>)
+
+  /**
+   * The alarm chain plus the app's proofs: while [appConnected] says the app is on screen and the
+   * laptop is up, the app reports every minute (laptopProof.ts) and native re-arms the alarm with
+   * [LaptopWatchModel.checkAfterProof]. A socket to a laptop that is down proves nothing.
+   */
+  private fun simulateWithProofs(
+    durationMs: Long,
+    appConnected: (Long) -> Boolean,
+    laptopUp: (Long) -> Boolean,
+  ): ProofRun {
+    var state = LaptopWatchState()
+    var nextAt = 60_000L
+    var nextProof = 0L
+    var checks = 0
+    val notifyAt = mutableListOf<Long>()
+    while (minOf(nextAt, nextProof) <= durationMs) {
+      if (nextProof < nextAt) {
+        val t = nextProof
+        nextProof += min
+        if (!appConnected(t) || !laptopUp(t)) continue
+        state = LaptopWatchModel.reduce(state, LaptopObservation.REACHABLE, 3_600_000L + t).state
+        LaptopWatchModel.checkAfterProof(nextAt, t)?.let { nextAt = it }
+        continue
+      }
+      val t = nextAt
+      checks += 1
+      val observation = if (laptopUp(t)) LaptopObservation.REACHABLE else LaptopObservation.UNREACHABLE
+      val step = LaptopWatchModel.reduce(state, observation, 3_600_000L + t, 1_700_000_000_000L + t)
+      state = step.state
+      if (step.notify) notifyAt += t
+      nextAt = t + step.nextDelayMs
+    }
+    return ProofRun(checks, notifyAt)
+  }
+
+  @Test fun aConnectedAppNeedsNoAlarmCheck() {
+    val withProofs = simulateWithProofs(60 * min, appConnected = { true }, laptopUp = { true })
+    val alarmOnly = simulateWithProofs(60 * min, appConnected = { false }, laptopUp = { true })
+    assertEquals("an hour on screen, connected: no alarm check at all", 0, withProofs.alarmChecks)
+    assertEquals("the same hour with the app away: a check every 5 minutes", 12, alarmOnly.alarmChecks)
+  }
+
+  @Test fun aProofMovesThePendingCheckAtMostOnceAMinute() {
+    // No check pending: one is set 5 minutes out.
+    assertEquals(5 * min, LaptopWatchModel.checkAfterProof(0, 0))
+    // A report 30 s after the last move leaves the alarm where it is.
+    assertEquals(null, LaptopWatchModel.checkAfterProof(5 * min, 30_000))
+    // A minute later it moves.
+    assertEquals(6 * min, LaptopWatchModel.checkAfterProof(5 * min, min))
+    // A check already set later (after an alert, or sooner proofs) is never pulled in.
+    assertEquals(null, LaptopWatchModel.checkAfterProof(20 * min, min))
+  }
+
+  @Test fun theAlertKeepsItsTenMinuteTimingWhenTheAppWasConnected() {
+    // The app stays on screen while the laptop dies at every second of a 5-minute cycle: the
+    // socket drops with it, so the proofs stop, and the alarm chain finds the outage alone.
+    for (downAtSec in 0 until 300 step 11) {
+      val downAt = 30 * min + downAtSec * 1000L
+      val run = simulateWithProofs(150 * min, appConnected = { true }, laptopUp = { t -> t < downAt })
+      assertEquals("down at +${downAtSec}s: one alert", 1, run.notifyAt.size)
+      val after = run.notifyAt.single() - downAt
+      assertTrue("down at +${downAtSec}s: alert after ${after / 1000}s, not before 10 min", after >= 10 * min)
+      assertTrue("down at +${downAtSec}s: alert after ${after / 1000}s, within 17 min", after <= 17 * min)
+    }
+  }
+
+  @Test fun theAlertKeepsItsTimingAfterTheAppLeavesTheScreen() {
+    // On screen for 20 minutes, then in the background (no proofs); the laptop dies at 47.
+    val downAt = 47 * min
+    val run = simulateWithProofs(150 * min, appConnected = { t -> t < 20 * min }, laptopUp = { t -> t < downAt })
+    val after = run.notifyAt.single() - downAt
+    assertTrue("alert after ${after / 1000}s", after in 10 * min..17 * min)
+  }
+
+  @Test fun aProofEndsAnOutageLikeAPassingCheck() {
+    val down = LaptopWatchState(firstFailAt = 1, lastFailAt = 2, fails = 3, consecutive = 3, consecutiveSince = 1, sinceWall = 5, alerted = true)
+    val step = LaptopWatchModel.reduce(down, LaptopObservation.REACHABLE, 10)
+    assertEquals(LaptopWatchState(), step.state)
+    assertTrue("the offline notice comes down", step.clear)
+  }
+}

@@ -101,6 +101,11 @@ class HbotsNotifyModule : Module() {
 
     Function("clearWorking") { WorkingController.clear(app()) }
 
+    /** The app's socket to the laptop is up: put off the laptop-offline alarm check (LaptopWatch.noteReachable). */
+    Function("laptopReachable") {
+      appContext.reactContext?.applicationContext?.let { LaptopWatch.noteReachableAsync(it) }
+    }
+
     /** Sign-out and revoke: nothing of the old session stays on screen or on disk. */
     Function("wipe") {
       val context = app()

@@ -126,6 +126,32 @@ object LaptopWatch {
     runCatching { context.getSystemService(NotificationManager::class.java)?.deleteNotificationChannel(CHANNEL_ID) }
   }
 
+  /**
+   * The app's socket to the laptop is up (android-laptop-watch-proof): the laptop answered just
+   * now. Records it as a passing check would (an alert or a failure streak ends) and puts the
+   * next alarm check off to [LaptopWatchModel.CHECK_EVERY_MS] from now, so a phone using hbots
+   * is not woken to ask the laptop what the open socket already shows.
+   */
+  fun noteReachable(context: Context) = synchronized(lock) {
+    if (!SessionSource.isStored(context)) return@synchronized
+    val now = SystemClock.elapsedRealtime()
+    val before = load(context)
+    if (before != LaptopWatchState()) {
+      val step = LaptopWatchModel.reduce(before, LaptopObservation.REACHABLE, now, System.currentTimeMillis())
+      save(context, step.state)
+      if (step.clear) cancelNotice(context)
+    }
+    val prefs = prefs(context)
+    val nextAt = if (prefs.getInt("alarmBoot", -2) == bootCount(context)) prefs.getLong("nextAt", 0) else 0L
+    val at = LaptopWatchModel.checkAfterProof(nextAt, now) ?: return@synchronized
+    schedule(context, at - now)
+  }
+
+  /** [noteReachable] off the JS thread, after any check in progress. */
+  internal fun noteReachableAsync(context: Context) {
+    executor.execute { runCatching { noteReachable(context) }.onFailure { Log.w(TAG, "proof failed ${it.javaClass.simpleName}") } }
+  }
+
   /** [stop] off the caller's thread: a check in progress holds the lock for up to 15 s. */
   internal fun stopAsync(context: Context) {
     executor.execute { runCatching { stop(context) }.onFailure { Log.w(TAG, "stop failed ${it.javaClass.simpleName}") } }

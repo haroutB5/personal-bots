@@ -36,6 +36,12 @@ export interface HbotsNotifyModule {
   clearWorking(): void;
   /** The chat was opened: take its notifications out of the shade. */
   cancelForChat(threadId: string): void;
+  /**
+   * The app holds a live socket to the laptop: it answered just now, as a passing laptop-offline
+   * check would. Native puts off the next alarm check (LaptopWatch.noteReachable). Missing in an
+   * APK older than 1.67.83.
+   */
+  laptopReachable?(): void;
   addListener(
     event: "tokenRefresh",
     listener: (event: { token: string }) => void,

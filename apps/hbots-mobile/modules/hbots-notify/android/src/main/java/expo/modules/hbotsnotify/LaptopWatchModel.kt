@@ -66,6 +66,25 @@ object LaptopWatchModel {
   const val MAX_RUN_GAP_MS = 3 * 60 * 60_000L
 
   /**
+   * A live app socket moves the pending check only when that moves it by at least this much, so a
+   * socket that stays up re-arms the alarm about once a minute, not on every report.
+   */
+  const val PROOF_MIN_SHIFT_MS = 60_000L
+
+  /**
+   * The app's live socket to the laptop proved it reachable at [now] (android-laptop-watch-proof):
+   * the same fact a passing check records, so the next check can wait [CHECK_EVERY_MS] from here.
+   * Returns when the next check should run, or null to keep the pending one ([nextAt], 0 when
+   * none is set). A pending check that is already later than that (after an alert) stays.
+   * The alert timing is unchanged: a laptop that goes away is first checked at most
+   * [CHECK_EVERY_MS] after the last proof, exactly as after the last passing check.
+   */
+  fun checkAfterProof(nextAt: Long, now: Long): Long? {
+    val target = now + CHECK_EVERY_MS
+    return if (nextAt <= 0L || target - nextAt >= PROOF_MIN_SHIFT_MS) target else null
+  }
+
+  /**
    * [now] is phone uptime (SystemClock.elapsedRealtime: counts deep sleep, never jumps); the
    * caller starts again from a fresh state, keeping only `alerted`, after a phone reboot.
    * [wallNow] is used only for the notification text.
