@@ -36,6 +36,12 @@ describe("parseMarkdown on hostile input", () => {
     expect(messageFileLinkPaths(text).size).toBe(0);
   });
 
+  it("finds code span closers inside link labels without rescanning the message", () => {
+    const text = `${"[".repeat(990)}\`x${"``x".repeat(SIZE * 10)}\``;
+    expect(() => parseMarkdown(text)).not.toThrow();
+    expect(messageFileLinkPaths(text).size).toBe(0);
+  });
+
   it("keeps a run of unclosed link titles linear", () => {
     const text = '[a](b "'.repeat(SIZE / 7);
     expect(() => parseMarkdown(text)).not.toThrow();

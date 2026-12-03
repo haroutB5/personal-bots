@@ -17,14 +17,14 @@ import { MotionAvatar } from "./MotionAvatar";
 /**
  * The avatar for one motion state. It plays only while its screen is in front,
  * the app is active and reduced motion is off. A looping motion (thinking,
- * working) lands on rest after 15 s without a change (`useMotionRest`).
+ * working) holds still after 15 s without a change (`useMotionRest`).
  * Otherwise it is the static drawing and nothing is scheduled.
  */
 export function LiveAvatarFace({
   shape,
   color,
   size,
-  motion: wanted,
+  motion,
 }: {
   readonly shape: BotAvatarShape;
   readonly color: string;
@@ -35,8 +35,7 @@ export function LiveAvatarFace({
   const focused = useIsFocused();
   const appState = useAppState();
   const runs = pulseRuns({ focused, appState, reduced });
-  const resting = useMotionRest(runs && isContinuousMotion(wanted), wanted);
-  const motion: AvatarMotion = resting ? "idle" : wanted;
+  const resting = useMotionRest(runs && isContinuousMotion(motion), motion);
   const [previous, setPrevious] = useState(motion);
   const [settling, setSettling] = useState(false);
   if (motion !== previous) {
@@ -45,7 +44,8 @@ export function LiveAvatarFace({
   } else if (!runs && settling) {
     setSettling(false);
   }
-  const playback = playbackFor(motion, runs, settling);
+  // A rested loop is the still drawing; the finish hop stays for when the work really ends.
+  const playback = resting ? null : playbackFor(motion, runs, settling);
   if (playback === null) {
     return <BotAvatarArt shape={shape} color={color} size={size} withEyes />;
   }

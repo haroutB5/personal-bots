@@ -184,20 +184,39 @@ function runLength(source: string, start: number, char: string): number {
   return end - start;
 }
 
-/**
- * Where a backtick run of exactly `run` starts, or -1. `misses` remembers run
- * lengths with no closer left, so a message full of stray backticks stays linear.
- */
-function codeClose(source: string, from: number, run: number, misses: Set<number>): number {
-  if (misses.has(run)) return -1;
-  let at = source.indexOf("`", from);
-  while (at !== -1) {
+/** Where each backtick run starts, by run length, in source order; built on first use. */
+type BacktickRuns = { byLength: Map<number, number[]> | null };
+
+function backtickRuns(source: string, runs: BacktickRuns): Map<number, number[]> {
+  if (runs.byLength !== null) return runs.byLength;
+  const byLength = new Map<number, number[]>();
+  for (let at = source.indexOf("`"); at !== -1;) {
     const length = runLength(source, at, "`");
-    if (length === run) return at;
+    const starts = byLength.get(length);
+    if (starts === undefined) byLength.set(length, [at]);
+    else starts.push(at);
     at = source.indexOf("`", at + length);
   }
-  misses.add(run);
-  return -1;
+  runs.byLength = byLength;
+  return byLength;
+}
+
+/**
+ * Where the first backtick run of exactly `run` at or after `from` starts, or -1. One index
+ * of the runs and a binary search, so stray backticks (even inside link labels, which look
+ * for closers from every `[`) stay cheap.
+ */
+function codeClose(source: string, from: number, run: number, runs: BacktickRuns): number {
+  const starts = backtickRuns(source, runs).get(run);
+  if (starts === undefined) return -1;
+  let low = 0;
+  let high = starts.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (starts[middle]! < from) low = middle + 1;
+    else high = middle;
+  }
+  return low < starts.length ? starts[low]! : -1;
 }
 
 function unescape(text: string): string {
@@ -217,7 +236,7 @@ interface LinkMatch {
 }
 
 /** A `[label](destination "title")` starting at `start`, or null. */
-function linkAt(source: string, start: number, misses: Set<number>): LinkMatch | null {
+function linkAt(source: string, start: number, runs: BacktickRuns): LinkMatch | null {
   let depth = 0;
   let index = start + 1;
   for (;;) {
@@ -229,7 +248,7 @@ function linkAt(source: string, start: number, misses: Set<number>): LinkMatch |
     }
     if (char === "`") {
       const run = runLength(source, index, "`");
-      const close = codeClose(source, index + run, run, misses);
+      const close = codeClose(source, index + run, run, runs);
       index = close === -1 ? index + run : close + run;
       continue;
     }
@@ -402,7 +421,7 @@ function unlink(list: NodeList, node: Node): void {
 /** Splits inline source into text, finished spans and emphasis delimiter runs. */
 function scan(source: string, depth: number, options: InlineOptions): NodeList {
   const list: NodeList = { head: null, tail: null, appended: 0 };
-  const misses = new Set<number>();
+  const runs: BacktickRuns = { byLength: null };
   let buffer = "";
   const flush = () => {
     if (buffer.length === 0) return;
@@ -437,7 +456,7 @@ function scan(source: string, depth: number, options: InlineOptions): NodeList {
     }
     if (char === "`") {
       const run = runLength(source, index, "`");
-      const close = codeClose(source, index + run, run, misses);
+      const close = codeClose(source, index + run, run, runs);
       if (close === -1) {
         buffer += source.slice(index, index + run);
         index += run;
@@ -448,7 +467,7 @@ function scan(source: string, depth: number, options: InlineOptions): NodeList {
       continue;
     }
     if (char === "[" && options.links) {
-      const link = linkAt(source, index, misses);
+      const link = linkAt(source, index, runs);
       if (link !== null) {
         pushSpan(makeLink(source.slice(index + 1, link.labelEnd), link.destination, depth));
         index = link.end;
