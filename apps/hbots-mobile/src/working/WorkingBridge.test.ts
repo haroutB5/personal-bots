@@ -118,6 +118,16 @@ describe("working bridge (android-background-suspend)", () => {
     expect(notify.attachWorking).not.toHaveBeenCalled();
   });
 
+  it("back on screen while the socket reopens, a run that ends then still clears the notice", () => {
+    mount();
+    setAppState("background");
+    connection.connected = false;
+    setAppState("active");
+    threads.view = { ...working, threads: [] };
+    act(() => tree?.update(createElement(WorkingBridge, { native })));
+    expect(notify.clearWorking).toHaveBeenCalledTimes(1);
+  });
+
   it("clears the notice when the last run ends", () => {
     mount();
     threads.view = { ...working, threads: [] };

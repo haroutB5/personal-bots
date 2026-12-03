@@ -78,6 +78,11 @@ export interface WorkingPublisher {
    */
   refresh(feed: ReadonlyArray<WorkingFeedBot> | null): void;
   reset(): void;
+  /**
+   * Native removed the notice (the app is back on screen): the next feed is sent even if unchanged and
+   * an empty one still clears, but the old feed is not resent until a fresh one arrives.
+   */
+  forget(): void;
 }
 
 /** How often a working feed is resent. Native shows it at most this often and expires it at 3x. */
@@ -87,9 +92,11 @@ export const HEARTBEAT_MS = 15_000;
 export function createWorkingPublisher(sink: WorkingSink): WorkingPublisher {
   let lastKey = "";
   let current: ReadonlyArray<WorkingFeedBot> = [];
+  let stale = false;
   const publisher: WorkingPublisher = {
     update(feed) {
       if (feed === null) return;
+      stale = false;
       if (feed.length === 0) {
         if (current.length > 0) sink.clear();
         current = [];
@@ -103,7 +110,7 @@ export function createWorkingPublisher(sink: WorkingSink): WorkingPublisher {
       sink.set(feed);
     },
     heartbeat() {
-      if (current.length > 0) sink.set(current);
+      if (!stale && current.length > 0) sink.set(current);
     },
     refresh(feed) {
       if (feed === null) {
@@ -114,6 +121,7 @@ export function createWorkingPublisher(sink: WorkingSink): WorkingPublisher {
         publisher.update(feed);
         return;
       }
+      stale = false;
       current = feed;
       lastKey = feedKey(feed);
       sink.set(feed);
@@ -121,6 +129,11 @@ export function createWorkingPublisher(sink: WorkingSink): WorkingPublisher {
     reset() {
       current = [];
       lastKey = "";
+      stale = false;
+    },
+    forget() {
+      lastKey = "";
+      stale = true;
     },
   };
   return publisher;

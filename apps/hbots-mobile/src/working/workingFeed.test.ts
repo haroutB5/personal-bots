@@ -152,6 +152,26 @@ describe("createWorkingPublisher", () => {
     expect(calls).toEqual(["set:Juno", "set:Juno", "clear"]);
   });
 
+  it("after forget, a run that ends still clears, and the old feed is not resent until a fresh one", () => {
+    const { calls, publisher } = setup();
+    publisher.update(juno);
+    publisher.forget();
+    publisher.heartbeat();
+    publisher.refresh(null);
+    expect(calls).toEqual(["set:Juno"]);
+    publisher.update([]);
+    expect(calls).toEqual(["set:Juno", "clear"]);
+  });
+
+  it("after forget, the unchanged feed is sent again and the heartbeat resumes", () => {
+    const { calls, publisher } = setup();
+    publisher.update(juno);
+    publisher.forget();
+    publisher.update(juno);
+    publisher.heartbeat();
+    expect(calls).toEqual(["set:Juno", "set:Juno", "set:Juno"]);
+  });
+
   it("keys on id, name and note", () => {
     expect(feedKey(juno)).not.toBe(feedKey([{ ...juno[0]!, note: "x" }]));
   });

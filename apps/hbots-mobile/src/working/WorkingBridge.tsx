@@ -73,7 +73,7 @@ export function WorkingBridge({ native }: { readonly native: NativePersonal }) {
       } catch (cause) {
         console.warn("Could not refresh the working notification.", cause);
       }
-      publisher.current?.reset();
+      publisher.current?.forget();
       heartbeat();
     };
     if (suspendOn() && AppState.currentState === "active") attach();
