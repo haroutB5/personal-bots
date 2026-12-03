@@ -25,7 +25,15 @@ object WorkingNotification {
    */
   const val EXPIRE_MS = 45_000L
 
-  fun post(context: Context, plan: WorkingPlan, startedAt: Long) {
+  /**
+   * A notice the app stopped updating because it closed its socket behind another app
+   * (android-background-suspend): it says so and stays this long, so a long run keeps its notice and
+   * its Stop button without the app streaming in the background.
+   */
+  const val DETACHED_EXPIRE_MS = 10 * 60_000L
+  const val DETACHED_TEXT = "Open hbots for live progress"
+
+  fun post(context: Context, plan: WorkingPlan, startedAt: Long, detached: Boolean = false) {
     if (!NotificationSender.canPost(context)) {
       Log.i(TAG, "working notification skipped permission off")
       return
@@ -37,6 +45,8 @@ object WorkingNotification {
       .setColor(0xFFC9C9C5.toInt())
       .setContentTitle(plan.title)
       .setContentText(plan.lines.firstOrNull().orEmpty())
+      // In the header, so it shows collapsed and expanded, over the last lines the app sent.
+      .setSubText(if (detached) DETACHED_TEXT else null)
       .setStyle(style(presentation.body))
       .setRequestPromotedOngoing(presentation.promote)
       .setOngoing(true)
@@ -45,7 +55,7 @@ object WorkingNotification {
       .setShowWhen(true)
       .setWhen(startedAt)
       .setUsesChronometer(true)
-      .setTimeoutAfter(EXPIRE_MS)
+      .setTimeoutAfter(if (detached) DETACHED_EXPIRE_MS else EXPIRE_MS)
       .setCategory(NotificationCompat.CATEGORY_PROGRESS)
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -114,6 +124,12 @@ object WorkingController {
     handler.post { run(app, gate.clear()) }
   }
 
+  /** The app closed its socket behind another app: keep the notice, marked not live, for longer. */
+  fun detach(context: Context) {
+    val app = context.applicationContext
+    handler.post { run(app, gate.detach(System.currentTimeMillis())) }
+  }
+
   /** Sign-out: forget everything, cancel any deferred post, remove the notice. */
   fun reset(context: Context) {
     val app = context.applicationContext
@@ -130,7 +146,9 @@ object WorkingController {
       is WorkingDecision.Post -> {
         cancelTimer()
         val policy = PolicyStore.read(context)
-        WorkingPlanner.plan(decision.bots, policy)?.let { WorkingNotification.post(context, it, decision.startedAt) }
+        WorkingPlanner.plan(decision.bots, policy)?.let {
+          WorkingNotification.post(context, it, decision.startedAt, decision.detached)
+        }
       }
       is WorkingDecision.Defer -> {
         cancelTimer()

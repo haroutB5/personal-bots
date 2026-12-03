@@ -34,6 +34,8 @@ export interface HbotsNotifyModule {
   wipe(): void;
   setWorking(bots: readonly WorkingBot[]): void;
   clearWorking(): void;
+  /** The socket closed behind another app: native keeps the working notice, marked not live, for 10 min. */
+  detachWorking?(): void;
   /** The chat was opened: take its notifications out of the shade. */
   cancelForChat(threadId: string): void;
   /**

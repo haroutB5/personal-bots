@@ -2,8 +2,12 @@ package expo.modules.hbotsnotify
 
 sealed interface WorkingDecision {
   data object Nothing : WorkingDecision
-  /** Show these bots now. `startedAt` is when the current working stretch began (the chronometer). */
-  data class Post(val bots: List<WorkingBot>, val startedAt: Long) : WorkingDecision
+  /**
+   * Show these bots now. `startedAt` is when the current working stretch began (the chronometer).
+   * `detached`: the app stopped listening (its socket closed behind another app), so the notice says
+   * it is not live and stays longer.
+   */
+  data class Post(val bots: List<WorkingBot>, val startedAt: Long, val detached: Boolean = false) : WorkingDecision
   /** Hold the newest list and call [WorkingGate.due] after this long. */
   data class Defer(val delayMs: Long) : WorkingDecision
   data object Clear : WorkingDecision
@@ -20,6 +24,7 @@ class WorkingGate(private val minGapMs: Long = MIN_GAP_MS) {
   private var shown: List<WorkingBot> = emptyList()
   private var pending: List<WorkingBot>? = null
   private var startedAt = 0L
+  private var detached = false
 
   @Synchronized
   fun update(now: Long, bots: List<WorkingBot>): WorkingDecision {
@@ -30,7 +35,8 @@ class WorkingGate(private val minGapMs: Long = MIN_GAP_MS) {
       return post(now, bots)
     }
     val elapsed = now - last
-    if (elapsed >= minGapMs) return post(now, bots)
+    // A detached notice says it is not live: the first list after the app listens again replaces it at once.
+    if (detached || elapsed >= minGapMs) return post(now, bots)
     if (bots == shown) {
       pending = null
       return WorkingDecision.Nothing
@@ -48,6 +54,18 @@ class WorkingGate(private val minGapMs: Long = MIN_GAP_MS) {
     return post(now, next)
   }
 
+  /** The app stopped listening: the newest list, shown as not live, or nothing when no notice shows. */
+  @Synchronized
+  fun detach(now: Long): WorkingDecision {
+    if (lastPostAt == null) return WorkingDecision.Nothing
+    val bots = pending ?: shown
+    lastPostAt = now
+    shown = bots
+    pending = null
+    detached = true
+    return WorkingDecision.Post(bots, startedAt, detached = true)
+  }
+
   @Synchronized
   fun clear(): WorkingDecision {
     val wasShowing = lastPostAt != null
@@ -61,12 +79,14 @@ class WorkingGate(private val minGapMs: Long = MIN_GAP_MS) {
     shown = emptyList()
     pending = null
     startedAt = 0L
+    detached = false
   }
 
   private fun post(now: Long, bots: List<WorkingBot>): WorkingDecision {
     lastPostAt = now
     shown = bots
     pending = null
+    detached = false
     return WorkingDecision.Post(bots, startedAt)
   }
 

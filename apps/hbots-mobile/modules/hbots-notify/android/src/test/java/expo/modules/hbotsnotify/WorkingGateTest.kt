@@ -102,4 +102,33 @@ class WorkingGateTest {
     gate.reset()
     assertEquals(WorkingDecision.Post(listOf(a), 2_000), gate.update(2_000, listOf(a)))
   }
+
+  @Test fun detachingReshowsTheNewestListAsNotLive() {
+    val gate = WorkingGate()
+    gate.update(0, listOf(a))
+    gate.update(5_000, listOf(a, b))
+    assertEquals(WorkingDecision.Post(listOf(a, b), 0, detached = true), gate.detach(6_000))
+    // Nothing deferred is left to replace it while the app is away.
+    assertEquals(WorkingDecision.Nothing, gate.due(30_000))
+  }
+
+  @Test fun detachingWithNothingShownDoesNothing() {
+    assertEquals(WorkingDecision.Nothing, WorkingGate().detach(1_000))
+  }
+
+  @Test fun theFirstListAfterADetachIsLiveAtOnceEvenInsideTheWindow() {
+    val gate = WorkingGate()
+    gate.update(0, listOf(a))
+    gate.detach(1_000)
+    assertEquals(WorkingDecision.Post(listOf(a), 0), gate.update(2_000, listOf(a)))
+    // Then the 15 s rule again.
+    assertEquals(WorkingDecision.Nothing, gate.update(3_000, listOf(a)))
+  }
+
+  @Test fun aClearAfterADetachRemovesTheNotice() {
+    val gate = WorkingGate()
+    gate.update(0, listOf(a))
+    gate.detach(1_000)
+    assertEquals(WorkingDecision.Clear, gate.update(2_000, emptyList()))
+  }
 }

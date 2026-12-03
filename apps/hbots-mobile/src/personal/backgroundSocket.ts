@@ -1,5 +1,6 @@
 import { AppState } from "react-native";
 
+import { nativeNotify } from "../notifications/nativeNotify";
 import { androidPerfOptimizationOn } from "../perfFlags";
 import { backgroundHoldAt } from "./backgroundHolds";
 import { createBackgroundSuspend } from "./backgroundSuspend";
@@ -16,7 +17,15 @@ export function startBackgroundSuspend(native: NativePersonal): () => void {
     now: Date.now,
     isOn: () => androidPerfOptimizationOn("android-background-suspend"),
     hold: () => backgroundHoldAt(Date.now()),
-    suspend: native.suspendConnection,
+    suspend: () => {
+      native.suspendConnection();
+      // The "bots working" notice stops updating now: native marks it so and keeps it longer.
+      try {
+        nativeNotify?.detachWorking?.();
+      } catch (cause) {
+        console.warn("Could not detach the working notification.", cause);
+      }
+    },
     resume: native.resumeConnection,
   });
   policy.appState(AppState.currentState);

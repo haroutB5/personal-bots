@@ -101,6 +101,9 @@ class HbotsNotifyModule : Module() {
 
     Function("clearWorking") { WorkingController.clear(app()) }
 
+    /** The app closed its socket behind another app (android-background-suspend). */
+    Function("detachWorking") { WorkingController.detach(app()) }
+
     /** The app's socket to the laptop is up: put off the laptop-offline alarm check (LaptopWatch.noteReachable). */
     Function("laptopReachable") {
       appContext.reactContext?.applicationContext?.let { LaptopWatch.noteReachableAsync(it) }

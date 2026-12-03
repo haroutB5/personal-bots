@@ -48,9 +48,14 @@ export function WorkingBridge({ native }: { readonly native: NativePersonal }) {
   }, [feed]);
 
   useEffect(() => {
-    const timer = setInterval(() => publisher.current?.heartbeat(), HEARTBEAT_MS);
+    // Only while connected: back from the background the last list may be minutes old, and the
+    // fresh one replaces a detached notice as soon as it arrives.
+    const heartbeat = () => {
+      if (native.readConnection().connected) publisher.current?.heartbeat();
+    };
+    const timer = setInterval(heartbeat, HEARTBEAT_MS);
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") publisher.current?.heartbeat();
+      if (state === "active") heartbeat();
     });
     return () => {
       clearInterval(timer);
@@ -59,7 +64,7 @@ export function WorkingBridge({ native }: { readonly native: NativePersonal }) {
       publisher.current?.update([]);
       publisher.current?.reset();
     };
-  }, []);
+  }, [native]);
 
   return null;
 }
