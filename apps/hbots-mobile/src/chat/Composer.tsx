@@ -102,6 +102,7 @@ import { localImages } from "./localImages";
 import { shrinkDrafts } from "./photoDrafts";
 import { photosToWarm } from "./photoThumb";
 import { draftKey } from "./linkDraft";
+import { withSendHold } from "../personal/backgroundHolds";
 import { blockedMessage } from "../share/pickerModel";
 import { discardCameraDraft, discardShare, readShare, shrinkPhoto } from "../share/shareIntake";
 import { SheetAction, SheetCancel, SheetShell } from "../sheets/SheetShell";
@@ -1022,7 +1023,8 @@ export function Composer({
       onSent();
       return true;
     }
-    return await dispatch(messageId);
+    // Holds the laptop socket open behind another app until the send ends (backgroundHolds.ts).
+    return await withSendHold(() => dispatch(messageId));
   };
 
   const retry = async (messageId: string): Promise<boolean> => {
@@ -1031,7 +1033,8 @@ export function Composer({
     activeSends.current.set(messageId, { ...active, outgoing: retrySend(active.outgoing) });
     onPendingChange((pending) => setPendingState(pending, messageId, "sending"));
     setNotice(null);
-    return await dispatch(messageId);
+    // Holds the laptop socket open behind another app until the send ends (backgroundHolds.ts).
+    return await withSendHold(() => dispatch(messageId));
   };
 
   const forget = (messageId: string) => {

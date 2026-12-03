@@ -115,6 +115,7 @@ import type { PendingSend } from "../chat/composerSendModel";
 import { RiseIn } from "../motion/RiseIn";
 import type { ChatEntry } from "../nav/chatEntry";
 import { BotAvatar } from "../shell/BotAvatar";
+import { withSendHold } from "../personal/backgroundHolds";
 import type { NativePersonal } from "../personal/nativePersonalClient";
 import { tokens } from "../shell/tokens";
 import { BotUsageSheet } from "../sheets/BotUsageSheet";
@@ -730,24 +731,26 @@ export function ChatScreen({
     closeSettings();
     if (target.threadId !== threadId || record?.bot == null || thread === null) return;
     const messageId = newOutboxId();
-    const result = await startTurn({
-      environmentId,
-      input: {
-        commandId: CommandId.make(outboxCommandId(messageId)),
-        threadId: ThreadId.make(threadId),
-        message: {
-          messageId: MessageId.make(messageId),
-          role: "user",
-          text: WRAPUP_CHAT_PROMPT,
-          attachments: [],
+    const result = await withSendHold(() =>
+      startTurn({
+        environmentId,
+        input: {
+          commandId: CommandId.make(outboxCommandId(messageId)),
+          threadId: ThreadId.make(threadId),
+          message: {
+            messageId: MessageId.make(messageId),
+            role: "user",
+            text: WRAPUP_CHAT_PROMPT,
+            attachments: [],
+          },
+          modelSelection: botEffectiveModelSelection(record.bot),
+          titleSeed: thread.title,
+          runtimeMode: thread.runtimeMode,
+          interactionMode: thread.interactionMode,
+          createdAt: new Date().toISOString(),
         },
-        modelSelection: botEffectiveModelSelection(record.bot),
-        titleSeed: thread.title,
-        runtimeMode: thread.runtimeMode,
-        interactionMode: thread.interactionMode,
-        createdAt: new Date().toISOString(),
-      },
-    });
+      }),
+    );
     setActionError(failureText(result, "Couldn't start the wrapup. Try again."));
   };
 

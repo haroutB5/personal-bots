@@ -19,6 +19,7 @@ import {
   type MicAnswer,
 } from "./callSession";
 import { lockCallLine, type LockCallLine } from "./callLock";
+import { callIsOver } from "./callViewModel";
 import { callNotificationAsk } from "./callNotificationAsk";
 import { hbotsVoice } from "./hbotsVoice";
 import { createVoiceRunner } from "./nativeVoiceRunner";
@@ -64,7 +65,11 @@ export function VoiceCallProvider({
 
   // A call keeps the laptop socket open behind another app (personal/backgroundSuspend.ts).
   useEffect(() => {
-    const sync = () => setVoiceCallActive(session.getView().call !== null, Date.now());
+    // Over when it ends, not when the call view closes (a paused timer in the background).
+    const sync = () => {
+      const view = session.getView();
+      setVoiceCallActive(view.call !== null && !callIsOver(view.snapshot.state), Date.now());
+    };
     sync();
     const stop = session.subscribe(sync);
     return () => {

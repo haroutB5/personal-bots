@@ -7,6 +7,7 @@ import {
   resetBackgroundHoldsForTest,
   setVoiceCallActive,
   VOICE_CALL_TAIL_MS,
+  withSendHold,
 } from "./backgroundHolds";
 
 afterEach(resetBackgroundHoldsForTest);
@@ -43,6 +44,43 @@ describe("background holds", () => {
     expect(outboxNeedsSocket(outbox([entry("a", "waiting")]))).toBe(true);
     expect(outboxNeedsSocket(outbox([entry("a", "failed")], ["a"]))).toBe(true);
     expect(backgroundHoldAt(0, () => outbox([entry("a", "waiting")]))).toBe("outbox");
+  });
+
+  it("hold the socket while a send from the chat box runs (its uploads and ack need it)", async () => {
+    let finish: (sent: boolean) => void = () => undefined;
+    const sending = withSendHold(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    expect(backgroundHoldAt(0, empty)).toBe("send");
+    finish(true);
+    await expect(sending).resolves.toBe(true);
+    expect(backgroundHoldAt(0, empty)).toBe(null);
+  });
+
+  it("release the send hold when the send fails, and count sends that overlap", async () => {
+    let fail: (cause: Error) => void = () => undefined;
+    let finish: () => void = () => undefined;
+    const first = withSendHold(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    const second = withSendHold(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    fail(new Error("upload refused"));
+    await expect(first).rejects.toThrow("upload refused");
+    expect(backgroundHoldAt(0, empty)).toBe("send");
+    finish();
+    await second;
+    expect(backgroundHoldAt(0, empty)).toBe(null);
   });
 
   it("let a failed message wait for the owner without holding the socket", () => {

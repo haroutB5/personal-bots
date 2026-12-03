@@ -8,6 +8,7 @@ import { buildWrapupTurnInput } from "@hbots/personal-client/bots/wrapupChat";
 import { useCallback, useState } from "react";
 
 import { useThreadDetailView, useThreadRef, type ChatEnvironment } from "../chat/chatEnvironment";
+import { withSendHold } from "../personal/backgroundHolds";
 import type { NativePersonal } from "../personal/nativePersonalClient";
 
 export interface WrapupChat {
@@ -34,16 +35,18 @@ export function useWrapupChat(
     if (thread === null || threadId === null || sending) return false;
     setSending(true);
     try {
-      const result = await startTurn({
-        environmentId: native.environmentId,
-        input: buildWrapupTurnInput({
-          threadId: ThreadId.make(threadId),
-          thread,
-          botModelSelection: bot === null ? null : botEffectiveModelSelection(bot),
-          messageId: MessageId.make(native.client.ports.ids.randomUUID()),
-          createdAt: new Date().toISOString(),
+      const result = await withSendHold(() =>
+        startTurn({
+          environmentId: native.environmentId,
+          input: buildWrapupTurnInput({
+            threadId: ThreadId.make(threadId),
+            thread,
+            botModelSelection: bot === null ? null : botEffectiveModelSelection(bot),
+            messageId: MessageId.make(native.client.ports.ids.randomUUID()),
+            createdAt: new Date().toISOString(),
+          }),
         }),
-      });
+      );
       return result._tag === "Success";
     } catch {
       return false;

@@ -15,8 +15,14 @@ export const BACKGROUND_GRACE_MS = 60_000;
  */
 export const SUSPEND_CONFIRM_MS = 1_000;
 
+/**
+ * A close armed longer ago than this is armed again, not done: Android may let a cached app run for
+ * a moment (a push) and freeze it again, and the burst on the way back must not find an old arming.
+ */
+export const ARM_EXPIRES_MS = 10_000;
+
 /** Why the socket must stay open in the background right now. */
-export type BackgroundHold = "voice-call" | "outbox";
+export type BackgroundHold = "voice-call" | "send" | "outbox";
 
 export interface BackgroundSuspendDeps {
   /** A clock that system time changes do not move. */
@@ -78,7 +84,7 @@ export function createBackgroundSuspend(deps: BackgroundSuspendDeps): Background
         armedAt = null;
         return;
       }
-      if (armedAt === null) {
+      if (armedAt === null || now < armedAt || now - armedAt > ARM_EXPIRES_MS) {
         armedAt = now;
         return;
       }

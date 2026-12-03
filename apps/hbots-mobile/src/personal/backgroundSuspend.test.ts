@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  ARM_EXPIRES_MS,
   BACKGROUND_GRACE_MS,
   createBackgroundSuspend,
   SUSPEND_CONFIRM_MS,
@@ -98,6 +99,33 @@ describe("background socket suspension", () => {
     advance(BACKGROUND_GRACE_MS);
     policy.activity();
     expect(log).toEqual([]);
+  });
+
+  it("arms again, not closes, when the last arming is stale (a cached app thawed for a push)", () => {
+    const { log, policy, advance } = harness();
+    policy.appState("background");
+    advance(BACKGROUND_GRACE_MS);
+    // A lone frame while Android lets the app run for a moment, then it is frozen again.
+    policy.activity();
+    advance(5 * 60_000);
+    // The owner taps a notification: held-back frames, then "active".
+    for (let i = 0; i < 50; i += 1) policy.activity();
+    advance(300);
+    policy.appState("active");
+    expect(log).toEqual([]);
+  });
+
+  it("closes once frames keep coming after a stale arming", () => {
+    const { log, policy, advance } = harness();
+    policy.appState("background");
+    advance(BACKGROUND_GRACE_MS);
+    policy.activity();
+    advance(ARM_EXPIRES_MS + 1);
+    policy.activity();
+    expect(log).toEqual([]);
+    advance(SUSPEND_CONFIRM_MS);
+    policy.activity();
+    expect(log).toEqual(["suspend"]);
   });
 
   it("reopens at once when the app comes back, and only then", () => {
