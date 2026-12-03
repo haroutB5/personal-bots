@@ -771,6 +771,32 @@ class Run:
             time.sleep(0.5)
         return None, 0
 
+    def probe_markdown(self):
+        """GFMDEMO (1.67.82): one reply in every GitHub-flavoured shape, screenshotted; no markers left raw."""
+        self.open_bot("Developer")
+        self.say("Developer", "GFMDEMO")
+        time.sleep(1.5)
+        self.dismiss()
+        s, ok = self.d.wait(lambda s: s.first(text=r"int main\(\) \{ return 0; \}"), 20)
+        self.shot("markdown-gfm")
+        texts = s.texts()
+        if not s.first(text=r"GFM check"):
+            # A tall reply: the chat sits at its end, so look at its top half too.
+            self.d.swipe(540, 900, 540, 1700, 500)
+            time.sleep(1.0)
+            self.shot("markdown-gfm-top")
+            texts = self.d.dump().texts() + texts
+        joined = "\n".join(texts)
+        self.note("markdown: visible texts " + json.dumps(texts[-30:]))
+        expect = [r"GFM check", r"Second level", r"Third level", r"struck out", r"snake_case_name", r"2 \* 3 \* 4 = 24",
+                  r"done task", r"open task", r"A quote that", r"bold label", r"code with ` tick", r"\*not italic\*", r"int main"]
+        missing = [x for x in expect if not re.search(x, joined)]
+        raw = [x for x in (r"~~", r"\*\*", r"___", r"\[x\]", r"\[ \]", r"^---$", r"^> ", r"~~~", r"\]\(") if re.search(x, joined, re.M)]
+        self.note(f"markdown: missing {missing}, raw markers {raw}")
+        if missing or raw:
+            raise AssertionError(f"markdown reply: missing {missing}, raw markers {raw}")
+        self.note("markdown: PASS, every shape drawn and no raw marker on screen")
+
     def probe_offline_draft(self):
         """Cases C (online baseline) and B (airplane mode, real Send on the live node, network back). Not a verification flow."""
         out = []
@@ -1692,6 +1718,16 @@ def run_all(r, a):
     if a.probe == "offline-draft":
         t = time.time()
         r.probe_offline_draft()
+        json.dump({"version": r.version, "probe": a.probe, "flows_seconds": round(time.time() - t), "setup_reason": "", "results": []}, open(f"{r.ev}/drive.json", "w"), indent=1)
+        return 0
+    if a.probe == "markdown":
+        t = time.time()
+        try:
+            r.probe_markdown()
+        except Exception as e:
+            r.note(f"PROBE FAILED: {type(e).__name__}: {e}")
+            r.save_diag("probe-fail")
+            return 1
         json.dump({"version": r.version, "probe": a.probe, "flows_seconds": round(time.time() - t), "setup_reason": "", "results": []}, open(f"{r.ev}/drive.json", "w"), indent=1)
         return 0
     if a.probe == "battery":

@@ -23,6 +23,7 @@
 //   WIDECODE  an unwrapped code block wider than a phone (the sideways-scroll checks drag them).
 //   FILELINKS  a list of file links in every shape a bot writes: home-relative, absolute, ~/, a mapped
 //     Windows path, pdf, png, json, an unknown type and files that hold secrets (1.66.97).
+//   GFMDEMO  one reply in every GitHub-flavoured shape the chat draws (1.67.82 markdown screenshot).
 //   MDFIX  markdown the upstream-pick fixes cover: a wide ordered-list marker, model ids in inline code,
 //     a bare <A> placeholder, and a link and image whose destination is a Windows path.
 //   DELEGATE:<botId>  calls the delegate_task MCP tool (not on a [Task continuation] turn, which quotes
@@ -878,6 +879,36 @@ lines.on("line", async (line) => {
     const home = (process.env.HOME ?? "").replaceAll("\\", "/");
     assistant(
       `Files:\n\n- [home-relative](.personal-bots/qa/run/RESULT.md)\n- [absolute](${home}/docs/ABSOLUTE.md)\n- [tilde](~/docs/TILDE.md)\n- [windows](C:/Claude/AI/reports/WINDOWS.md)\n- [pdf](docs/spec.pdf)\n- [png](docs/shot.png)\n- [json](docs/data.json)\n- [binary](docs/blob.bin)\n- [env](docs/.env)\n- [auth](~/auth.json)\n- [ssh](~/.ssh/id_rsa)\n`,
+    );
+    finish("ok", false);
+    return;
+  }
+  if (text.includes("GFMDEMO")) {
+    assistant(
+      [
+        "# GFM check",
+        "## Second level",
+        "### Third level",
+        "",
+        "Plain **bold**, *italic*, ***both***, ___under both___ and **bold with *italic* inside**.",
+        "~~struck out~~ next to snake_case_name and 2 * 3 * 4 = 24.",
+        "",
+        "---",
+        "",
+        "- [x] done task",
+        "- [ ] open task",
+        "  that continues here",
+        "",
+        "> A quote that",
+        "spans two lines",
+        "",
+        "Link [**bold label**](https://example.com/a_(b)) and ``code with ` tick``, \\*not italic\\*.",
+        "",
+        "~~~c++",
+        "int main() { return 0; }",
+        "~~~",
+        "",
+      ].join("\n"),
     );
     finish("ok", false);
     return;
