@@ -30,7 +30,9 @@ export type AndroidPerfOptimization =
   /** A chat opens with only the rows that cover the screen; the rest render after the slide (chat/openWindow.ts). */
   | "android-chat-open-window"
   /** Back pops a focused chat natively at once instead of waiting for JS (shell/nativeBack.ts). */
-  | "android-native-back";
+  | "android-native-back"
+  /** A looping motion (working avatar, live work dot) rests after 15 s without a change (motion/motionRest.ts). */
+  | "android-motion-rest";
 
 let off: ReadonlySet<string> = new Set();
 const watchers = new Set<() => void>();

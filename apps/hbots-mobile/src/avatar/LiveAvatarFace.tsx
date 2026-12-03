@@ -1,4 +1,8 @@
-import type { AvatarMotion } from "@hbots/personal-client/bots/avatarMotionState";
+import {
+  isContinuousMotion,
+  type AvatarMotion,
+} from "@hbots/personal-client/bots/avatarMotionState";
+import { useMotionRest } from "../motion/motionRest";
 import { pulseRuns } from "../motion/pulseGate";
 import { useAppState } from "../motion/useAppState";
 import { useReducedMotion } from "../motion/useReducedMotion";
@@ -12,14 +16,15 @@ import { MotionAvatar } from "./MotionAvatar";
 
 /**
  * The avatar for one motion state. It plays only while its screen is in front,
- * the app is active and reduced motion is off. Otherwise it is the static
- * drawing and nothing is scheduled.
+ * the app is active and reduced motion is off. A looping motion (thinking,
+ * working) lands on rest after 15 s without a change (`useMotionRest`).
+ * Otherwise it is the static drawing and nothing is scheduled.
  */
 export function LiveAvatarFace({
   shape,
   color,
   size,
-  motion,
+  motion: wanted,
 }: {
   readonly shape: BotAvatarShape;
   readonly color: string;
@@ -30,6 +35,8 @@ export function LiveAvatarFace({
   const focused = useIsFocused();
   const appState = useAppState();
   const runs = pulseRuns({ focused, appState, reduced });
+  const resting = useMotionRest(runs && isContinuousMotion(wanted), wanted);
+  const motion: AvatarMotion = resting ? "idle" : wanted;
   const [previous, setPrevious] = useState(motion);
   const [settling, setSettling] = useState(false);
   if (motion !== previous) {
