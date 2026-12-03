@@ -7,6 +7,14 @@
 /** How long a socket may stay open after the app leaves the screen. A quick switch back is free. */
 export const BACKGROUND_GRACE_MS = 60_000;
 
+/**
+ * A frame past the grace window only arms the close; a frame this much later does it. Coming back
+ * to the app, Android lets the network and the process run again before the app is told it is on
+ * screen, so a burst of held-back frames lands first: one of them must not close the socket just
+ * as the app reopens it. Frames that keep arriving in the background close it within a second.
+ */
+export const SUSPEND_CONFIRM_MS = 1_000;
+
 /** Why the socket must stay open in the background right now. */
 export type BackgroundHold = "voice-call" | "outbox";
 
@@ -22,6 +30,7 @@ export interface BackgroundSuspendDeps {
   /** Reopen it at once. */
   readonly resume: () => void;
   readonly graceMs?: number;
+  readonly confirmMs?: number;
 }
 
 export interface BackgroundSuspend {
@@ -36,16 +45,20 @@ export interface BackgroundSuspend {
 
 export function createBackgroundSuspend(deps: BackgroundSuspendDeps): BackgroundSuspend {
   const graceMs = deps.graceMs ?? BACKGROUND_GRACE_MS;
+  const confirmMs = deps.confirmMs ?? SUSPEND_CONFIRM_MS;
   /** When the app left the screen, null while it is on screen. */
   let backgroundSince: number | null = null;
   let suspended = false;
   let held: BackgroundHold | null = null;
+  /** When a frame past the grace window armed the close, null while nothing is armed. */
+  let armedAt: number | null = null;
 
   return {
     appState(state) {
       if (state === "active") {
         backgroundSince = null;
         held = null;
+        armedAt = null;
         if (suspended) {
           suspended = false;
           deps.resume();
@@ -57,10 +70,20 @@ export function createBackgroundSuspend(deps: BackgroundSuspendDeps): Background
     },
     activity() {
       if (suspended || backgroundSince === null) return;
-      if (deps.now() - backgroundSince < graceMs) return;
+      const now = deps.now();
+      if (now - backgroundSince < graceMs) return;
       if (!deps.isOn()) return;
       held = deps.hold();
-      if (held !== null) return;
+      if (held !== null) {
+        armedAt = null;
+        return;
+      }
+      if (armedAt === null) {
+        armedAt = now;
+        return;
+      }
+      if (now - armedAt < confirmMs) return;
+      armedAt = null;
       suspended = true;
       deps.suspend();
     },

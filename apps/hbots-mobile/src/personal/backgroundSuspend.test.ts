@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   BACKGROUND_GRACE_MS,
   createBackgroundSuspend,
+  SUSPEND_CONFIRM_MS,
   type BackgroundHold,
 } from "./backgroundSuspend";
 
@@ -20,7 +21,13 @@ function harness(options: { on?: boolean; hold?: BackgroundHold | null } = {}) {
   const advance = (ms: number) => {
     clock.now += ms;
   };
-  return { log, policy, advance, state };
+  /** Frames that keep arriving: one arms the close, one a confirm window later does it. */
+  const frames = () => {
+    policy.activity();
+    advance(SUSPEND_CONFIRM_MS);
+    policy.activity();
+  };
+  return { log, policy, advance, state, frames };
 }
 
 describe("background socket suspension", () => {
@@ -48,10 +55,16 @@ describe("background socket suspension", () => {
     expect(log).toEqual([]);
   });
 
-  it("closes the socket on the first frame after the grace window, once", () => {
+  it("closes the socket once frames keep coming a second past the grace window, once", () => {
     const { log, policy, advance } = harness();
     policy.appState("background");
     advance(BACKGROUND_GRACE_MS);
+    policy.activity();
+    expect(log).toEqual([]);
+    advance(SUSPEND_CONFIRM_MS - 1);
+    policy.activity();
+    expect(log).toEqual([]);
+    advance(1);
     policy.activity();
     policy.activity();
     advance(BACKGROUND_GRACE_MS);
@@ -60,20 +73,38 @@ describe("background socket suspension", () => {
     expect(policy.isSuspended()).toBe(true);
   });
 
-  it("does nothing in the background until a frame arrives (Android stops JS timers there)", () => {
-    const { log, policy, advance } = harness();
+  it("does nothing in the background until frames arrive (Android stops JS timers there)", () => {
+    const { log, policy, advance, frames } = harness();
     policy.appState("background");
     advance(10 * BACKGROUND_GRACE_MS);
     expect(log).toEqual([]);
-    policy.activity();
+    frames();
     expect(log).toEqual(["suspend"]);
   });
 
-  it("reopens at once when the app comes back, and only then", () => {
+  it("keeps the socket when held-back frames land just before the app is back on screen", () => {
+    // Android thaws the app and its network first: a burst of frames, then "active".
     const { log, policy, advance } = harness();
+    policy.appState("background");
+    advance(5 * BACKGROUND_GRACE_MS);
+    for (let i = 0; i < 50; i += 1) policy.activity();
+    advance(200);
+    policy.appState("active");
+    advance(SUSPEND_CONFIRM_MS);
+    policy.activity();
+    expect(log).toEqual([]);
+    // The next trip to the background starts clean: no close armed from the last one.
     policy.appState("background");
     advance(BACKGROUND_GRACE_MS);
     policy.activity();
+    expect(log).toEqual([]);
+  });
+
+  it("reopens at once when the app comes back, and only then", () => {
+    const { log, policy, advance, frames } = harness();
+    policy.appState("background");
+    advance(BACKGROUND_GRACE_MS);
+    frames();
     policy.appState("background");
     expect(log).toEqual(["suspend"]);
     policy.appState("active");
@@ -93,57 +124,74 @@ describe("background socket suspension", () => {
   });
 
   it("keeps the socket while a voice call needs it, and closes once the call is over", () => {
-    const { log, policy, advance, state } = harness({ hold: "voice-call" });
+    const { log, policy, advance, state, frames } = harness({ hold: "voice-call" });
     policy.appState("background");
     advance(5 * BACKGROUND_GRACE_MS);
-    policy.activity();
+    frames();
+    frames();
     expect(log).toEqual([]);
     expect(policy.lastHold()).toBe("voice-call");
     state.hold = null;
-    policy.activity();
+    frames();
     expect(log).toEqual(["suspend"]);
   });
 
   it("keeps the socket while a message is still being sent", () => {
-    const { log, policy, advance, state } = harness({ hold: "outbox" });
+    const { log, policy, advance, state, frames } = harness({ hold: "outbox" });
     policy.appState("background");
     advance(BACKGROUND_GRACE_MS);
-    policy.activity();
+    frames();
     expect(log).toEqual([]);
     expect(policy.lastHold()).toBe("outbox");
-    // The send's own answer is a frame: once the outbox is empty, that frame closes it.
+    // Once the outbox is empty, the frames after the send's own answer close it.
     state.hold = null;
-    policy.activity();
+    frames();
     expect(log).toEqual(["suspend"]);
   });
 
   it("keeps the old behaviour with the android-background-suspend switch off", () => {
-    const { log, policy, advance, state } = harness({ on: false });
+    const { log, policy, advance, state, frames } = harness({ on: false });
     policy.appState("background");
     advance(10 * BACKGROUND_GRACE_MS);
-    policy.activity();
+    frames();
     expect(log).toEqual([]);
     state.on = true;
-    policy.activity();
+    frames();
     expect(log).toEqual(["suspend"]);
   });
 
   it("starts the window at the first non-active state, not a later one", () => {
-    const { log, policy, advance } = harness();
+    const { log, policy, advance, frames } = harness();
     policy.appState("inactive");
     advance(BACKGROUND_GRACE_MS / 2);
     policy.appState("background");
     advance(BACKGROUND_GRACE_MS / 2);
-    policy.activity();
+    frames();
     expect(log).toEqual(["suspend"]);
   });
 
   it("starts in the background when the session comes up there", () => {
-    const { log, policy, advance } = harness();
+    const { log, policy, advance, frames } = harness();
+    policy.appState("background");
+    advance(BACKGROUND_GRACE_MS);
+    frames();
+    policy.appState("active");
+    expect(log).toEqual(["suspend", "resume"]);
+  });
+
+  it("a hold that starts while the close is armed disarms it", () => {
+    const { log, policy, advance, state } = harness();
     policy.appState("background");
     advance(BACKGROUND_GRACE_MS);
     policy.activity();
-    policy.appState("active");
-    expect(log).toEqual(["suspend", "resume"]);
+    state.hold = "outbox";
+    advance(SUSPEND_CONFIRM_MS);
+    policy.activity();
+    state.hold = null;
+    policy.activity();
+    expect(log).toEqual([]);
+    advance(SUSPEND_CONFIRM_MS);
+    policy.activity();
+    expect(log).toEqual(["suspend"]);
   });
 });
