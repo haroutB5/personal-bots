@@ -295,6 +295,20 @@ describe("MessageList through the reconciler", () => {
     for (const fn of Object.values(first)) expect(fn).not.toHaveBeenCalled();
   });
 
+  it("R04b a paragraph with a file link opens only http(s) links, the same check as any other", () => {
+    const onOpenLink = vi.fn();
+    const text =
+      "Open `logs/a.txt` or [call support](tel:+19005550100), [the app](hbots://x), [docs](//example.com/d) and [site](https://example.com/s)";
+    mount(props({ items: [message("a0", "assistant", text)], onOpenLink }));
+    const links = hosts("Text", (node) => node.props.accessibilityRole === "link");
+    for (const link of links) act(() => link.props.onPress());
+    expect(onOpenLink.mock.calls.map((call) => call[0])).toEqual([
+      "https://example.com/d",
+      "https://example.com/s",
+    ]);
+    expect(strings().join(" ")).toContain("support");
+  });
+
   it("R05 after a chat switch the handlers and the shared values belong to the new chat", () => {
     const menuA = vi.fn();
     const menuB = vi.fn();

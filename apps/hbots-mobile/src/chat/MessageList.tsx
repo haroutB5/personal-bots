@@ -326,7 +326,14 @@ function flowPieces(
       else pieces.push(...flowPieces(span.spans, inner, counter));
       continue;
     }
-    pushWords(span.text, span.kind, emphasis, span.kind === "link" ? span.href : undefined);
+    if (span.kind === "link") {
+      // The same check as spanNode: only http(s) leaves the app; other schemes are plain text.
+      const target = linkTarget(span.href);
+      if (target.kind === "external") pushWords(span.text, "link", emphasis, target.url);
+      else pushWords(span.text, "text", emphasis);
+      continue;
+    }
+    pushWords(span.text, span.kind, emphasis);
   }
   return pieces;
 }

@@ -99,6 +99,9 @@ export interface ParsedMarkdown {
 const MAX_INLINE_DEPTH = 12;
 /** A link label longer than this is not looked for, so stray brackets stay linear. */
 const MAX_LABEL_LENGTH = 1000;
+/** A link destination longer than this is not one, so a run of unclosed `(` stays linear. */
+const MAX_DESTINATION_LENGTH = 4096;
+const MAX_DESTINATION_PARENS = 32;
 
 const ESCAPABLE = /[!-/:-@[-`{-~]/u;
 const HAS_INLINE_SYNTAX = /[\\`[<*_~]/u;
@@ -128,6 +131,8 @@ const LABEL: InlineOptions = { links: false, files: false };
 interface NodeLinks {
   prev: Node | null;
   next: Node | null;
+  /** Grows along the list and survives wrapping, so a node that left the list can still bound a search. */
+  order: number;
 }
 
 interface DelimNode extends NodeLinks {
@@ -158,6 +163,7 @@ type Node =
 interface NodeList {
   head: Node | null;
   tail: Node | null;
+  appended: number;
 }
 
 function isSpace(char: string | undefined): boolean {
@@ -240,7 +246,11 @@ function linkAt(source: string, start: number, misses: Set<number>): LinkMatch |
   let destination: string;
   if (source[at] === "<") {
     let close = at + 1;
-    while (close < source.length && !"<>\n".includes(source[close] ?? "")) {
+    while (
+      close < source.length &&
+      !"<>\n".includes(source[close] ?? "") &&
+      close - at <= MAX_DESTINATION_LENGTH
+    ) {
       close += source[close] === "\\" ? 2 : 1;
     }
     if (source[close] !== ">") return null;
@@ -255,9 +265,12 @@ function linkAt(source: string, start: number, misses: Set<number>): LinkMatch |
         at += 2;
         continue;
       }
-      if (/\s/u.test(char) || char < " ") break;
-      if (char === "(") parens += 1;
-      else if (char === ")") {
+      if (/\s/u.test(char) || char < " " || at - from > MAX_DESTINATION_LENGTH) break;
+      if (char === "(") {
+        parens += 1;
+        // cmark's limit: deeper nesting is not a destination, so a run of `(` stays cheap.
+        if (parens > MAX_DESTINATION_PARENS) return null;
+      } else if (char === ")") {
         if (parens === 0) break;
         parens -= 1;
       }
@@ -273,10 +286,10 @@ function linkAt(source: string, start: number, misses: Set<number>): LinkMatch |
   if (at > beforeTitle && (quote === '"' || quote === "'" || quote === "(")) {
     const closer = quote === "(" ? ")" : quote;
     let close = at + 1;
-    while (close < source.length && source[close] !== closer) {
+    while (close < source.length && source[close] !== closer && close - at <= MAX_LABEL_LENGTH) {
       close += source[close] === "\\" ? 2 : 1;
     }
-    if (close >= source.length) return null;
+    if (close >= source.length || source[close] !== closer) return null;
     at = skipSpace(source, close + 1);
   }
   if (source[at] !== ")") return null;
@@ -284,7 +297,10 @@ function linkAt(source: string, start: number, misses: Set<number>): LinkMatch |
 }
 
 function count(text: string, character: string): number {
-  return text.split(character).length - 1;
+  let found = 0;
+  for (let at = text.indexOf(character); at !== -1; at = text.indexOf(character, at + 1))
+    found += 1;
+  return found;
 }
 
 /**
@@ -292,19 +308,28 @@ function count(text: string, character: string): number {
  * not part of it, and a closing bracket is only when the address opened one.
  */
 function trimAddress(candidate: string): string {
-  let address = candidate;
-  for (;;) {
-    if (ADDRESS_TRAILING_PUNCTUATION.test(address)) {
-      address = address.slice(0, -1);
-      continue;
-    }
-    const closer = CLOSERS.find(([close]) => address.endsWith(close));
-    if (closer !== undefined && count(address, closer[0]) > count(address, closer[1])) {
-      address = address.slice(0, -1);
-      continue;
-    }
-    return address;
+  // Bracket counts are kept as the address shrinks, so a long run of `)` stays linear.
+  const counts = new Map<string, number>();
+  for (const [close, open] of CLOSERS) {
+    counts.set(close, count(candidate, close));
+    counts.set(open, count(candidate, open));
   }
+  let end = candidate.length;
+  while (end > 0) {
+    const last = candidate[end - 1] ?? "";
+    if (ADDRESS_TRAILING_PUNCTUATION.test(last)) {
+      end -= 1;
+      continue;
+    }
+    const closer = CLOSERS.find(([close]) => close === last);
+    if (closer !== undefined && counts.get(closer[0])! > counts.get(closer[1])!) {
+      counts.set(closer[0], counts.get(closer[0])! - 1);
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return candidate.slice(0, end);
 }
 
 function fileBasename(path: string): string {
@@ -358,6 +383,8 @@ function makeLink(label: string, href: string, depth: number): InlineSpan {
 }
 
 function append(list: NodeList, node: Node): void {
+  node.order = list.appended;
+  list.appended += 1;
   node.prev = list.tail;
   node.next = null;
   if (list.tail === null) list.head = node;
@@ -374,17 +401,17 @@ function unlink(list: NodeList, node: Node): void {
 
 /** Splits inline source into text, finished spans and emphasis delimiter runs. */
 function scan(source: string, depth: number, options: InlineOptions): NodeList {
-  const list: NodeList = { head: null, tail: null };
+  const list: NodeList = { head: null, tail: null, appended: 0 };
   const misses = new Set<number>();
   let buffer = "";
   const flush = () => {
     if (buffer.length === 0) return;
-    append(list, { type: "text", text: buffer, prev: null, next: null });
+    append(list, { type: "text", text: buffer, prev: null, next: null, order: 0 });
     buffer = "";
   };
   const pushSpan = (span: InlineSpan) => {
     flush();
-    append(list, { type: "span", span, prev: null, next: null });
+    append(list, { type: "span", span, prev: null, next: null, order: 0 });
   };
   let index = 0;
   while (index < source.length) {
@@ -485,6 +512,7 @@ function scan(source: string, depth: number, options: InlineOptions): NodeList {
         end: index + run,
         prev: null,
         next: null,
+        order: 0,
       });
       index += run;
       continue;
@@ -509,7 +537,9 @@ function delimitersMatch(opener: DelimNode, closer: DelimNode): boolean {
 
 /** CommonMark's "process emphasis": pairs delimiter runs into emphasis nodes, in place. */
 function processEmphasis(list: NodeList, source: string): void {
-  const bottoms = new Map<string, Node | null>();
+  // Per kind of closer, the `order` at or below which no opener is left. An order, not a node:
+  // that node may since have been wrapped into an emphasis and left the list.
+  const bottoms = new Map<string, number>();
   let closer = list.head;
   while (closer !== null) {
     if (closer.type !== "delim" || !closer.canClose) {
@@ -517,16 +547,16 @@ function processEmphasis(list: NodeList, source: string): void {
       continue;
     }
     const key = `${closer.char}${closer.canOpen ? 1 : 0}${closer.orig % 3}`;
-    const bottom = bottoms.get(key) ?? null;
+    const bottom = bottoms.get(key) ?? -1;
     let opener: DelimNode | null = null;
-    for (let node = closer.prev; node !== null && node !== bottom; node = node.prev) {
+    for (let node = closer.prev; node !== null && node.order > bottom; node = node.prev) {
       if (node.type === "delim" && delimitersMatch(node, closer)) {
         opener = node;
         break;
       }
     }
     if (opener === null) {
-      bottoms.set(key, closer.prev);
+      bottoms.set(key, closer.prev?.order ?? -1);
       if (!closer.canOpen) closer.canClose = false;
       closer = closer.next;
       continue;
@@ -544,6 +574,8 @@ function processEmphasis(list: NodeList, source: string): void {
       raw: source.slice(opener.end, closer.start),
       prev: opener,
       next: closer,
+      // Its place in the list, between opener and closer, like its first child's.
+      order: children[0]?.order ?? opener.order,
     };
     opener.next = emph;
     closer.prev = emph;
@@ -592,11 +624,24 @@ function emphasisSpan(
   raw: string,
   depth: number,
 ): InlineSpan {
+  if (depth + 1 >= MAX_INLINE_DEPTH) return { kind, text: flatText(nodes) };
   const children = toSpans(nodes, depth + 1);
   if (isPlainText(children))
     return { kind, text: children[0]?.kind === "text" ? children[0].text : "" };
-  if (depth + 1 >= MAX_INLINE_DEPTH) return { kind, text: plainText(children) };
   return { kind, text: raw, spans: children };
+}
+
+/** The text of emphasis nested too deep to draw, walked without recursion (any depth). */
+function flatText(nodes: ReadonlyArray<Node>): string {
+  let text = "";
+  const stack = [...nodes].reverse();
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (node.type === "text") text += node.text;
+    else if (node.type === "delim") text += node.char.repeat(node.count);
+    else if (node.type === "span") text += plainText([node.span]);
+    else for (let i = node.children.length - 1; i >= 0; i -= 1) stack.push(node.children[i]!);
+  }
+  return text;
 }
 
 function inline(source: string, depth: number, options: InlineOptions): InlineSpan[] {
@@ -609,13 +654,13 @@ function inline(source: string, depth: number, options: InlineOptions): InlineSp
   return spans.length === 0 ? [{ kind: "text", text: source }] : spans;
 }
 
-const ATX_HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/u;
+const ATX_HEADING = /^ {0,3}(#{1,6})(?:[ \t]+([^\n]*))?$/u;
 const SETEXT_UNDERLINE = /^ {0,3}(={3,}|-{3,})[ \t]*$/u;
 const RULE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/u;
-const FENCE_OPEN = /^( *)(`{3,}|~{3,})(.*)$/u;
-const BULLET = /^( *)[-*+]\s+(.*)$/u;
-const NUMBER = /^( *)(\d+)[.)]\s+(.*)$/u;
-const QUOTE = /^ {0,3}> ?(.*)$/u;
+const FENCE_OPEN = /^( *)(`{3,}|~{3,})([^\n]*)$/u;
+const BULLET = /^( *)[-*+]\s+([^\n]*)$/u;
+const NUMBER = /^( *)(\d+)[.)]\s+([^\n]*)$/u;
+const QUOTE = /^ {0,3}> ?([^\n]*)$/u;
 const TASK = /^\[([ xX])\](?:\s+|$)/u;
 const TABLE_DELIMITER = /^:?-+:?$/u;
 const MAX_LIST_DEPTH = 3;
@@ -655,13 +700,27 @@ function stripIndent(line: string, indent: number): string {
   return line.slice(at);
 }
 
+/** `text` without trailing spaces and tabs; a loop, since `/[ \t]+$/` is quadratic on inner runs. */
+function trimEndBlanks(text: string): string {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end -= 1;
+  return text.slice(0, end);
+}
+
+/** A heading's optional closing `#`s (`## a ##`), only after a blank or on their own. */
+function withoutClosingHashes(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "#") end -= 1;
+  if (end === text.length) return text;
+  if (end === 0) return "";
+  const before = text[end - 1];
+  return before === " " || before === "\t" ? trimEndBlanks(text.slice(0, end)) : text;
+}
+
 function atxHeading(line: string): { readonly level: HeadingLevel; readonly text: string } | null {
   const match = ATX_HEADING.exec(line);
   if (match === null) return null;
-  const text = (match[2] ?? "")
-    .replace(/[ \t]+$/u, "")
-    .replace(/(?:^|[ \t]+)#+$/u, "")
-    .trim();
+  const text = withoutClosingHashes(trimEndBlanks(match[2] ?? "")).trim();
   // A bare "#" stays text: it is usually a heading still streaming in.
   if (text.length === 0) return null;
   return { level: (match[1] ?? "#").length as HeadingLevel, text };
