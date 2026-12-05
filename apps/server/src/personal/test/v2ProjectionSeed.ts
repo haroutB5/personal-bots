@@ -25,6 +25,9 @@ export interface SeedMessage {
   readonly updatedAt?: string;
   readonly context?: unknown;
   readonly attachments?: ReadonlyArray<unknown>;
+  readonly createdBy?: string;
+  readonly creationSource?: string;
+  readonly scheduledTaskId?: string;
 }
 
 export interface SeedRun {
@@ -113,6 +116,9 @@ export const seedV2Message = (input: SeedMessage) =>
       text: input.text ?? "",
       attachments: input.attachments ?? [],
       ...(input.context === undefined ? {} : { context: input.context }),
+      ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
+      ...(input.creationSource === undefined ? {} : { creationSource: input.creationSource }),
+      ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
       streaming: input.streaming ?? false,
       createdAt,
       updatedAt,

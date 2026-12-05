@@ -7,6 +7,8 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { buildChatFeed } from "../feed/chatFeed.ts";
+import type { OrchestrationMessage } from "../conversation/wireTypes.ts";
 import { turnStartByAssistantItem } from "../feed/contextUsed.ts";
 import { buildConversationItems, isTurnBoundary } from "./conversationModel.ts";
 import { injectedTurnKind, type InjectedTurnCandidate } from "./injectedTurns.ts";
@@ -287,6 +289,9 @@ function message(id: string, role: ChatMessage["role"], text: string, at: number
   } satisfies TimelineEntry;
 }
 
+const build = (timeline: ReadonlyArray<TimelineEntry>) =>
+  buildConversationItems(timeline, { hideInjected: true });
+
 describe("buildConversationItems with injected turns", () => {
   const entries = [
     message("u-1", "user", "Make every button work", 1, {
@@ -302,7 +307,7 @@ describe("buildConversationItems with injected turns", () => {
   ];
 
   it("turns the helper's report into an invisible turn start, not a bubble", () => {
-    const items = buildConversationItems(entries);
+    const items = build(entries);
     expect(items.map((item) => item.kind)).toEqual([
       "divider",
       "message",
@@ -320,8 +325,42 @@ describe("buildConversationItems with injected turns", () => {
   });
 
   it("keeps each reply's own Context used turn", () => {
-    const starters = turnStartByAssistantItem(buildConversationItems(entries));
+    const starters = turnStartByAssistantItem(build(entries));
     expect(starters.get("a-1")).toBe("u-1");
     expect(starters.get("a-2")).toBe("w-1");
+  });
+
+  it("dates nothing for a hidden row: no divider is left with nothing under it", () => {
+    const later = 3 * 60 * 60;
+    const items = build([
+      message("u-1", "user", "Go", 1, { createdBy: "user", creationSource: "mobile" }),
+      message("w-1", "user", "report", later, { createdBy: "agent", creationSource: "provider" }),
+    ]);
+    expect(items.map((item) => item.kind)).toEqual(["divider", "message", "hidden-turn"]);
+    const answered = build([
+      message("u-1", "user", "Go", 1, { createdBy: "user", creationSource: "mobile" }),
+      message("w-1", "user", "report", later, { createdBy: "agent", creationSource: "provider" }),
+      message("a-1", "assistant", "Done.", later + 1),
+    ]);
+    expect(answered.map((item) => item.kind)).toEqual([
+      "divider",
+      "message",
+      "hidden-turn",
+      "divider",
+      "message",
+    ]);
+  });
+
+  it("hides nothing unless asked, so the parked web app draws what it always drew", () => {
+    expect(buildConversationItems(entries).map((item) => item.kind)).not.toContain("hidden-turn");
+  });
+
+  it("is what the Android chat feed asks for", () => {
+    const feed = buildChatFeed({
+      messages: entries.map((entry) => entry.message as unknown as OrchestrationMessage),
+      proposedPlans: [],
+      activities: [],
+    });
+    expect(feed.map((item) => item.kind)).toContain("hidden-turn");
   });
 });

@@ -62,18 +62,19 @@ function chipModel(label: string): string {
 }
 
 /**
- * The helpers running in this chat, oldest first, or null when none is (the
- * status disappears). A helper counts only while the chat still has an open
- * provider session: a stopped or failed session cannot have one working, so a
- * record its stop never settled does not keep the status up.
+ * The helpers running in this chat, oldest first, or null when none is. A
+ * provider's own helper counts only while the chat has an open session, so a
+ * record its stop never settled drops out; a delegated one runs in its own.
  */
 export function deriveHelperStatus(input: HelperStatusInput): HelperStatus | null {
-  if (!input.providerSessions.some((session) => OPEN_SESSION_STATUSES.has(session.status))) {
-    return null;
-  }
+  const sessionOpen = input.providerSessions.some((session) =>
+    OPEN_SESSION_STATUSES.has(session.status),
+  );
   const running = input.subagents.filter(
     (subagent) =>
-      String(subagent.threadId) === input.threadId && isOrchestrationV2WorkActive(subagent.status),
+      String(subagent.threadId) === input.threadId &&
+      isOrchestrationV2WorkActive(subagent.status) &&
+      (sessionOpen || subagent.origin === "app_owned"),
   );
   if (running.length === 0) return null;
   const helpers = running

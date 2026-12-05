@@ -139,7 +139,7 @@ function sortTimelineEntries(raw: ReadonlyArray<TimelineEntry>): ReadonlyArray<T
 /**
  * The transcript rows for one chat. The message, plan and work streams become
  * one ordered timeline, then the shared conversation model adds day dividers
- * and groups work steps exactly as it does on the web.
+ * and groups work steps. Only this feed hides app-written turn starters.
  */
 export function buildChatFeed(input: ChatFeedInput): ConversationItem[] {
   const raw: TimelineEntry[] = [];
@@ -157,6 +157,7 @@ export function buildChatFeed(input: ChatFeedInput): ConversationItem[] {
   }
   const entries = sortTimelineEntries(raw);
   return buildConversationItems(entries, {
+    hideInjected: true,
     showToolSteps: input.showToolSteps === true,
     ...(input.groups === true ? { groups: true } : {}),
   });

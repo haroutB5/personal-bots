@@ -44,6 +44,9 @@ export const PERSONAL_V2_RELATIONS: PersonalProjectionRelationsShape = {
       json_extract(m.payload_json, '$.text') AS text,
       json_extract(m.payload_json, '$.context') AS context_json,
       json_extract(m.payload_json, '$.attachments') AS attachments_json,
+      json_extract(m.payload_json, '$.createdBy') AS created_by,
+      json_extract(m.payload_json, '$.creationSource') AS creation_source,
+      json_extract(m.payload_json, '$.scheduledTaskId') AS scheduled_task_id,
       m.streaming AS is_streaming,
       m.created_at AS created_at,
       m.updated_at AS updated_at

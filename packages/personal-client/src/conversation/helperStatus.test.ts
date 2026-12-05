@@ -52,12 +52,14 @@ const helper = (
     readonly title?: string | null;
     readonly threadId?: string;
     readonly startedAt?: number;
+    readonly origin?: OrchestrationV2Subagent["origin"];
   },
 ): OrchestrationV2Subagent =>
   ({
     id,
     threadId: input.threadId ?? "thread-1",
     providerInstanceId: "claudeAgent",
+    origin: input.origin ?? "provider_native",
     status: input.status ?? "running",
     title: input.title === undefined ? `Helper ${id}` : input.title,
     model: input.model,
@@ -181,5 +183,18 @@ describe("deriveHelperStatus", () => {
         }),
       ).toBeNull();
     }
+  });
+
+  it("keeps a delegated helper up after the chat's idle session is released", () => {
+    const status = deriveHelperStatus({
+      threadId: "thread-1",
+      subagents: [
+        helper("a", { model: "claude-sonnet-5-5", effort: "medium", origin: "app_owned" }),
+        helper("b", { model: "claude-haiku-5-5", effort: "medium" }),
+      ],
+      providerSessions: [{ status: "stopped" }],
+      providers,
+    });
+    expect(status?.chipText).toBe("1 helper · Sonnet 5.5 M");
   });
 });

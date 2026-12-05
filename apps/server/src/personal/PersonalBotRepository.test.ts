@@ -133,6 +133,69 @@ it.effect("previews the newest message the chat shows, skipping traces", () =>
   }).pipe(Effect.provide(testLayer)),
 );
 
+// A helper's report wakes the bot as a user-role row. The chat hides it, so the list preview and
+// message search must not show it as the owner's words either (Harout, 5 Dec 2026).
+it.effect("neither previews nor finds a turn starter the chat hides", () =>
+  Effect.gen(function* () {
+    const repository = yield* PersonalBotRepository.PersonalBotRepository;
+    const botId = PersonalBotId.make("bot-wake");
+    yield* repository.createBot(
+      decodeCreateBot({
+        botId,
+        name: "Ada",
+        title: "Assistant",
+        description: "Helps.",
+        instructions: "Be helpful.",
+        avatarShape: "blob",
+        avatarColor: "#1A73E8",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-astra" },
+        team: "assistant",
+        lead: false,
+        pinned: false,
+        sortOrder: 0,
+        createdAt: "2026-12-05T20:00:00.000Z",
+        updatedAt: "2026-12-05T20:00:00.000Z",
+      }),
+    );
+    yield* repository.insertThreadLink(
+      decodeInsertThreadLink({ botId, threadId, createdAt: "2026-12-05T20:00:00.000Z" }),
+    );
+    yield* seedV2Thread({ threadId, createdAt: "2026-12-05T20:00:00.000Z" });
+    yield* seedV2Message({
+      messageId: "m-reply",
+      threadId,
+      role: "assistant",
+      text: "Started two helpers.",
+      createdAt: "2026-12-05T20:00:01.000Z",
+    });
+    yield* seedV2Message({
+      messageId: "m-wake",
+      threadId,
+      text: "zebra helper report",
+      createdBy: "agent",
+      creationSource: "provider",
+      createdAt: "2026-12-05T20:00:02.000Z",
+    });
+
+    const links = yield* repository.listThreadLinks();
+    expect(links[0]?.newestMessage).toMatchObject({ id: "m-reply" });
+    expect(yield* repository.searchMessages({ needle: "zebra", limit: 5 })).toEqual([]);
+
+    yield* seedV2Message({
+      messageId: "m-owner",
+      threadId,
+      text: "zebra from me",
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-12-05T20:00:03.000Z",
+    });
+    const after = yield* repository.listThreadLinks();
+    expect(after[0]?.newestMessage).toMatchObject({ id: "m-owner" });
+    const found = yield* repository.searchMessages({ needle: "zebra", limit: 5 });
+    expect(found.map((row) => row.messageId)).toEqual(["m-owner"]);
+  }).pipe(Effect.provide(testLayer)),
+);
+
 // The owner's "Hide message previews" switch: the list sends no text and no
 // context marker for that bot, only that a message exists and is hidden.
 it.effect("a bot with hidden previews sends no message text over the list", () =>

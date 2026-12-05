@@ -733,11 +733,14 @@ export function buildConversationItems(
      * message it is rather than pretending to be the group.
      */
     readonly groups?: boolean;
+    /** Leave app-written turn starters undrawn. The Android feed does; the parked web app does not. */
+    readonly hideInjected?: boolean;
   } = {},
 ): ConversationItem[] {
   const timeZone = options.timeZone ?? PERSONAL_TIME_ZONE;
   const showToolSteps = options.showToolSteps ?? false;
   const groups = options.groups ?? false;
+  const hideInjected = options.hideInjected ?? false;
   /** The member whose run of messages is still open, for header collapsing. */
   let lastSpeakerBotId: string | null = null;
   const items: ConversationItem[] = [];
@@ -798,6 +801,18 @@ export function buildConversationItems(
       noteActivity(entry.createdAt);
       continue;
     }
+    const marker = entry.kind === "message" && groups ? readGroupMarker(entry.message) : null;
+    // Before the divider: a row that is not drawn must not date the rows after it.
+    const injected =
+      hideInjected && entry.kind === "message" && marker === null
+        ? injectedTurnKind(entry.message)
+        : null;
+    if (entry.kind === "message" && injected !== null) {
+      openWork = null;
+      lastSpeakerBotId = null;
+      items.push({ kind: "hidden-turn", id: entry.id, message: entry.message, injected });
+      continue;
+    }
     pushDividerIfNeeded(entry.createdAt);
     if (entry.kind === "work") {
       if (openWork === null) {
@@ -809,7 +824,6 @@ export function buildConversationItems(
     }
     openWork = null;
     if (entry.kind === "message") {
-      const marker = groups ? readGroupMarker(entry.message) : null;
       if (marker !== null && marker.speaker.kind === "bot") {
         const speaker = { botId: marker.speaker.botId as string, name: marker.speaker.name };
         items.push({
@@ -830,11 +844,6 @@ export function buildConversationItems(
           message: entry.message,
           event: marker.speaker.event,
         });
-        continue;
-      }
-      const injected = injectedTurnKind(entry.message);
-      if (injected !== null) {
-        items.push({ kind: "hidden-turn", id: entry.id, message: entry.message, injected });
         continue;
       }
       const cachedPlain = PLAIN_MESSAGE_ITEM_CACHE.get(entry.message);

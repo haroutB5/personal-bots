@@ -13,7 +13,7 @@ import * as Context from "effect/Context";
 export interface PersonalProjectionRelationsShape {
   /** thread_id, title, created_at, updated_at, archived_at, deleted_at, pinned_at, settled_override, pending_approval_count, pending_user_input_count */
   readonly threads: string;
-  /** message_id, thread_id, role, text, context_json, attachments_json, is_streaming, created_at, updated_at */
+  /** message_id, thread_id, role, text, context_json, attachments_json, created_by, creation_source, scheduled_task_id, is_streaming, created_at, updated_at */
   readonly messages: string;
   /** thread_id, status, active_turn_id, provider_instance_id. Only 'starting' and 'running' carry meaning. */
   readonly sessions: string;

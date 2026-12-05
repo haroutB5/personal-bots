@@ -35,6 +35,7 @@ import {
 } from "../persistence/Errors.ts";
 import type { PersonalBotPersona } from "./personalBotInstructions.ts";
 import { serverPerfOptimizationOn } from "./perfFlags.ts";
+import { injectedTurnSql } from "./injectedTurnSql.ts";
 import { PersonalProjectionRelations } from "./engine/PersonalProjectionRelations.ts";
 import { PersonalProjectionRelationsV2Live } from "./engine/PersonalProjectionRelationsV2Live.ts";
 
@@ -1331,6 +1332,8 @@ export const make = Effect.gen(function* () {
             SELECT n.message_id
             FROM ${sql.unsafe(rel.messages)} n
             WHERE n.thread_id = r.thread_id AND n.role NOT IN ('system', 'reasoning')
+              -- Nor a turn starter the chat hides (helper reports and the like).
+              AND NOT ${sql.unsafe(injectedTurnSql("n"))}
             ORDER BY n.created_at DESC, n.message_id DESC
             LIMIT 1
           )
@@ -1712,6 +1715,7 @@ export const make = Effect.gen(function* () {
         FROM ${sql.unsafe(rel.messages)} m
         WHERE m.role IN ('user', 'assistant')
           AND instr(lower(m.text), ${input.needle}) > 0
+          AND NOT ${sql.unsafe(injectedTurnSql("m"))}
       )
       SELECT
         h.message_id AS "messageId",
