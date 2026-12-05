@@ -2510,6 +2510,13 @@ export const layerWithOptions = (
                   .pipe(turnMetrics("runtime-request-response")),
               ),
             ),
+          // OpenCode 2 compacts through its own startTurn, which rewrites the thread's instructions.
+          ...(runtime.compactThread === undefined
+            ? {}
+            : {
+                compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+                  runtime.compactThread!(withThreadInstructions(input)),
+              }),
         };
       };
 

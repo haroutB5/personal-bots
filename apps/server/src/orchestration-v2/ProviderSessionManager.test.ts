@@ -462,6 +462,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void>;
     readonly onStartTurn?: (input: ProviderAdapter.ProviderAdapterV2TurnInput) => void;
+    readonly onCompactThread?: (input: ProviderAdapter.ProviderAdapterV2TurnInput) => void;
     readonly interruptTurn?: Effect.Effect<void>;
     readonly beforeUnload?: Effect.Effect<void>;
     readonly unloads?: Queue.Queue<string>;
@@ -583,6 +584,12 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
             Effect.sync(() => options.onStartTurn?.(turnInput)).pipe(
               Effect.andThen(options.startTurn ?? Effect.void),
             ),
+          ...(options.onCompactThread === undefined
+            ? {}
+            : {
+                compactThread: (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+                  Effect.sync(() => options.onCompactThread?.(turnInput)),
+              }),
           steerTurn: () => Effect.void,
           interruptTurn: () =>
             Ref.update(state, (current) => ({
@@ -649,6 +656,7 @@ function layerTest(input: {
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void>;
   readonly onStartTurn?: (input: ProviderAdapter.ProviderAdapterV2TurnInput) => void;
+  readonly onCompactThread?: (input: ProviderAdapter.ProviderAdapterV2TurnInput) => void;
   readonly interruptTurn?: Effect.Effect<void>;
   readonly beforeUnload?: Effect.Effect<void>;
   readonly unloads?: Queue.Queue<string>;
@@ -700,6 +708,7 @@ function layerTest(input: {
         : { hangSessionScopeClose: input.hangSessionScopeClose }),
       ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
       ...(input.onStartTurn === undefined ? {} : { onStartTurn: input.onStartTurn }),
+      ...(input.onCompactThread === undefined ? {} : { onCompactThread: input.onCompactThread }),
       ...(input.interruptTurn === undefined ? {} : { interruptTurn: input.interruptTurn }),
       ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
@@ -1502,6 +1511,7 @@ it.effect("ProviderSessionManagerV2 gives each thread on a shared session its ow
     const state = yield* Ref.make(emptyState);
     const projectId = ProjectId.make("project-provider-session-manager-shared-persona");
     const started = new Map<ThreadId, string | undefined>();
+    const compacted = new Map<ThreadId, string | undefined>();
     yield* Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -1532,10 +1542,10 @@ it.effect("ProviderSessionManagerV2 gives each thread on a shared session its ow
       const runtime = yield* open(neon, "You are Neon.");
       yield* open(bla, "You are Bla.");
       yield* open(plain);
-      const startTurn = (threadId: ThreadId) =>
+      const turnInput = (threadId: ThreadId) =>
         Effect.gen(function* () {
           const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
-          return yield* runtime.startTurn({
+          return {
             appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
             threadId,
             runId,
@@ -1553,8 +1563,10 @@ it.effect("ProviderSessionManagerV2 gives each thread on a shared session its ow
             },
             modelSelection,
             runtimePolicy,
-          });
+          } satisfies ProviderAdapter.ProviderAdapterV2TurnInput;
         });
+      const startTurn = (threadId: ThreadId) =>
+        turnInput(threadId).pipe(Effect.flatMap((input) => runtime.startTurn(input)));
       yield* startTurn(bla);
       yield* startTurn(neon);
       yield* startTurn(plain);
@@ -1567,6 +1579,9 @@ it.effect("ProviderSessionManagerV2 gives each thread on a shared session its ow
       started.clear();
       yield* startTurn(bla);
       assert.equal(started.get(bla), "You are Bla.");
+      // OpenCode 2 compacts through its own startTurn, so a compaction carries the persona too.
+      yield* turnInput(bla).pipe(Effect.flatMap((input) => runtime.compactThread!(input)));
+      assert.equal(compacted.get(bla), "You are Bla.");
     }).pipe(
       Effect.provide(
         layerTest({
@@ -1574,6 +1589,9 @@ it.effect("ProviderSessionManagerV2 gives each thread on a shared session its ow
           idleTimeoutMs: 60_000,
           onStartTurn: (input) => {
             started.set(input.threadId, input.systemInstructions);
+          },
+          onCompactThread: (input) => {
+            compacted.set(input.threadId, input.systemInstructions);
           },
         }),
       ),
