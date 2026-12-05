@@ -133,6 +133,11 @@ function projectMessage(message: OrchestrationV2ConversationMessage): Orchestrat
       streaming: message.streaming,
       createdAt: DateTime.formatIso(message.createdAt),
       updatedAt: DateTime.formatIso(message.updatedAt),
+      createdBy: message.createdBy,
+      creationSource: message.creationSource,
+      ...(message.scheduledTaskId === undefined
+        ? {}
+        : { scheduledTaskId: String(message.scheduledTaskId) }),
     };
     MESSAGE_CACHE.set(message, cached);
   }

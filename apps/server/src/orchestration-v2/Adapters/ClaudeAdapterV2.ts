@@ -91,7 +91,10 @@ import {
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { applyClaudePromptEffortPrefix } from "@t3tools/shared/model";
+import {
+  applyClaudePromptEffortPrefix,
+  getModelSelectionStringOptionValue,
+} from "@t3tools/shared/model";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
   CLAUDE_RESUME_COMPACTION_COMPACT_ANSWER,
@@ -236,6 +239,11 @@ import {
   personalClaudeQueryOptions,
   type PersonalClaudeQueryOptions,
 } from "../../personal/providerHooks/claudeQueryOptions.ts";
+import {
+  claudeSubagentDefaults,
+  claudeSubagentLaunchDefault,
+  type ClaudeSubagentDefaults,
+} from "../../personal/claude/claudeSubagentDefaults.ts";
 import type { BotProtectedPathsInput } from "@t3tools/provider-core/server/botProtectedPaths";
 import {
   PERSONAL_BOT_ID_PATTERN,
@@ -5128,16 +5136,30 @@ function rememberClaudeSubagentLaunch(
   toolUseId: string,
   input: ClaudeNativeToolInput,
   ownerToolUseId: string | null,
+  defaults: ClaudeSubagentDefaults | undefined,
 ): void {
   if (context.subagentsByToolUseId.has(toolUseId)) return;
   const requested = firstStringInputField(input, ["model"]);
+  // A personal bot's top-level helper that names no model or effort runs on
+  // the session's defaults; nested helpers default to their owner's model.
+  const sessionDefault =
+    defaults === undefined || ownerToolUseId !== null
+      ? {}
+      : claudeSubagentLaunchDefault({
+          defaults,
+          subagentType: firstStringInputField(input, ["subagent_type"]),
+          parentModel: context.input.modelSelection.model,
+          parentEffort: getModelSelectionStringOptionValue(context.input.modelSelection, "effort"),
+        });
   const model =
-    requested !== "inherit"
-      ? requested && canonicalClaudeSubagentModel(catalog, requested)
-      : ownerToolUseId === null
-        ? context.input.modelSelection.model
-        : undefined;
-  const effort = firstStringInputField(input, ["effort"]);
+    requested === undefined
+      ? sessionDefault.model && canonicalClaudeSubagentModel(catalog, sessionDefault.model)
+      : requested !== "inherit"
+        ? canonicalClaudeSubagentModel(catalog, requested)
+        : ownerToolUseId === null
+          ? context.input.modelSelection.model
+          : undefined;
+  const effort = firstStringInputField(input, ["effort"]) ?? sessionDefault.effort;
   const launch: PendingClaudeSubagentLaunch = {
     ...(model === undefined || pending.get(toolUseId)?.model !== undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
@@ -5876,6 +5898,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const backgroundMovesByToolUseId = new Map<string, Fiber.Fiber<void>>();
         const subagentToolCalls = new Map<string, ActiveClaudeToolCall>();
         const pendingSubagentLaunchesByToolUseId = new Map<string, PendingClaudeSubagentLaunch>();
+        // What each personal bot session passed Claude Code for its model-less helpers.
+        const subagentDefaultsByNativeThread = new Map<string, ClaudeSubagentDefaults>();
         const settledTurnByNativeThread = new Map<string, ActiveClaudeTurnContext>();
         const subagentStopOutcomes = new Map<
           string,
@@ -11072,6 +11096,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 toolUse.id,
                 nativeToolInput,
                 parentToolUseIdFromSdkMessage(message),
+                subagentDefaultsByNativeThread.get(context.nativeThreadId),
               );
               continue;
             }
@@ -11738,6 +11763,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               nativeRequestId,
               nativeToolInput,
               null,
+              subagentDefaultsByNativeThread.get(context.nativeThreadId),
             );
           } else if (startToolCall && !heldForEcho) {
             yield* ensureToolCallStarted({
@@ -12387,6 +12413,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   hasMcpSession: mcpSession !== undefined,
                 })
               : undefined;
+          if (personalQueryOptions === undefined) {
+            subagentDefaultsByNativeThread.delete(nativeThreadId);
+          } else {
+            subagentDefaultsByNativeThread.set(
+              nativeThreadId,
+              claudeSubagentDefaults(personalQueryOptions),
+            );
+          }
           const mcpAuthorization =
             mcpSession === undefined
               ? undefined

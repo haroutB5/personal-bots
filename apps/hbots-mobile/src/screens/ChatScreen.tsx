@@ -40,6 +40,7 @@ import {
   retryOutboxEntry,
 } from "@hbots/personal-client/composer/outbox";
 import { hidesBotPreviews } from "@hbots/personal-client/conversation/previewPrivacy";
+import { deriveHelperStatus } from "@hbots/personal-client/conversation/helperStatus";
 import { markChatOpen } from "@hbots/personal-client/bots/unreadChats";
 import {
   IDLE_RUN_WORK,
@@ -103,6 +104,7 @@ import { textHitAt } from "../chat/textSelectNative";
 import type { MessageListHandle } from "../chat/MessageList";
 import { useChatCards } from "../chat/useChatCards";
 import { ChatStatusText } from "../chat/ChatStatusText";
+import { HelperStatusChip, HelperStatusSheet } from "../chat/HelperStatusChip";
 import { useOpenSettled } from "../shell/useOpenSettled";
 import { useNativeBackTarget } from "../shell/useNativeBack";
 import { PermissionCard } from "../notifications/PermissionCard";
@@ -190,6 +192,7 @@ export function ChatScreen({
   const [settingsThreadId, setSettingsThreadId] = useState<string | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
+  const [helpersOpen, setHelpersOpen] = useState(false);
   const [routinesOpen, setRoutinesOpen] = useState(false);
   const [usageWindow, setUsageWindow] = useState(DEFAULT_TOKEN_USAGE_WINDOW);
   const [newChatOpen, setNewChatOpen] = useState(false);
@@ -396,6 +399,20 @@ export function ChatScreen({
     for (const message of arrived) composerControl.current?.forget(message.id);
   }, [arrivedIds, pending]);
   const contextUsage = useMemo(() => chatContextUsage(view.projection), [view.projection]);
+  // The helpers running in this chat (count, model, effort), live from the projection.
+  const helperStatus = useMemo(
+    () =>
+      view.projection === null
+        ? null
+        : deriveHelperStatus({
+            threadId,
+            subagents: view.projection.subagents,
+            providerSessions: view.projection.providerSessions,
+            providers,
+          }),
+    [view.projection, threadId, providers],
+  );
+  const closeHelpers = useCallback(() => setHelpersOpen(false), []);
   const questionOpen = useMemo(
     () => view.projection !== null && pendingQuestionRequests(view.projection).length > 0,
     [view.projection],
@@ -989,6 +1006,10 @@ export function ChatScreen({
         </Pressable>
       ) : null}
 
+      {!searchOpen && thread !== null && helperStatus !== null ? (
+        <HelperStatusChip status={helperStatus} onPress={() => setHelpersOpen(true)} />
+      ) : null}
+
       {!searchOpen && chips.length >= 2 ? (
         <ScrollView
           ref={chipScrollRef}
@@ -1270,6 +1291,12 @@ export function ChatScreen({
           setUsageOpen(false);
           onOpenChats(botId);
         }}
+      />
+      <HelperStatusSheet
+        visible={helpersOpen}
+        status={helperStatus}
+        nowMs={now}
+        onClose={closeHelpers}
       />
       <ContextUsedSheet
         native={native}

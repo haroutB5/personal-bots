@@ -1546,10 +1546,112 @@ class Run:
                         f"Done so far {list(points)} + 'Next: Run the emulator flow' while Working; Interrupt {'button' if button else 'label'} {stop_w:.0f}x{stop_h:.0f} dp in the footer "
                         f"beside Work record, below the header; Interrupt cleared the points; device {night}; {size}")
 
+    def f17(self):
+        """Helper status and hidden reports (1.67.86). Harout: "add somewhere a status when helpers are running, how many and what model
+        and effort", "I don't need to see the helpers message back to the bot", then "Hide those too" for task results. Developer gets one
+        photo and "HELPERS25 keep my photo": the fake starts two model-less helpers (general-purpose and Explore) and ends its turn. A
+        one-line chip under the header must say "2 helpers · <model> <effort>, …"; a tap lists both by name with model and effort in
+        words. 25 s later both finish and the fake wakes itself; the server writes their report as the row that starts the bot's next
+        turn. That row must not be drawn as a bubble, the bot's reply must be, the chip must go, and the owner's message with its photo
+        must stay. Then Assistant delegates a task to Researcher; the "[Task continuation]" or completion row that hands the result back
+        must not be drawn either, while Assistant's reply is."""
+        night = self.d.sh("cmd uimode night").strip()
+        size = self.d.sh("wm size").strip() + "; " + self.d.sh("wm density").strip()
+        drawn_text = lambda s, pat: next((n for n in s.find(text=pat) if s.drawn(n)), None)
+        injected = r"(?s)(\[Task continuation\]|Agent \".*\" completed|Background task completed|Delegated task .* reached a terminal state|Release notice from|Task runner: task).*"
+        owner = "HELPERS25 keep my photo"
+        self.open_bot("Developer")
+        self.d.tap_xy(*self.h["plus"])
+        time.sleep(1.2)
+        s, grid = self.d.wait(lambda s: s.first(rid="attach-photos"), 6)
+        if not grid:
+            self.shot("f17-fail-attach")
+            return "FAIL", "plus sheet has no photo grid"
+        l, t, r, b = grid.box
+        w = (r - l) // 3
+        self.d.tap_xy(l + w // 2, t + w // 2)
+        s, add = self.d.wait(lambda s: s.first(text=r"Add 1 photo"), 4)
+        if not add:
+            return "FAIL", "after tapping one photo the button is not 'Add 1 photo'"
+        self.d.tap(add)
+        time.sleep(1.2)
+        self.say("Developer", owner)
+        # The chip: one line under the header while both helpers run.
+        s, chip = self.d.wait(lambda s: drawn_text(s, r"2 helpers · .+"), 20)
+        self.shot("f17-helper-chip")
+        if not chip:
+            shown = [t for t in s.texts() if re.search(r"helper|HELPERS", t)]
+            return "FAIL", f"no '2 helpers · …' chip in 20 s; on screen: {shown[:8]}"
+        density = re.search(r"(\d+)\s*$", self.d.sh("wm density").strip())
+        dp = (int(density.group(1)) / 160) if density else s.width / 360
+        chip_h = (chip.box[3] - chip.box[1]) / dp
+        composer = s.first(desc=r"Message .*…")
+        problems = []
+        if chip_h > 24:
+            problems.append(f"chip text is {chip_h:.0f} dp tall (wraps)")
+        if chip.box[2] > s.width or chip.box[0] < 0:
+            problems.append("chip runs off the screen")
+        if composer and chip.box[1] > composer.box[1]:
+            problems.append("chip is not in the header")
+        if not re.search(r"(Sonnet|Opus|Haiku|Fable) [0-9.]+ (L|M|H|X|Max)\b", chip.text):
+            problems.append(f"chip names no model and effort: {chip.text!r}")
+        if problems:
+            return "FAIL", "; ".join(problems)
+        chip_text = chip.text
+        self.d.tap(chip)
+        titles = ("Check the remote buttons", "Find the player code")
+        s, sheet = self.d.wait(lambda s: drawn_text(s, r"2 helpers running") and all(drawn_text(s, re.escape(t)) for t in titles)
+                               and drawn_text(s, r".+ · .+ effort.*"), 8)
+        self.shot("f17-helper-list")
+        if not sheet:
+            return "FAIL", f"tapping the chip did not list both helpers with model and effort; on screen: {s.texts()[:10]}"
+        lines = sorted({n.text for n in s.find(text=r".+ · .+ effort.*") if s.drawn(n)})
+        self.d.key(4)
+        time.sleep(0.8)
+        # The helpers finish, the fake wakes itself, the bot replies. The report row stays out of sight; the chip goes.
+        s, woke = self.d.wait(lambda s: drawn_text(s, r"HELPERS done: both helpers reported back.*")
+                              and not drawn_text(s, r"\d+ helpers? · .+"), 45)
+        self.shot("f17-report-hidden")
+        if not woke:
+            still = drawn_text(s, r"\d+ helpers? · .+")
+            return "FAIL", f"after the helpers finished: bot reply drawn {bool(drawn_text(s, r'HELPERS done.*'))}, chip still up {bool(still)}"
+        leaked = [n.text for n in s.nodes if s.drawn(n) and re.fullmatch(injected, n.text or "")]
+        if leaked:
+            return "FAIL", f"a helper report is drawn as a message: {leaked[0][:80]!r}"
+        mine = drawn_text(s, re.escape(owner))
+        photo = any(n.cls.endswith("ImageButton") and re.fullmatch(r".*\.(png|jpg)", n.desc or "") and s.drawn(n) for n in s.nodes)
+        if not mine or not photo:
+            return "FAIL", f"the owner's message lost its bubble or photo: text drawn {bool(mine)}, photo drawn {photo}"
+        self.leave_chat()
+        # A delegated task's result handed back to the lead: no "[Task continuation]" bubble, the lead's reply is drawn.
+        self.f14_open_lead("Assistant")
+        before = len(self.fake_lines())
+        self.say("Assistant", 'MCPONCE delegate_task {"targetBot":"Researcher","title":"QA hidden result","objective":"TASKDONE"}')
+        handed = lambda: next((l for l in self.fake_lines()[before:] if PROMPT_LINE.search(l)
+                               and re.search(r"Task continuation|reached a terminal state", l)), None)
+        end = time.time() + 60
+        while time.time() < end and not handed():
+            time.sleep(1.0)
+        if not handed():
+            self.shot("f17-fail-continuation")
+            return "FAIL", "Assistant was never handed the delegated task's result in 60 s"
+        # The lead's continuation turn answers at once; give the row and the reply time to reach the phone.
+        time.sleep(6.0)
+        s = self.d.dump()
+        self.shot("f17-continuation-hidden")
+        leaked = [n.text for n in s.nodes if s.drawn(n) and re.fullmatch(injected, n.text or "")]
+        if leaked:
+            return "FAIL", f"the delegated result is drawn as a message: {leaked[0][:80]!r}"
+        self.leave_chat()
+        return "PASS", (f"chip {chip_text!r} one line ({chip_h:.0f} dp) under the header; list {lines}; after the helpers finished the "
+                        f"bot's reply was drawn, the chip went and no report bubble; the owner's message and photo stayed; Assistant's "
+                        f"delegated result was handed over with no bubble; device {night}; {size}")
+
     def flows(self):
         order = [(1, "chat-send-reply", self.f1), (7, "swipe-quote", self.f7), (9, "long-press-reply", self.f9), (3, "camera-entry-once", self.f3), (2, "pick-three-photos", self.f2),
                  ("4s", None, self.f4_seed), (5, "in-app-on-tasks-tab", self.f5), (4, "work-card-unread-only", self.f4), (6, "background-goes-push", self.f6), (8, "open-and-back-logcat-clean", self.f8), (10, "tool-approval-card", self.f10), (11, "restart-laptop-dry-run", self.f11), (12, "secret-card-problem", self.f12),
-                 (13, "email-integrations", self.f13), (14, "working-in-background", self.f14), (15, "computer-zoom-landscape", self.f15), (16, "delegation-card-progress", self.f16)]
+                 (13, "email-integrations", self.f13), (14, "working-in-background", self.f14), (15, "computer-zoom-landscape", self.f15), (16, "delegation-card-progress", self.f16),
+                 (17, "helper-status-hidden-reports", self.f17)]
         only = set(self.a.only.split(",")) if self.a.only else None
         seed_secs = 0
         self.order = order

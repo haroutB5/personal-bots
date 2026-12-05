@@ -27,6 +27,7 @@ import type { ChatMessage, ProposedPlan, TimelineEntry, WorkLogEntry } from "./t
 import { isServerTurnNotice, readChatNotice } from "./chatNotices.ts";
 import { readServerTurn, type ServerTurn, taskCreatedMs } from "./delegationModel.ts";
 import { readGroupMarker } from "./groupModel.ts";
+import { injectedTurnKind, type InjectedTurnKind } from "./injectedTurns.ts";
 import { PERSONAL_TIME_ZONE } from "./greeting.ts";
 import type { QuestionCardItem } from "./questionCards.ts";
 import type { SecretRequestCardItem } from "./secretRequestCards.ts";
@@ -575,6 +576,16 @@ export type ConversationItem =
       readonly turn: ServerTurn;
     }
   | { readonly kind: "plan"; readonly id: string; readonly plan: ProposedPlan }
+  /**
+   * A turn the app or a helper started (`injectedTurnKind`): drawn as nothing,
+   * kept only as a turn start so "Context used" and delegation cards stay put.
+   */
+  | {
+      readonly kind: "hidden-turn";
+      readonly id: string;
+      readonly message: ChatMessage;
+      readonly injected: InjectedTurnKind;
+    }
   /** A page the bot showed, drawn inline where the bot showed it. */
   | {
       readonly kind: "html-render";
@@ -821,6 +832,11 @@ export function buildConversationItems(
         });
         continue;
       }
+      const injected = injectedTurnKind(entry.message);
+      if (injected !== null) {
+        items.push({ kind: "hidden-turn", id: entry.id, message: entry.message, injected });
+        continue;
+      }
       const cachedPlain = PLAIN_MESSAGE_ITEM_CACHE.get(entry.message);
       if (cachedPlain !== undefined && cachedPlain.id === entry.id) {
         items.push(cachedPlain);
@@ -883,6 +899,7 @@ export function isTurnBoundary(item: ConversationItem): boolean {
   return (
     item.kind === "divider" ||
     item.kind === "system-turn" ||
+    item.kind === "hidden-turn" ||
     (item.kind === "notice" && isServerTurnNotice(item.notice)) ||
     item.kind === "group-system" ||
     (item.kind === "message" && item.message.role === "user")
@@ -895,6 +912,7 @@ function itemTimeMs(item: ConversationItem): number {
       return item.at.getTime();
     case "message":
     case "system-turn":
+    case "hidden-turn":
     case "notice":
     case "group-message":
     case "group-system":

@@ -52,6 +52,11 @@
 //   BGSTART  starts a background command the way the real CLI reports one (a task_started frame, task
 //     bg-fake) and ends the turn with it still running, so the server's roster lists live background work.
 //   BGEND  ends that command (a task_notification frame) and answers.
+//   HELPERS<n>  starts two background helpers the way the real CLI does (Agent tool calls that name no
+//     model, one general-purpose and one Explore, each with a task_started frame) and ends the turn with
+//     both running; n seconds later, idle, both finish (task_notification frames) and the CLI wakes
+//     itself to read their reports (init, a reply, a task-notification result), which the server turns
+//     into a helper-report row that starts the bot's next turn (1.67.86 helper status and hidden reports).
 //   WRPROGRESS<n>  a delegated task's progress (1.67.81): shows an update_work_record tool call the way the
 //     real CLI does, makes that call (three done points and a next step), then keeps the turn live for n
 //     seconds before it answers, so the task card shows the points while the task still runs.
@@ -741,6 +746,124 @@ lines.on("line", async (line) => {
     log(reply);
     assistant(reply);
     finish(reply, false);
+    return;
+  }
+  const helpers = /HELPERS(\d+)/.exec(ownerText);
+  if (helpers && !/MCP(?:TOOL|ONCE) /.test(ownerText)) {
+    const launches = [
+      { title: "Check the remote buttons", input: { description: "Check the remote buttons" } },
+      {
+        title: "Find the player code",
+        input: { description: "Find the player code", subagent_type: "Explore" },
+      },
+    ].map((entry, index) => ({
+      ...entry,
+      toolId: `toolu_${NodeCrypto.randomUUID().replaceAll("-", "").slice(0, 20)}`,
+      taskId: `helper-fake-${index + 1}-${NodeCrypto.randomUUID().slice(0, 8)}`,
+    }));
+    const launchMessage = `msg_${NodeCrypto.randomUUID()}`;
+    startAssistantMessage(launchMessage);
+    out({
+      type: "assistant",
+      session_id: sessionId,
+      uuid: NodeCrypto.randomUUID(),
+      parent_tool_use_id: null,
+      message: {
+        id: launchMessage,
+        type: "message",
+        role: "assistant",
+        model: "claude-sonnet-5-5",
+        content: launches.map((launch) => ({
+          type: "tool_use",
+          id: launch.toolId,
+          name: "Agent",
+          input: { ...launch.input, prompt: "Report back in one line.", run_in_background: true },
+        })),
+        stop_reason: "tool_use",
+        usage: { input_tokens: 10, output_tokens: 5 },
+      },
+    });
+    for (const launch of launches) {
+      out({
+        type: "system",
+        subtype: "task_started",
+        task_id: launch.taskId,
+        tool_use_id: launch.toolId,
+        description: launch.title,
+        task_type: "local_agent",
+        is_backgrounded: true,
+        session_id: sessionId,
+        uuid: NodeCrypto.randomUUID(),
+      });
+    }
+    out({
+      type: "user",
+      session_id: sessionId,
+      uuid: NodeCrypto.randomUUID(),
+      parent_tool_use_id: null,
+      message: {
+        role: "user",
+        content: launches.map((launch) => ({
+          type: "tool_result",
+          tool_use_id: launch.toolId,
+          content: `Async agent launched successfully. agentId: ${launch.taskId}`,
+          is_error: false,
+        })),
+      },
+    });
+    const reply = "HELPERS started 2 helpers in the background.";
+    log(reply);
+    assistant(reply);
+    finish(reply, false);
+    setTimeout(
+      () => {
+        for (const launch of launches) {
+          out({
+            type: "system",
+            subtype: "task_notification",
+            task_id: launch.taskId,
+            tool_use_id: launch.toolId,
+            status: "completed",
+            summary: `Agent "${launch.title}" completed`,
+            output_file: `${pidDir}/${launch.taskId}.output`,
+            session_id: sessionId,
+            uuid: NodeCrypto.randomUUID(),
+          });
+        }
+        out({
+          type: "system",
+          subtype: "init",
+          session_id: sessionId,
+          uuid: NodeCrypto.randomUUID(),
+          model: "claude-sonnet-5-5",
+          tools: ["Bash"],
+          mcp_servers: [],
+          cwd: process.cwd(),
+          permissionMode: "bypassPermissions",
+          apiKeySource: "none",
+          slash_commands: [],
+          output_style: "default",
+        });
+        const wakeReply = "HELPERS done: both helpers reported back, the remote works.";
+        log(wakeReply);
+        assistant(wakeReply);
+        out({
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          result: wakeReply,
+          num_turns: 1,
+          duration_ms: 5,
+          duration_api_ms: 5,
+          total_cost_usd: 0,
+          usage: { input_tokens: 10, output_tokens: 5 },
+          session_id: sessionId,
+          uuid: NodeCrypto.randomUUID(),
+          origin: { kind: "task-notification" },
+        });
+      },
+      Number(helpers[1]) * 1000,
+    );
     return;
   }
   const wrProgress = /WRPROGRESS(\d+)/.exec(ownerText);

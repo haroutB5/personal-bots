@@ -1531,7 +1531,8 @@ export function MessageList({
   );
   const rows = useMemo<ReadonlyArray<Row>>(
     () => [
-      ...items.map(itemRow),
+      // A hidden turn only marks where a turn began (contextTurns reads it); it draws nothing.
+      ...items.flatMap((item) => (item.kind === "hidden-turn" ? [] : [itemRow(item)])),
       ...(work.phase === "idle"
         ? []
         : [{ kind: "work" as const, key: `work:${work.runId}`, work }]),

@@ -96,6 +96,7 @@ export function turnStartByAssistantItem(
     const startsTurn =
       (item.kind === "message" && item.message.role === "user") ||
       item.kind === "system-turn" ||
+      item.kind === "hidden-turn" ||
       item.kind === "notice";
     if (startsTurn) {
       close();

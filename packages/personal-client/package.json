@@ -593,6 +593,10 @@
       "types": "./src/conversation/chatThread.ts",
       "import": "./src/conversation/chatThread.ts"
     },
+    "./conversation/helperStatus": {
+      "types": "./src/conversation/helperStatus.ts",
+      "import": "./src/conversation/helperStatus.ts"
+    },
     "./voice/liveClient": {
       "types": "./src/voice/liveClient.ts",
       "import": "./src/voice/liveClient.ts"

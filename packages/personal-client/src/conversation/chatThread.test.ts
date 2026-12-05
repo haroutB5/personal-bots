@@ -213,6 +213,8 @@ describe("toChatThread", () => {
         streaming: false,
         createdAt: "2026-06-20T00:00:01.000Z",
         updatedAt: "2026-06-20T00:00:02.000Z",
+        createdBy: "user",
+        creationSource: "web",
       },
       {
         id: "a-1",
@@ -224,6 +226,8 @@ describe("toChatThread", () => {
         streaming: false,
         createdAt: "2026-06-20T00:00:01.000Z",
         updatedAt: "2026-06-20T00:00:02.000Z",
+        createdBy: "user",
+        creationSource: "web",
       },
     ]);
   });

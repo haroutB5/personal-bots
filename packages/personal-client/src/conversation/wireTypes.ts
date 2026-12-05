@@ -6,6 +6,8 @@ import type {
   MessageId,
   OrchestrationMessageContext,
   OrchestrationMessageRole,
+  OrchestrationV2Actor,
+  OrchestrationV2CreationSource,
   ProviderApprovalOption,
   ProviderRequestKind,
   ThreadId,
@@ -49,6 +51,16 @@ export interface OrchestrationMessage {
   readonly updatedAt: IsoDateTime;
   /** Set when a thread read sent only a preview of `text`. */
   readonly textTruncated?: boolean;
+  /**
+   * Who wrote the row and through what, from the v2 projection. Absent on
+   * rows built without it (offline drafts, older reads): those are shown.
+   * `injectedTurnKind` reads them to keep machine-written turn starters out
+   * of the chat (1.67.86).
+   */
+  readonly createdBy?: OrchestrationV2Actor | undefined;
+  readonly creationSource?: OrchestrationV2CreationSource | undefined;
+  /** A scheduled delivery (a routine the owner set up): always shown. */
+  readonly scheduledTaskId?: string | undefined;
 }
 
 export interface OrchestrationProposedPlan {

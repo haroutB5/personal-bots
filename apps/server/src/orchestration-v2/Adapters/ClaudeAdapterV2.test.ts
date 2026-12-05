@@ -3401,6 +3401,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly allocateSessionId?: Effect.Effect<string>;
     readonly offer?: (message: SDKUserMessage) => Effect.Effect<void>;
     readonly promptSuggestions?: boolean;
+    readonly personal?: { readonly personalBot: true; readonly personalTaskChat: boolean };
+    readonly modelSelection?: ModelSelection;
   }) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -3573,13 +3575,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const runtime = yield* adapter.openSession({
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-claude-wake"),
-        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        modelSelection: options?.modelSelection ?? CLAUDE_TEST_MODEL_SELECTION,
         runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
         promptSuggestions: Effect.succeed(options?.promptSuggestions === true),
+        ...(options?.personal === undefined ? {} : { personal: options.personal }),
       });
       const providerThread = yield* runtime.ensureThread({
         threadId,
-        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        modelSelection: options?.modelSelection ?? CLAUDE_TEST_MODEL_SELECTION,
         runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
       });
       const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
@@ -18562,6 +18565,119 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "labels a personal bot's model-less helpers with the model and effort they run on",
+    () =>
+      Effect.gen(function* () {
+        const GENERAL_TOOL_USE_ID = "toolu-personal-default-general";
+        const EXPLORE_TOOL_USE_ID = "toolu-personal-default-explore";
+        const NAMED_TOOL_USE_ID = "toolu-personal-default-named";
+        const opusSelection = {
+          instanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
+          model: "claude-opus-5-5",
+          options: [{ id: "effort", value: "high" }],
+        } satisfies ModelSelection;
+        const harness = yield* makeWakeHarnessWithOptions({
+          personal: { personalBot: true, personalTaskChat: false },
+          modelSelection: opusSelection,
+        });
+        const now = yield* DateTime.now;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-subagent-personal-defaults"),
+            text: "Spawn helpers without naming a model.",
+            attachments: [],
+            modelSelection: opusSelection,
+          }),
+        );
+        const agentCall = (id: string, input: Record<string, string>) => ({
+          type: "tool_use" as const,
+          id,
+          name: "Agent",
+          input: { description: id, prompt: "Check one thing.", ...input },
+        });
+        for (const frame of [
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            message: {
+              model: opusSelection.model,
+              id: "msg_personal_default_launch",
+              type: "message",
+              role: "assistant",
+              content: [
+                agentCall(GENERAL_TOOL_USE_ID, {}),
+                agentCall(EXPLORE_TOOL_USE_ID, { subagent_type: "Explore" }),
+                agentCall(NAMED_TOOL_USE_ID, {
+                  subagent_type: "general-purpose",
+                  model: "claude-opus-5-5",
+                }),
+              ],
+            },
+            uuid: "00000000-0000-4000-8000-000000000241",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+          ...[GENERAL_TOOL_USE_ID, EXPLORE_TOOL_USE_ID, NAMED_TOOL_USE_ID].map((id, index) =>
+            claudeSdkFrame({
+              type: "system",
+              subtype: "task_started",
+              task_id: `task-${id}`,
+              tool_use_id: id,
+              description: id,
+              task_type: "local_agent",
+              uuid: `00000000-0000-4000-8000-00000000024${index + 2}`,
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          ),
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000249",
+            result: "Spawned the helpers.",
+          }),
+        ]) {
+          yield* Queue.offer(harness.sdkMessages, frame);
+        }
+        yield* Queue.take(harness.terminalReceipts);
+
+        const selections = Object.fromEntries(
+          harness.events.flatMap((event) =>
+            event.type === "subagent.updated"
+              ? [[event.subagent.nativeTaskRef?.nativeId, event.subagent.modelSelection] as const]
+              : [],
+          ),
+        );
+        const instanceId = opusSelection.instanceId;
+        assert.deepEqual(selections, {
+          [`task-${GENERAL_TOOL_USE_ID}`]: {
+            instanceId,
+            model: "claude-sonnet-5-5",
+            options: [{ id: "effort", value: "high" }],
+          },
+          [`task-${EXPLORE_TOOL_USE_ID}`]: {
+            instanceId,
+            model: "claude-haiku-5-5",
+            options: [{ id: "effort", value: "medium" }],
+          },
+          [`task-${NAMED_TOOL_USE_ID}`]: {
+            instanceId,
+            model: "claude-opus-5-5",
+            options: [{ id: "effort", value: "high" }],
+          },
+        });
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 
   it.effect("records only explicit effort for nested subagents", () =>

@@ -362,6 +362,36 @@ NodeTest.test("BGSTART leaves a background task running and BGEND ends it", asyn
   );
 });
 
+NodeTest.test(
+  "HELPERS<n> starts two model-less helpers, then wakes itself with their reports",
+  async () => {
+    taskFrames.length = 0;
+    NodeAssert.match((await prompt("HELPERS1")).trim(), /^HELPERS started 2 helpers/);
+    NodeAssert.deepEqual(
+      taskFrames.map((frame) => [frame.subtype, frame.task_type, frame.is_backgrounded]),
+      [
+        ["task_started", "local_agent", true],
+        ["task_started", "local_agent", true],
+      ],
+    );
+    const started = taskFrames.map((frame) => frame.task_id);
+    taskFrames.length = 0;
+    // Nothing is sent: the CLI wakes on its own once both helpers finish.
+    const wake = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("no wake turn")), 10000);
+      pending = (text) => {
+        clearTimeout(timer);
+        resolve(text);
+      };
+    });
+    NodeAssert.match(wake, /^HELPERS done: both helpers reported back/);
+    NodeAssert.deepEqual(
+      taskFrames.map((frame) => [frame.subtype, frame.task_id, frame.status]),
+      started.map((id) => ["task_notification", id, "completed"]),
+    );
+  },
+);
+
 NodeTest.test("LATEQ<n> answers nothing at first, then asks a choices question", async () => {
   const reply = await prompt("LATEQ1");
   NodeAssert.match(reply, /Which build should go out tonight\?/);
