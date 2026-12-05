@@ -313,6 +313,11 @@ interface LiveSessionEntry {
   readonly idleFiber: Fiber.Fiber<void, never> | null;
   readonly pinnedSinceMs: number | null;
   readonly idleThreadUnloads: ReadonlyMap<ThreadId, IdleThreadUnload>;
+  /**
+   * Each attached thread's own bot persona, from the latest open that carried one. A shared
+   * runtime was opened with one thread's instructions; every turn gets its own thread's here.
+   */
+  readonly systemInstructionsByThread: Map<ThreadId, string>;
 }
 
 interface IdleThreadUnload {
@@ -2260,7 +2265,16 @@ export const layerWithOptions = (
         eventSubscribers: Ref.Ref<
           ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
         >,
+        systemInstructionsByThread: ReadonlyMap<ThreadId, string>,
       ): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
+        // The turn carries its own thread's persona, so a shared runtime never answers as its opener.
+        const withThreadInstructions = (
+          input: ProviderAdapter.ProviderAdapterV2TurnInput,
+        ): ProviderAdapter.ProviderAdapterV2TurnInput => {
+          if (input.systemInstructions !== undefined) return input;
+          const systemInstructions = systemInstructionsByThread.get(input.threadId);
+          return systemInstructions === undefined ? input : { ...input, systemInstructions };
+        };
         const providerSessionId = runtime.providerSessionId;
         const subscribeEvents = makeEventSubscription(eventSubscribers);
         const turnMetrics = (operation: string, model?: string) =>
@@ -2450,7 +2464,9 @@ export const layerWithOptions = (
                     ),
                   ),
                   () =>
-                    runtime.startTurn(input).pipe(turnMetrics("send", input.modelSelection.model)),
+                    runtime
+                      .startTurn(withThreadInstructions(input))
+                      .pipe(turnMetrics("send", input.modelSelection.model)),
                   (_, exit) =>
                     Exit.isFailure(exit)
                       ? observeActivity(
@@ -2905,6 +2921,19 @@ export const layerWithOptions = (
         ),
       );
 
+      /**
+       * Records the thread's persona when this open carries one. An open without instructions
+       * (a checkpoint rollback, a non-bot thread) keeps what the thread had, never another's.
+       */
+      const rememberSystemInstructions = (
+        entry: Pick<LiveSessionEntry, "systemInstructionsByThread">,
+        input: { readonly threadId: ThreadId; readonly systemInstructions?: string },
+      ) => {
+        if (input.systemInstructions !== undefined) {
+          entry.systemInstructionsByThread.set(input.threadId, input.systemInstructions);
+        }
+      };
+
       return ProviderSessionManagerV2.of({
         shutdown,
         open: (input) =>
@@ -2938,6 +2967,7 @@ export const layerWithOptions = (
                   });
                 }
                 if (!attached) yield* agentScope.clear(input.threadId);
+                rememberSystemInstructions(existing, input);
                 yield* ensureThreadAttached({
                   providerSessionId: input.providerSessionId,
                   threadId: input.threadId,
@@ -3033,7 +3063,12 @@ export const layerWithOptions = (
               const eventSubscribers = yield* Ref.make<
                 ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
               >(new Map());
-              const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
+              const systemInstructionsByThread = new Map<ThreadId, string>();
+              const exposedRuntime = decorateRuntime(
+                runtime,
+                eventSubscribers,
+                systemInstructionsByThread,
+              );
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
@@ -3056,7 +3091,9 @@ export const layerWithOptions = (
                 idleFiber: null,
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),
+                systemInstructionsByThread,
               };
+              rememberSystemInstructions(entry, input);
               yield* Ref.update(sessions, (current) => {
                 const updated = new Map(current);
                 updated.set(key, entry);

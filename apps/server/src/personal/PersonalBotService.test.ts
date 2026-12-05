@@ -9,7 +9,7 @@ import {
   type ModelSelection,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -22,6 +22,9 @@ import * as PersonalBotRepository from "./PersonalBotRepository.ts";
 import * as PersonalBotService from "./PersonalBotService.ts";
 import * as PersonalProjectRepository from "./projects/PersonalProjectRepository.ts";
 import { personalTestDatabase } from "./test/personalReadsTestLayer.ts";
+import * as PersonalLeadBotService from "./leadBots/PersonalLeadBotService.ts";
+import { personalBotSystemInstructions } from "./personalBotInstructions.ts";
+import { PersonalRoutineService } from "./routines/PersonalRoutineService.ts";
 
 /** Settings > Voice calls with nothing saved: the defaults every profile carries. */
 const DEFAULT_VOICE_CALLS = {
@@ -1243,3 +1246,166 @@ it.effect(
     }).pipe(Effect.provide(makeTestLayer(context)));
   },
 );
+
+// regression: 1.67.85 a new bot ("Bla", OpenCode Hy4 flash, high) answered "I'm Neon". Every way a
+// bot comes to exist must give its chats its own name, model and effort, never another bot's.
+describe("a new bot's chats carry its own identity", () => {
+  const opencode = ProviderInstanceId.make("opencode-v2");
+  const effortModel = (slug: string, efforts: ReadonlyArray<string>) => ({
+    slug,
+    name: slug,
+    isCustom: false,
+    capabilities: {
+      optionDescriptors: [
+        {
+          id: "variant",
+          label: "Variant",
+          type: "select",
+          options: efforts.map((id) => ({ id, label: id })),
+        },
+      ],
+    },
+  });
+  const opencodeSnapshot = () =>
+    ({
+      instanceId: opencode,
+      driver: ProviderDriverKind.make("opencode"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-05T00:00:00.000Z",
+      models: [
+        effortModel("opencode/deepseek-v4.1-flash-free", ["high", "max"]),
+        effortModel("opencode/hy4-flash-free", ["medium", "high"]),
+      ],
+    }) as unknown as ServerProvider;
+  const neonInput = {
+    botId: PersonalBotId.make("bot-identity-neon"),
+    name: "Neon",
+    title: "",
+    description: "",
+    instructions: "You are Neon, Harout's orchestrator bot running on Gemini 4 Neon (high).",
+    avatarShape: "blob" as const,
+    avatarColor: "#1A73E8",
+    modelSelection: {
+      instanceId: opencode,
+      model: "opencode/deepseek-v4.1-flash-free",
+      options: [{ id: "variant", value: "max" }],
+    },
+    lead: true,
+  } as const;
+  const leadLayer = (context: PersonalBotsTestContext) =>
+    PersonalLeadBotService.layer.pipe(
+      Layer.provideMerge(makeTestLayer(context)),
+      Layer.provideMerge(
+        Layer.mock(PersonalRoutineService)({
+          list: () => Effect.succeed({ routines: [], occurrences: [] }),
+        }),
+      ),
+    );
+
+  const identityOf = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const repository = yield* PersonalBotRepository.PersonalBotRepository;
+      const persona = yield* repository.getInstructionsForThread({ threadId });
+      expect(Option.isSome(persona)).toBe(true);
+      return personalBotSystemInstructions(Option.getOrThrow(persona));
+    });
+
+  const expectOwnIdentity = (prompt: string, name: string, runsOn: string) => {
+    expect(prompt.startsWith(`You are ${name}, one of the user's personal bots.`)).toBe(true);
+    expect(prompt).toContain(`You run on ${runsOn}.`);
+    expect(prompt).not.toContain("You are Neon");
+    expect(prompt).not.toContain("deepseek");
+  };
+
+  it.effect("created from the app's new-bot form (personal bots create RPC)", () => {
+    const context = makeContext([opencodeSnapshot()]);
+    return Effect.gen(function* () {
+      const service = yield* PersonalBotService.PersonalBotService;
+      yield* service.create(neonInput);
+      yield* service.createThread({
+        botId: neonInput.botId,
+        threadId: ThreadId.make("thread-identity-neon"),
+      });
+      // What the app's form sends for a new bot: its own fields, nothing from another bot.
+      const bla = yield* service.create({
+        botId: PersonalBotId.make("bot-identity-bla"),
+        name: "Bla",
+        title: "",
+        description: "",
+        instructions: "You do everything as I say.",
+        avatarShape: "blob",
+        avatarColor: "#1A73E8",
+        modelSelection: {
+          instanceId: opencode,
+          model: "opencode/hy4-flash-free",
+          options: [{ id: "variant", value: "high" }],
+        },
+      });
+      const threadId = ThreadId.make("thread-identity-bla");
+      yield* service.createThread({ botId: bla.botId, threadId });
+      expectOwnIdentity(
+        yield* identityOf(threadId),
+        "Bla",
+        "opencode/hy4-flash-free at high effort",
+      );
+      // The existing bot keeps its own identity too.
+      const neon = yield* identityOf(ThreadId.make("thread-identity-neon"));
+      expect(neon).toContain("You are Neon, one of the user's personal bots.");
+      expect(neon).toContain("You run on opencode/deepseek-v4.1-flash-free at max effort.");
+    }).pipe(Effect.provide(makeTestLayer(context)));
+  });
+
+  it.effect("created by a team lead with the create_bot tool", () => {
+    const context = makeContext([opencodeSnapshot()]);
+    return Effect.gen(function* () {
+      const service = yield* PersonalBotService.PersonalBotService;
+      const leads = yield* PersonalLeadBotService.PersonalLeadBotService;
+      yield* service.create(neonInput);
+      const created = yield* leads.create(
+        { botId: neonInput.botId, threadId: ThreadId.make("thread-identity-neon-lead") },
+        { name: "Bla", provider: "opencode-v2", model: "opencode/hy4-flash-free", effort: "high" },
+      );
+      const threadId = ThreadId.make("thread-identity-bla-tool");
+      yield* service.createThread({ botId: PersonalBotId.make(created.botId), threadId });
+      expectOwnIdentity(
+        yield* identityOf(threadId),
+        "Bla",
+        "opencode/hy4-flash-free at high effort",
+      );
+      // The lead's own instructions never become the new bot's.
+      expect(yield* identityOf(threadId)).not.toContain("orchestrator bot");
+    }).pipe(Effect.provide(leadLayer(context)));
+  });
+
+  it.effect("brought back after a lead removed it (restore)", () => {
+    const context = makeContext([opencodeSnapshot()]);
+    return Effect.gen(function* () {
+      const service = yield* PersonalBotService.PersonalBotService;
+      const leads = yield* PersonalLeadBotService.PersonalLeadBotService;
+      yield* service.create(neonInput);
+      const caller = {
+        botId: neonInput.botId,
+        threadId: ThreadId.make("thread-identity-neon-restore"),
+      };
+      const created = yield* leads.create(caller, {
+        name: "Bla",
+        provider: "opencode-v2",
+        model: "opencode/hy4-flash-free",
+        effort: "medium",
+      });
+      yield* leads.remove(caller, created.botId, "Not needed now.");
+      const restored = yield* leads.restore({ botId: created.botId });
+      const threadId = ThreadId.make("thread-identity-bla-restored");
+      yield* service.createThread({ botId: PersonalBotId.make(created.botId), threadId });
+      expectOwnIdentity(
+        yield* identityOf(threadId),
+        restored.bot.name,
+        "opencode/hy4-flash-free at medium effort",
+      );
+    }).pipe(Effect.provide(leadLayer(context)));
+  });
+});

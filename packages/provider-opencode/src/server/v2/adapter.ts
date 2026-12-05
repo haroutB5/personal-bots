@@ -4389,7 +4389,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (
             model: turnInput.modelSelection.model,
             pullRequestLinking: mcpSession?.capabilities?.has("bots") !== true,
           }),
-          input.systemInstructions,
+          // This runtime serves every thread of the instance: the turn's own persona, never the opener's.
+          ProviderAdapter.turnSystemInstructions(input, turnInput),
         ),
         t3OrchestrationSystemPrompt(
           mcpAvailable,

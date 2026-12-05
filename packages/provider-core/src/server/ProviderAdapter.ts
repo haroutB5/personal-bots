@@ -560,7 +560,25 @@ export interface ProviderAdapterV2TurnInput {
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
   readonly appContext?: ReadonlyArray<{ readonly key: string; readonly text: string }>;
+  /**
+   * The bot persona and app rules of this turn's own thread. The session manager
+   * sets it on every turn: a session shared by several threads (OpenCode 2, Codex)
+   * was opened with one thread's `systemInstructions`, and a turn of another thread
+   * must never carry that persona.
+   */
+  readonly systemInstructions?: string;
 }
+
+/**
+ * A turn's own instructions win; only the opening thread may fall back to the
+ * open input's, so another thread on a shared session never gets that persona.
+ */
+export const turnSystemInstructions = (
+  session: Pick<ProviderAdapterV2OpenSessionInput, "threadId" | "systemInstructions">,
+  turn: Pick<ProviderAdapterV2TurnInput, "threadId" | "systemInstructions">,
+): string | undefined =>
+  turn.systemInstructions ??
+  (turn.threadId === session.threadId ? session.systemInstructions : undefined);
 
 export interface ProviderAdapterV2SteerInput {
   readonly threadId: ThreadId;

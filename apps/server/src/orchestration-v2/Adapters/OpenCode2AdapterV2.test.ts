@@ -340,6 +340,8 @@ const resumed = (
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
     readonly fileSystem?: FileSystem.FileSystem;
     readonly onPrompt?: (input: unknown) => void;
+    readonly onOperation?: (type: string, input: unknown) => void;
+    readonly systemInstructions?: string;
     readonly alive?: { current: boolean };
     readonly connections?: { opened: number; closed: number };
   },
@@ -379,6 +381,10 @@ const resumed = (
         ...(options?.borrowers === undefined ? {} : { borrowers: options.borrowers }),
         ...(options?.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
         ...(options?.onPrompt === undefined ? {} : { onPrompt: options.onPrompt }),
+        ...(options?.onOperation === undefined ? {} : { onOperation: options.onOperation }),
+        ...(options?.systemInstructions === undefined
+          ? {}
+          : { systemInstructions: options.systemInstructions }),
         ...(options?.alive === undefined ? {} : { alive: options.alive }),
         ...(options?.connections === undefined ? {} : { connections: options.connections }),
         ...(options?.external === undefined ? {} : { external: options.external }),
@@ -5979,6 +5985,98 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       }
       const statuses = [...(yield* Fiber.join(ended))].map((terminal) => terminal.status);
       assert.deepEqual(statuses, ["completed", "completed"]);
+    }).pipe(Effect.scoped, Effect.provide(IdAllocator.layer)),
+  );
+
+  // regression: 1.67.85 a new OpenCode bot ("Bla") answered as Neon: the shared runtime put the
+  // opener's persona into every thread's session.
+  it.effect.each([
+    ["another bot's turn carries its own persona", "You are Bla, one of the user's personal bots."],
+    ["a thread with no persona never gets the opener's", undefined],
+  ] as const)("%s", ([, otherPersona]) =>
+    Effect.gen(function* () {
+      const OTHER = "ses_f148ca2deffeOtherSession000";
+      const OTHER_THREAD = ThreadId.make("thread:opencode2-adapter:bla");
+      const promptInto = (
+        session: string,
+        recorded: string,
+      ): ReadonlyArray<ProviderReplayEntry> => [
+        out("session.prompt", { sessionID: session, id: recorded, text: "<any>" }),
+        replyData("session.prompt", {
+          id: recorded,
+          sessionID: session,
+          time: { created: 1790656601410 },
+          type: "user",
+          payload: { text: "hi" },
+          delivery: "steer",
+        }),
+      ];
+      const put = new Map<string, string>();
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.get", { sessionID: OTHER }),
+          replyData("session.get", sessionInfo({ id: OTHER })),
+          out("permission.list", { sessionID: OTHER }),
+          replyData("permission.list", []),
+          out("session.form.list", { sessionID: OTHER }),
+          replyData("session.form.list", []),
+          // Another app thread gets its own MCP tool permissions when it resumes.
+          out("session.update", "<any>"),
+          reply("session.update", null),
+          ...promptInto(SESSION, "msg_recorded_turn_a"),
+          out("session.instructions.entry.put", {
+            sessionID: OTHER,
+            key: "t3-code",
+            value: "<any>",
+          }),
+          reply("session.instructions.entry.put", null),
+          ...promptInto(OTHER, "msg_recorded_turn_b"),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          event("session.execution.succeeded", { sessionID: OTHER }),
+        ],
+        {
+          systemInstructions: "You are Neon, one of the user's personal bots.",
+          onOperation: (type, input) => {
+            if (type !== "session.instructions.entry.put") return;
+            const body = input as { readonly sessionID: string; readonly value: unknown };
+            put.set(body.sessionID, JSON.stringify(body.value));
+          },
+        },
+      );
+      const other = {
+        ...thread,
+        id: ProviderThreadId.make("provider-thread:opencode2-adapter:bla"),
+        appThreadId: OTHER_THREAD,
+        nativeThreadRef: {
+          driver: OPENCODE_PROVIDER,
+          nativeId: OTHER,
+          strength: "strong" as const,
+        },
+      };
+      yield* runtime.resumeThread({
+        providerThread: other,
+        threadId: OTHER_THREAD,
+        modelSelection: bigPickle,
+        runtimePolicy: policy(),
+      });
+      let terminal = 0;
+      const ended = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal" && ++terminal === 2),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      yield* runtime.startTurn({
+        ...turnInput(other),
+        threadId: OTHER_THREAD,
+        ...(otherPersona === undefined ? {} : { systemInstructions: otherPersona }),
+      });
+      yield* Fiber.join(ended);
+      // The opener keeps its own persona.
+      assert.include(put.get(SESSION) ?? "", "You are Neon");
+      const otherInstructions = put.get(OTHER) ?? "";
+      assert.notInclude(otherInstructions, "Neon");
+      if (otherPersona !== undefined) assert.include(otherInstructions, "You are Bla");
     }).pipe(Effect.scoped, Effect.provide(IdAllocator.layer)),
   );
 

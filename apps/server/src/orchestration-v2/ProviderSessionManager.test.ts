@@ -461,6 +461,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void>;
+    readonly onStartTurn?: (input: ProviderAdapter.ProviderAdapterV2TurnInput) => void;
     readonly interruptTurn?: Effect.Effect<void>;
     readonly beforeUnload?: Effect.Effect<void>;
     readonly unloads?: Queue.Queue<string>;
@@ -578,7 +579,10 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
               ...current,
               resumeCount: current.resumeCount + 1,
             })).pipe(Effect.as(threadInput.providerThread)),
-          startTurn: () => options.startTurn ?? Effect.void,
+          startTurn: (turnInput) =>
+            Effect.sync(() => options.onStartTurn?.(turnInput)).pipe(
+              Effect.andThen(options.startTurn ?? Effect.void),
+            ),
           steerTurn: () => Effect.void,
           interruptTurn: () =>
             Ref.update(state, (current) => ({
@@ -644,6 +648,7 @@ function layerTest(input: {
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void>;
+  readonly onStartTurn?: (input: ProviderAdapter.ProviderAdapterV2TurnInput) => void;
   readonly interruptTurn?: Effect.Effect<void>;
   readonly beforeUnload?: Effect.Effect<void>;
   readonly unloads?: Queue.Queue<string>;
@@ -694,6 +699,7 @@ function layerTest(input: {
         ? {}
         : { hangSessionScopeClose: input.hangSessionScopeClose }),
       ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
+      ...(input.onStartTurn === undefined ? {} : { onStartTurn: input.onStartTurn }),
       ...(input.interruptTurn === undefined ? {} : { interruptTurn: input.interruptTurn }),
       ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
@@ -1488,6 +1494,91 @@ it.effect(
         ),
       );
     }),
+);
+
+// regression: 1.67.85 a new OpenCode bot answered as Neon, whose thread opened the shared session
+it.effect("ProviderSessionManagerV2 gives each thread on a shared session its own persona", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const projectId = ProjectId.make("project-provider-session-manager-shared-persona");
+    const started = new Map<ThreadId, string | undefined>();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const neon = ThreadId.make("thread-provider-session-manager-persona-neon");
+      const bla = ThreadId.make("thread-provider-session-manager-persona-bla");
+      const plain = ThreadId.make("thread-provider-session-manager-persona-plain");
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId: neon, now, projectId }),
+          yield* makeThreadCreatedEvent({ idAllocator, threadId: bla, now, projectId }),
+          yield* makeThreadCreatedEvent({ idAllocator, threadId: plain, now, projectId }),
+        ],
+      });
+      const open = (threadId: ThreadId, systemInstructions?: string) =>
+        manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+          ...(systemInstructions === undefined ? {} : { systemInstructions }),
+        });
+      const runtime = yield* open(neon, "You are Neon.");
+      yield* open(bla, "You are Bla.");
+      yield* open(plain);
+      const startTurn = (threadId: ThreadId) =>
+        Effect.gen(function* () {
+          const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+          return yield* runtime.startTurn({
+            appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+            threadId,
+            runId,
+            runOrdinal: 1,
+            providerTurnOrdinal: 1,
+            attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+            rootNodeId: idAllocator.derive.rootNode({ runId }),
+            providerThread: makeProviderThread({ idAllocator, threadId, providerSessionId, now }),
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
+              text: "Hi. Who r you",
+              attachments: [],
+            },
+            modelSelection,
+            runtimePolicy,
+          });
+        });
+      yield* startTurn(bla);
+      yield* startTurn(neon);
+      yield* startTurn(plain);
+      assert.equal(started.get(bla), "You are Bla.");
+      assert.equal(started.get(neon), "You are Neon.");
+      assert.isTrue(started.has(plain));
+      assert.isUndefined(started.get(plain));
+      // A later open without instructions (a rollback) keeps the thread's own persona.
+      yield* open(bla);
+      started.clear();
+      yield* startTurn(bla);
+      assert.equal(started.get(bla), "You are Bla.");
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          onStartTurn: (input) => {
+            started.set(input.threadId, input.systemInstructions);
+          },
+        }),
+      ),
+    );
+  }),
 );
 
 // regression: #15571 an interrupted session start did not clean up

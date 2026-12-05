@@ -153,6 +153,7 @@ const replayHttpClient = (
   replayGate: ProviderReplayGate | undefined,
   onPrompt: ((input: unknown) => void) | undefined,
   beforeResponse: ((path: string) => Effect.Effect<void>) | undefined,
+  onOperation?: ((type: string, input: unknown) => void) | undefined,
 ) =>
   HttpClient.make((request, url) =>
     Effect.tryPromise({
@@ -174,6 +175,7 @@ const replayHttpClient = (
         // HTTP streams and requests use separate connections; deliver prior recorded inbound data before matching requests.
         if (operation.type !== "event.subscribe") await controller.untilInboundDelivered();
         if (operation.type === "session.prompt") onPrompt?.(operation.input);
+        onOperation?.(String(operation.type), operation.input);
         await controller.expectOutbound(operation);
         if (operation.type === "event.subscribe") {
           controller.exited = false;
@@ -224,6 +226,8 @@ export const replayServer = (
     readonly processExit?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly onPrompt?: (input: unknown) => void;
+    /** Sees every request the adapter sends, by operation type. */
+    readonly onOperation?: (type: string, input: unknown) => void;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
     readonly alive?: { current: boolean };
@@ -246,6 +250,7 @@ export const replayServer = (
           options?.replayGate,
           options?.onPrompt,
           options?.beforeResponse,
+          options?.onOperation,
         ),
       ),
     );
@@ -302,6 +307,8 @@ const makeReplayAdapter = (
     readonly processExit?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly onPrompt?: (input: unknown) => void;
+    /** Sees every request the adapter sends, by operation type. */
+    readonly onOperation?: (type: string, input: unknown) => void;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
     readonly alive?: { current: boolean };
@@ -360,6 +367,9 @@ export const openCode2ReplayRuntime = (
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly version?: string;
     readonly onPrompt?: (input: unknown) => void;
+    readonly onOperation?: (type: string, input: unknown) => void;
+    /** The opening thread's persona, as the session manager passes it. */
+    readonly systemInstructions?: string;
     readonly borrowers?: { current: number };
     readonly alive?: { current: boolean };
     readonly connections?: { opened: number; closed: number };
@@ -393,6 +403,9 @@ export const openCode2ReplayRuntime = (
         interactionMode: "default",
         cwd: "/work/opencode2",
       },
+      ...(options?.systemInstructions === undefined
+        ? {}
+        : { systemInstructions: options.systemInstructions }),
     });
   }).pipe(
     Effect.provide(
