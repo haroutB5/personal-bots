@@ -26,7 +26,10 @@ import expo.modules.kotlin.views.ExpoView
  * the view reports the new count with `onSelection`, and a second tap revokes it. Nothing is
  * copied until `add()` (the sheet's Add button) or the picker's own `onSelectionComplete`: then
  * the selected photos, in tap order, are copied into the share intake like a keyboard image.
- * The picker's own Add button only exists in its expanded state, so the sheet draws its own.
+ * The session is switched to its expanded state as soon as it opens: Android draws the collapsed
+ * state as a fixed, non-scrolling grid (scrolling it needs U extension 23, after our compileSdk),
+ * so only the expanded state scrolls through the whole library. The sheet still draws its own Add
+ * button; the picker's own one, if it shows, ends in `onSelectionComplete`, the same copy.
  * JavaScript reads the intake through the same caps. When the device has no embedded picker, or
  * its session fails, the view reports `onUnavailable` and the sheet falls back to the full picker.
  */
@@ -61,6 +64,11 @@ class HbotsPhotoStripView(context: Context, appContext: AppContext) :
   private val listener = object : EmbeddedPhotoPickerView.EmbeddedPhotoPickerStateChangeListener {
     override fun onSessionOpened(newSession: EmbeddedPhotoPickerSession) {
       Log.i(TAG, "embedded picker open ${width}x$height")
+      try {
+        newSession.notifyPhotoPickerExpanded(true)
+      } catch (error: Exception) {
+        Log.w(TAG, "embedded picker expand failed ${error.javaClass.simpleName}")
+      }
     }
 
     override fun onSessionError(throwable: Throwable) {

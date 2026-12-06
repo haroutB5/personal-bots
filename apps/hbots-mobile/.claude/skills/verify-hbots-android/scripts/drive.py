@@ -1856,6 +1856,18 @@ def run_all(r, a):
             return 1
         json.dump({"version": r.version, "probe": a.probe, "flows_seconds": round(time.time() - t), "setup_reason": "", "results": []}, open(f"{r.ev}/drive.json", "w"), indent=1)
         return 0
+    if a.probe == "photo-scroll":
+        from scrollprobe import PhotoScroll  # noqa: E402
+
+        t = time.time()
+        try:
+            PhotoScroll(r).run()
+        except Exception as e:
+            r.note(f"PROBE FAILED: {type(e).__name__}: {e}")
+            r.save_diag("probe-fail")
+            return 1
+        json.dump({"version": r.version, "probe": a.probe, "flows_seconds": round(time.time() - t), "setup_reason": "", "results": []}, open(f"{r.ev}/drive.json", "w"), indent=1)
+        return 0
     t = time.time()
     r.flows()
     total = time.time() - t
