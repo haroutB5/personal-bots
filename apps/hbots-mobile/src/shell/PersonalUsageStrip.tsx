@@ -604,7 +604,8 @@ export function PersonalUsageStrip({
     probe.current.lastProbeAt = at;
     void refreshProviders({
       environmentId: native.environmentId,
-      input: { limitsOnly: true },
+      // refreshUsage: an older server ignores limitsOnly and would return cached limits.
+      input: { limitsOnly: true, refreshUsage: true },
     });
   }, [providers, now, hidden]);
 

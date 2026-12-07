@@ -2141,6 +2141,27 @@ it.effect.each([
     }),
 );
 
+it.effect(
+  "ProviderSessionManagerV2 keeps the long idle wait for drivers without native resume",
+  () =>
+    Effect.sync(() => {
+      const minutes = (driver: string, canResumeAfterRestart?: boolean) =>
+        ProviderSessionManager.idleTimeoutMsFor({
+          driver: ProviderDriverKind.make(driver),
+          ...(canResumeAfterRestart === undefined ? {} : { canResumeAfterRestart }),
+        }) / 60_000;
+      for (const driver of ["claudeAgent", "codex", "cursor", "opencode"]) {
+        assert.equal(minutes(driver), 2, driver);
+      }
+      // Upstream marks Muse supportsNativeResume: false; the fork's own drivers keep the old wait.
+      for (const driver of ["muse", "grok", "deepseek", "kiro"]) {
+        assert.equal(minutes(driver), 30, driver);
+      }
+      assert.equal(minutes("pi", true), 2);
+      assert.equal(minutes("codex", false), 30);
+    }),
+);
+
 it.effect.each(["session metadata", "session status changes", "provider work"] as const)(
   "ProviderSessionManagerV2 expires idle sessions according to %s",
   (activity) =>

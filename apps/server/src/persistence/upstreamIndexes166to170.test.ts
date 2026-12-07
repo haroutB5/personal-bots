@@ -3,6 +3,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { DEFERRED_COMMAND_MESSAGE_CONDITION } from "../orchestration-v2/deferredCommandMessage.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import { UPSTREAM_MIGRATION_IDS } from "./upstreamMigrationIds.ts";
 
@@ -96,6 +97,14 @@ it.effect(
       assert.isFalse(after.has("idx_orch_command_receipts_sequence"));
       // No table was created, rebuilt or altered.
       assert.deepEqual(yield* tableSql, tablesBefore);
+      // The read forces the deferred-command index, so its predicate must still be the one it spells.
+      const [deferredIndex] = yield* sql<{ readonly sql: string }>`
+        SELECT sql FROM sqlite_master
+        WHERE name = 'orchestration_v2_projection_messages_deferred_command_idx'
+      `;
+      assert.isTrue(
+        deferredIndex?.sql.trimEnd().endsWith(`WHERE ${DEFERRED_COMMAND_MESSAGE_CONDITION}`),
+      );
 
       // Later writes of malformed payloads still succeed, and the reads the indexes serve skip them.
       yield* insertMalformedRows("after");

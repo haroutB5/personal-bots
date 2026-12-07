@@ -69,6 +69,25 @@ const CLAUDE_DRIVER = "claudeAgent";
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
 const NO_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+// Upstream's supportsNativeResume drivers. A runtime that does not say whether it resumes keeps the
+// longer wait unless its driver is one of these (Muse and the fork's own drivers stay at 30 min).
+const NATIVE_RESUME_DRIVERS: ReadonlySet<string> = new Set([
+  "claudeAgent",
+  "codex",
+  "cursor",
+  "opencode",
+]);
+
+/** How long an idle session stays open, unless the manager was given its own timeout. */
+export const idleTimeoutMsFor = (
+  runtime: Pick<
+    ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    "canResumeAfterRestart" | "driver"
+  >,
+) =>
+  (runtime.canResumeAfterRestart ?? NATIVE_RESUME_DRIVERS.has(runtime.driver))
+    ? DEFAULT_IDLE_TIMEOUT_MS
+    : NO_RESUME_IDLE_TIMEOUT_MS;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
@@ -532,13 +551,7 @@ export const layerWithOptions = (
         readonly threadId: ThreadId;
       }) => `${input.providerSessionId}\u0000${input.threadId}`;
       const idleTimeoutFor = (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) =>
-        Math.max(
-          1,
-          options.idleTimeoutMs ??
-            (runtime.canResumeAfterRestart !== false
-              ? DEFAULT_IDLE_TIMEOUT_MS
-              : NO_RESUME_IDLE_TIMEOUT_MS),
-        );
+        Math.max(1, options.idleTimeoutMs ?? idleTimeoutMsFor(runtime));
       const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
       interface PreparedMcpCredential {
         readonly mcpCredentialId: string | undefined;

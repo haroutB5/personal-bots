@@ -124,10 +124,26 @@ export const layer: Layer.Layer<
         capturedAt,
         forceMissing: sideChat,
       });
+      // A Stop, rollback or retry may commit while Git captures: write back the run as it is now,
+      // not as it was loaded (upstream 3f09ad9127 rereads it the same way).
+      const {
+        runs: [currentRun],
+      } = yield* projections.getThreadRecords(input.threadId, ["runs"], { runIds: [run.id] });
+      if (
+        currentRun === undefined ||
+        currentRun.activeAttemptId !== run.activeAttemptId ||
+        (currentRun.status !== "waiting" &&
+          currentRun.status !== "completed" &&
+          currentRun.status !== "interrupted" &&
+          currentRun.status !== "cancelled")
+      ) {
+        return;
+      }
       // Omit delegatedCompletion to preserve cohort writes made after capture loaded the run.
-      const { delegatedCompletion: _delegatedCompletion, ...runWithoutDelegatedCompletion } = run;
+      const { delegatedCompletion: _delegatedCompletion, ...runWithoutDelegatedCompletion } =
+        currentRun;
       const commandId = CommandId.make(`command:effect:checkpoint.capture:${run.id}`);
-      const legacyWaiting = run.status === "waiting";
+      const legacyWaiting = currentRun.status === "waiting";
       yield* eventSink.commitCommand({
         commandId,
         threadId: input.threadId,
