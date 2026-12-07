@@ -1,30 +1,30 @@
 // @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics globalDate:off - the bounded wait for the desktop session uses a wall-clock deadline outside Effect.
 /**
- * Whether the shared browser starts headed or headless, and the graphical
- * session it should use.
+ * Whether the bot browser starts headed or headless, and the graphical session
+ * it should use.
  *
- * The shared browser is never watched on the laptop's own screen: the phone
- * sees it through Chrome's screencast, which works headless exactly the same.
- * Headed is still preferred when a session exists, because it lets the owner
- * sign in on the laptop.
+ * The bot browser always runs headed (1.67.88). Sites score a headless Chrome
+ * as a bot (software GPU, no pointer, "HeadlessChrome" traits) and block it,
+ * so a launch with no desktop session waits a bounded time for one and then
+ * fails with a retryable error; it never falls back to headless.
  *
  * hbots starts at boot through linger, before Hyprland exists, so the service
  * environment has no `WAYLAND_DISPLAY`, `DISPLAY` or `DBUS_SESSION_BUS_ADDRESS`
  * and freezing it at service start would never give the browser a display. The
  * session is therefore looked up at each launch: the `wayland-N` socket in
  * `$XDG_RUNTIME_DIR`, the Hyprland instance directory under it, and the user
- * bus socket. With no session, the launch falls back to headless instead of
- * failing with Chrome's "no XServer" error.
+ * bus socket.
  *
- * `T3CODE_PERSONAL_BROWSER_HEADLESS=1` forces headless anywhere;
- * `T3CODE_PERSONAL_BROWSER_HEADED=1` forces headed (the operator's explicit
- * choice wins and the launch reports the real error).
+ * `T3CODE_PERSONAL_BROWSER_HEADLESS=1` is the one way to run headless (an
+ * operator or test override); `T3CODE_PERSONAL_BROWSER_HEADED=1` pins headed.
  *
  * @module personal/browser/headlessMode
  */
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 
 export const BROWSER_HEADLESS_ENV = "T3CODE_PERSONAL_BROWSER_HEADLESS";
 export const BROWSER_HEADED_ENV = "T3CODE_PERSONAL_BROWSER_HEADED";
@@ -140,17 +140,54 @@ export function discoverGraphicalSession(
   };
 }
 
-export function resolveBrowserHeadless(
+/**
+ * True only when the operator forced headless with
+ * `T3CODE_PERSONAL_BROWSER_HEADLESS=1`. A missing desktop session never makes
+ * the bot browser headless: the launch waits for one instead
+ * (`waitForGraphicalSession`).
+ */
+export function resolveBrowserHeadless(env: NodeJS.ProcessEnv = process.env): boolean {
+  return on(env[BROWSER_HEADLESS_ENV]);
+}
+
+/** How long a launch waits for the desktop session before it gives up (ms). */
+export const DESKTOP_SESSION_WAIT_MS = 20_000;
+const DESKTOP_SESSION_POLL_MS = 500;
+
+/** What a bot is told when the laptop's desktop is not up yet. Retrying later works. */
+export const NO_DESKTOP_SESSION_MESSAGE =
+  "The laptop's desktop session is not up yet, so the browser cannot open its window. Try again in a minute; if it keeps failing, Harout needs to log in on the laptop.";
+
+export interface WaitForGraphicalSessionDeps {
+  readonly discover?: (env: NodeJS.ProcessEnv) => GraphicalSession;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly now?: () => number;
+  readonly timeoutMs?: number;
+  readonly pollMs?: number;
+}
+
+/**
+ * The graphical session, waiting up to `timeoutMs` for one to appear (Hyprland
+ * still starting after boot). Returns the last lookup, so the caller sees
+ * `available: false` when the deadline passed; it never waits longer.
+ */
+export async function waitForGraphicalSession(
   env: NodeJS.ProcessEnv = process.env,
-  // oxlint-disable-next-line t3code/no-global-process-runtime -- the host platform decides whether a graphical session is expected; tests inject it.
-  platform: NodeJS.Platform = NodeOS.platform(),
-  sessionAvailable?: boolean,
-): boolean {
-  if (on(env[BROWSER_HEADLESS_ENV])) return true;
-  if (on(env[BROWSER_HEADED_ENV])) return false;
-  // Windows and macOS desktops always have one.
-  if (platform === "win32" || platform === "darwin") return false;
-  return !(sessionAvailable ?? hasGraphicalSession(env));
+  deps: WaitForGraphicalSessionDeps = {},
+): Promise<GraphicalSession> {
+  const discover = deps.discover ?? ((value: NodeJS.ProcessEnv) => discoverGraphicalSession(value));
+  const sleep = deps.sleep ?? ((ms: number) => NodeTimersPromises.setTimeout(ms));
+  const now = deps.now ?? (() => Date.now());
+  const pollMs = Math.max(1, deps.pollMs ?? DESKTOP_SESSION_POLL_MS);
+  const deadline = now() + Math.max(0, deps.timeoutMs ?? DESKTOP_SESSION_WAIT_MS);
+  let session = discover(env);
+  while (!session.available) {
+    const left = deadline - now();
+    if (left <= 0) break;
+    await sleep(Math.min(pollMs, left));
+    session = discover(env);
+  }
+  return session;
 }
 
 /** True when the owner pinned the mode, so the launch must not decide for itself. */

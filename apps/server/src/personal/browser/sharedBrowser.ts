@@ -13,8 +13,10 @@ import {
   type ProfileLockState,
 } from "./browserShared.ts";
 import {
+  DESKTOP_SESSION_WAIT_MS,
   discoverGraphicalSession,
   resolveBrowserHeadless,
+  waitForGraphicalSession,
   type GraphicalSession,
 } from "./headlessMode.ts";
 
@@ -22,6 +24,19 @@ const PROBE_TIMEOUT_MS = 2_000;
 const AUTO_LAUNCH_TIMEOUT_MS = 15_000;
 const AUTO_LAUNCH_POLL_MS = 200;
 const CHROME_PRODUCT = /^(Headless)?Chrome\//;
+
+/**
+ * Launch flags the shared Brave always gets, after the profile and port.
+ *
+ * `--remote-debugging-port` alone makes Brave report `navigator.webdriver = true`
+ * on every page, even with no client attached, and Cloudflare, Turnstile and
+ * fingerprint checks treat that as a bot (1.67.88 diagnosis:
+ * brave-diag/REPORT.md). Turning the AutomationControlled blink feature off
+ * clears it; the debugging port keeps working.
+ */
+export const SHARED_BRAVE_EXTRA_ARGS: ReadonlyArray<string> = [
+  "--disable-blink-features=AutomationControlled",
+];
 
 /**
  * The command that starts the shared Brave. Under systemd (INVOCATION_ID is set) a
@@ -144,7 +159,10 @@ export interface EnsureSharedEndpointDeps {
   readonly removeStalePortFile?: (userDataDir: string) => Promise<void>;
   readonly resolveExecutable?: (configured: string | undefined, env: NodeJS.ProcessEnv) => string;
   readonly discoverSession?: (env: NodeJS.ProcessEnv) => GraphicalSession;
-  readonly resolveHeadless?: (env: NodeJS.ProcessEnv, sessionAvailable: boolean) => boolean;
+  /** True only for the explicit headless override; a missing session never makes it true. */
+  readonly resolveHeadless?: (env: NodeJS.ProcessEnv) => boolean;
+  /** How long a launch waits for the desktop session before `no-desktop-session` (ms). */
+  readonly sessionWaitMs?: number;
   readonly spawn?: (
     executablePath: string,
     args: ReadonlyArray<string>,
@@ -167,6 +185,12 @@ export interface EnsureSharedEndpointDeps {
  *
  * Refuses to launch when another browser answers on the port (`wrong-browser`)
  * or when a live process already holds the profile lock.
+ *
+ * Brave is always launched with a window. With no desktop session yet (hbots
+ * starts at boot, before login) the launch waits up to `sessionWaitMs` for one
+ * and then fails with `no-desktop-session`, which the next browser call retries;
+ * it never falls back to headless. Only `T3CODE_PERSONAL_BROWSER_HEADLESS=1`
+ * (or an explicit `headless: true`) launches headless.
  */
 export const ensureSharedEndpoint = async (
   options: SharedBrowserLaunchOptions,
@@ -185,9 +209,7 @@ export const ensureSharedEndpoint = async (
       resolveBrowserExecutable({ configured, env }));
   const discoverSession = deps.discoverSession ?? discoverGraphicalSession;
   const resolveHeadless =
-    deps.resolveHeadless ??
-    ((env: NodeJS.ProcessEnv, sessionAvailable: boolean) =>
-      resolveBrowserHeadless(env, undefined, sessionAvailable));
+    deps.resolveHeadless ?? ((env: NodeJS.ProcessEnv) => resolveBrowserHeadless(env));
   const spawn =
     deps.spawn ??
     ((
@@ -224,8 +246,17 @@ export const ensureSharedEndpoint = async (
   }
 
   const baseEnv = options.env ?? process.env;
-  const session = discoverSession(baseEnv);
-  const headless = options.headless ?? resolveHeadless(baseEnv, session.available);
+  const headless = options.headless ?? resolveHeadless(baseEnv);
+  let session = discoverSession(baseEnv);
+  if (!headless && !session.available) {
+    session = await waitForGraphicalSession(baseEnv, {
+      discover: discoverSession,
+      sleep,
+      now,
+      timeoutMs: deps.sessionWaitMs ?? DESKTOP_SESSION_WAIT_MS,
+    });
+    if (!session.available) throw sharedAttachError("no-desktop-session");
+  }
   const launchEnv: NodeJS.ProcessEnv = { ...baseEnv, ...session.env };
 
   let executablePath: string;
@@ -245,6 +276,7 @@ export const ensureSharedEndpoint = async (
     "--remote-debugging-port=0",
     "--no-first-run",
     "--no-default-browser-check",
+    ...SHARED_BRAVE_EXTRA_ARGS,
     ...(headless
       ? ["--headless=new"]
       : launchEnv.WAYLAND_DISPLAY !== undefined && (launchEnv.DISPLAY ?? "") === ""

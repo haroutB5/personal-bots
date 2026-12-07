@@ -38,7 +38,9 @@ import type { BrowserCore } from "./browserCore.ts";
 import {
   describeLaunchFailure as launchFailureDetail,
   discoverGraphicalSession,
+  NO_DESKTOP_SESSION_MESSAGE,
   resolveBrowserHeadless,
+  waitForGraphicalSession,
 } from "./headlessMode.ts";
 
 export const makeBrowserLaunch = (core: BrowserCore) =>
@@ -328,11 +330,29 @@ export const makeBrowserLaunch = (core: BrowserCore) =>
         }
         // hbots starts at boot, before the desktop session exists: the live
         // session is looked up now, never frozen at service start.
-        const session = discoverGraphicalSession();
+        // The bot browser never falls back to headless (sites block it): with
+        // no session yet, wait a bounded time for one, then fail retryably.
+        let session = discoverGraphicalSession();
         const headless =
-          options.headlessAuto === true
-            ? resolveBrowserHeadless(process.env, undefined, session.available)
-            : options.headless;
+          options.headlessAuto === true ? resolveBrowserHeadless(process.env) : options.headless;
+        if (options.headlessAuto === true && !headless && !session.available) {
+          yield* Effect.logInfo("Waiting for the desktop session before starting the browser", {
+            session: session.detail,
+          });
+          session = yield* Effect.promise(() => waitForGraphicalSession(process.env));
+          if (!session.available) {
+            runtime.phase = "crashed";
+            runtime.detail = NO_DESKTOP_SESSION_MESSAGE;
+            yield* Effect.logWarning("Personal browser launch waited for a desktop session.", {
+              detail: NO_DESKTOP_SESSION_MESSAGE,
+              session: session.detail,
+            });
+            yield* notify;
+            return yield* Effect.fail(
+              new HostOperationError("PreviewAutomationExecutionError", NO_DESKTOP_SESSION_MESSAGE),
+            );
+          }
+        }
         const launchEnv = { ...process.env, ...session.env };
         yield* Effect.logInfo("Starting the shared browser", {
           headless,

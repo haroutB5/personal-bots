@@ -179,8 +179,8 @@ export interface PersonalBrowserOptions {
   readonly driver: BrowserDriver;
   readonly headless: boolean;
   /**
-   * True when nothing pinned the mode, so the launch may decide from the
-   * session it finds (headless when a boot-started service has no display).
+   * True when nothing pinned the mode, so the launch looks the session up
+   * itself (and waits for one when a boot-started service has no display yet).
    * Left undefined by tests and callers that set `headless` on purpose.
    */
   readonly headlessAuto?: boolean;
@@ -217,9 +217,10 @@ export interface PersonalBrowserOptions {
 }
 
 /**
- * Headed by default so the user can sign in on the laptop; a Linux host with no
- * graphical session (a systemd service without DISPLAY) runs headless instead
- * of failing, see `headlessMode.ts`. `T3CODE_PERSONAL_BROWSER_HEADLESS=1` runs
+ * Always headed: sites block a headless browser, so a Linux host with no
+ * graphical session yet (hbots starts at boot, before login) waits a bounded
+ * time for one and then fails retryably, see `headlessMode.ts`. Only
+ * `T3CODE_PERSONAL_BROWSER_HEADLESS=1` (an operator or test override) runs
  * headless. The shared browser is
  * Brave: the installed Brave is discovered when no path is given, and
  * `T3CODE_PERSONAL_BROWSER_EXECUTABLE` overrides it with another Brave build.

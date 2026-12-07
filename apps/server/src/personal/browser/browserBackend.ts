@@ -1,5 +1,7 @@
 import * as Data from "effect/Data";
 
+import { NO_DESKTOP_SESSION_MESSAGE } from "./headlessMode.ts";
+
 export type BrowserBackendSetting =
   | { readonly kind: "owned" }
   | { readonly kind: "shared"; readonly userDataDir: string };
@@ -24,7 +26,9 @@ export type SharedAttachReason =
   | "brave-not-running"
   | "port-file-stale"
   | "wrong-browser"
-  | "launch-failed";
+  | "launch-failed"
+  /** No desktop session to open Brave's window in (boot, before login). Retry later. */
+  | "no-desktop-session";
 
 export class SharedAttachError extends Data.TaggedError("SharedAttachError")<{
   readonly reason: SharedAttachReason;
@@ -38,6 +42,7 @@ const SENTENCES: Record<SharedAttachReason, string> = {
   "wrong-browser":
     "Something other than Brave answers on Brave's debugging port. Ask Harout to check the shared browser setting.",
   "launch-failed": "Brave could not be started automatically on the laptop. Ask Harout to open it.",
+  "no-desktop-session": NO_DESKTOP_SESSION_MESSAGE,
 };
 
 export const sharedAttachSentence = (reason: SharedAttachReason): string => SENTENCES[reason];

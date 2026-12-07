@@ -10,9 +10,13 @@ import {
   BROWSER_HEADLESS_ENV,
   browserModePinned,
   describeLaunchFailure,
+  DESKTOP_SESSION_WAIT_MS,
   discoverGraphicalSession,
+  type GraphicalSession,
   hasGraphicalSession,
+  NO_DESKTOP_SESSION_MESSAGE,
   resolveBrowserHeadless,
+  waitForGraphicalSession,
 } from "./headlessMode.ts";
 
 const roots: string[] = [];
@@ -34,30 +38,25 @@ afterEach(() => {
 });
 
 describe("shared browser headless mode", () => {
-  it("runs headless on a Linux server with no display, so Chrome can start under systemd", () => {
-    expect(resolveBrowserHeadless({}, "linux")).toBe(true);
-    expect(resolveBrowserHeadless({ DISPLAY: "  " }, "linux")).toBe(true);
+  it("never runs headless on its own: a Linux server with no display stays headed (sites block headless)", () => {
+    expect(resolveBrowserHeadless({})).toBe(false);
+    expect(resolveBrowserHeadless({ DISPLAY: "  " })).toBe(false);
+    expect(resolveBrowserHeadless({ XDG_RUNTIME_DIR: "/run/user/1000" })).toBe(false);
   });
 
-  it("stays headed on Linux when the owner has a graphical session", () => {
-    expect(resolveBrowserHeadless({ DISPLAY: ":0" }, "linux")).toBe(false);
-    expect(resolveBrowserHeadless({ WAYLAND_DISPLAY: "wayland-1" }, "linux")).toBe(false);
-    expect(resolveBrowserHeadless({}, "linux", true)).toBe(false);
-  });
-
-  it("stays headed on Windows and macOS, which always have a session", () => {
-    expect(resolveBrowserHeadless({}, "win32")).toBe(false);
-    expect(resolveBrowserHeadless({}, "darwin")).toBe(false);
+  it("stays headed with a graphical session", () => {
+    expect(resolveBrowserHeadless({ DISPLAY: ":0" })).toBe(false);
+    expect(resolveBrowserHeadless({ WAYLAND_DISPLAY: "wayland-1" })).toBe(false);
   });
 
   it("honours the explicit switches, and knows when the mode is pinned", () => {
-    expect(resolveBrowserHeadless({ [BROWSER_HEADLESS_ENV]: "1", DISPLAY: ":0" }, "linux")).toBe(
+    expect(resolveBrowserHeadless({ [BROWSER_HEADLESS_ENV]: "1", DISPLAY: ":0" })).toBe(true);
+    expect(resolveBrowserHeadless({ [BROWSER_HEADLESS_ENV]: "true" })).toBe(true);
+    expect(resolveBrowserHeadless({ [BROWSER_HEADLESS_ENV]: "0" })).toBe(false);
+    expect(resolveBrowserHeadless({ [BROWSER_HEADED_ENV]: "1" })).toBe(false);
+    expect(resolveBrowserHeadless({ [BROWSER_HEADLESS_ENV]: "1", [BROWSER_HEADED_ENV]: "1" })).toBe(
       true,
     );
-    expect(resolveBrowserHeadless({ [BROWSER_HEADED_ENV]: "1" }, "linux")).toBe(false);
-    expect(
-      resolveBrowserHeadless({ [BROWSER_HEADLESS_ENV]: "1", [BROWSER_HEADED_ENV]: "1" }, "linux"),
-    ).toBe(true);
     expect(browserModePinned({})).toBe(false);
     expect(browserModePinned({ [BROWSER_HEADED_ENV]: "1" })).toBe(true);
   });
@@ -93,7 +92,7 @@ describe("graphical session discovery at launch", () => {
     expect(session.env.HYPRLAND_INSTANCE_SIGNATURE).toBe("given");
   });
 
-  it("reports no session on an empty runtime directory, so the launch goes headless", () => {
+  it("reports no session on an empty runtime directory, so the launch waits for one", () => {
     const dir = runtimeDir();
     const session = discoverGraphicalSession(
       { XDG_RUNTIME_DIR: dir },
@@ -110,6 +109,92 @@ describe("graphical session discovery at launch", () => {
       { platform: "linux", runtimeDir: dir },
     );
     expect(session.available).toBe(false);
+  });
+});
+
+describe("waiting for the desktop session", () => {
+  const NONE: GraphicalSession = {
+    available: false,
+    env: {},
+    detail: "no graphical session found",
+  };
+  const UP: GraphicalSession = {
+    available: true,
+    env: { WAYLAND_DISPLAY: "wayland-1" },
+    detail: "wayland wayland-1",
+  };
+
+  const fakeClock = () => {
+    const clock = { t: 1_000 };
+    return {
+      clock,
+      now: () => clock.t,
+      sleep: async (ms: number) => {
+        clock.t += ms;
+      },
+    };
+  };
+
+  it("returns at once when the session is already there", async () => {
+    const { now, sleep } = fakeClock();
+    let looks = 0;
+    const session = await waitForGraphicalSession(
+      {},
+      {
+        discover: () => {
+          looks += 1;
+          return UP;
+        },
+        sleep,
+        now,
+      },
+    );
+    expect(session).toBe(UP);
+    expect(looks).toBe(1);
+  });
+
+  it("picks up the session as soon as Hyprland comes up during the wait", async () => {
+    const { clock, now, sleep } = fakeClock();
+    const session = await waitForGraphicalSession(
+      {},
+      {
+        discover: () => (clock.t >= 3_000 ? UP : NONE),
+        sleep,
+        now,
+        pollMs: 500,
+        timeoutMs: 20_000,
+      },
+    );
+    expect(session.available).toBe(true);
+    expect(clock.t).toBe(3_000);
+  });
+
+  it("gives up at the deadline and never waits longer (no hang)", async () => {
+    const { clock, now, sleep } = fakeClock();
+    let looks = 0;
+    const session = await waitForGraphicalSession(
+      {},
+      {
+        discover: () => {
+          looks += 1;
+          return NONE;
+        },
+        sleep,
+        now,
+        pollMs: 700,
+        timeoutMs: 2_000,
+      },
+    );
+    expect(session.available).toBe(false);
+    expect(clock.t).toBe(3_000);
+    expect(looks).toBe(4);
+  });
+
+  it("has a bounded default and a plain, retryable message", () => {
+    expect(DESKTOP_SESSION_WAIT_MS).toBeGreaterThan(0);
+    expect(DESKTOP_SESSION_WAIT_MS).toBeLessThanOrEqual(30_000);
+    expect(NO_DESKTOP_SESSION_MESSAGE).toContain("Try again");
+    expect(NO_DESKTOP_SESSION_MESSAGE).not.toMatch(/headless/i);
   });
 });
 

@@ -154,6 +154,9 @@ describe("attaching to the shared browser", () => {
     expect(sharedAttachSentence("launch-failed")).toBe(
       "Brave could not be started automatically on the laptop. Ask Harout to open it.",
     );
+    expect(sharedAttachSentence("no-desktop-session")).toBe(
+      "The laptop's desktop session is not up yet, so the browser cannot open its window. Try again in a minute; if it keeps failing, Harout needs to log in on the laptop.",
+    );
   });
 });
 
@@ -255,6 +258,7 @@ describe("ensureSharedEndpoint auto-launch", () => {
         "--remote-debugging-port=0",
         "--no-first-run",
         "--no-default-browser-check",
+        "--disable-blink-features=AutomationControlled",
         "--ozone-platform=wayland",
       ],
       {
@@ -271,7 +275,7 @@ describe("ensureSharedEndpoint auto-launch", () => {
     expect(sleep).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to --headless=new when no graphical session is available", async () => {
+  it("never falls back to --headless=new: waits for the desktop session, then launches headed", async () => {
     const child = makeFakeChild();
     const spawn = vi.fn(() => child);
     let attempts = 0;
@@ -280,6 +284,16 @@ describe("ensureSharedEndpoint auto-launch", () => {
       if (attempts === 1) throw sharedAttachError("brave-not-running");
       return ENDPOINT;
     });
+    let clock = 1_000;
+    const discoverSession = vi.fn(() =>
+      clock < 4_000
+        ? { available: false, env: {}, detail: "no graphical session found" }
+        : {
+            available: true,
+            env: { WAYLAND_DISPLAY: "wayland-1" },
+            detail: "wayland wayland-1",
+          },
+    );
 
     await ensureSharedEndpoint(
       { userDataDir: "/fake/brave", env: {} },
@@ -287,14 +301,103 @@ describe("ensureSharedEndpoint auto-launch", () => {
         resolveEndpoint,
         detectLock: vi.fn(async () => UNLOCKED),
         resolveExecutable: vi.fn(() => "/usr/bin/brave"),
+        discoverSession,
+        spawn,
+        sleep: vi.fn(async (ms: number) => {
+          clock += ms;
+        }),
+        now: () => clock,
+      },
+    );
+
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const args = (spawn.mock.calls[0] as unknown as [string, ReadonlyArray<string>])[1];
+    expect(args).not.toContain("--headless=new");
+    expect(args).toContain("--ozone-platform=wayland");
+    expect(args).toContain("--disable-blink-features=AutomationControlled");
+    expect(discoverSession.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("with no desktop session at all, fails retryably with no-desktop-session and never spawns headless", async () => {
+    const spawn = vi.fn();
+    let clock = 1_000;
+    const sleep = vi.fn(async (ms: number) => {
+      clock += ms;
+    });
+
+    const failure = await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave", env: {} },
+      {
+        resolveEndpoint: vi.fn(async () => {
+          throw sharedAttachError("brave-not-running");
+        }),
+        detectLock: vi.fn(async () => UNLOCKED),
+        resolveExecutable: vi.fn(() => "/usr/bin/brave"),
         discoverSession: vi.fn(() => ({
           available: false,
           env: {},
           detail: "no graphical session found",
         })),
-        resolveHeadless: vi.fn((_env, available) => !available),
         spawn,
-        sleep: vi.fn(async () => undefined),
+        sleep,
+        now: () => clock,
+        sessionWaitMs: 5_000,
+      },
+    ).catch((cause: unknown) => cause);
+
+    expect(failure).toBeInstanceOf(SharedAttachError);
+    expect((failure as SharedAttachError).reason).toBe("no-desktop-session");
+    expect((failure as SharedAttachError).message).toBe(sharedAttachSentence("no-desktop-session"));
+    expect((failure as SharedAttachError).message).toContain("Try again");
+    expect(spawn).not.toHaveBeenCalled();
+    // Bounded: the wait stopped at its deadline.
+    expect(clock).toBe(6_000);
+  });
+
+  it("the default (no override) environment never produces --headless=new on a host with no display", async () => {
+    const spawn = vi.fn();
+    let clock = 0;
+    const failure = await ensureSharedEndpoint(
+      // A boot-started service: no DISPLAY, no WAYLAND_DISPLAY, an empty runtime dir.
+      { userDataDir: "/fake/brave", env: { XDG_RUNTIME_DIR: "/nonexistent-hbots-runtime" } },
+      {
+        resolveEndpoint: vi.fn(async () => {
+          throw sharedAttachError("brave-not-running");
+        }),
+        detectLock: vi.fn(async () => UNLOCKED),
+        resolveExecutable: vi.fn(() => "/usr/bin/brave"),
+        spawn,
+        sleep: vi.fn(async (ms: number) => {
+          clock += ms;
+        }),
+        now: () => clock,
+      },
+    ).catch((cause: unknown) => cause);
+
+    expect((failure as SharedAttachError).reason).toBe("no-desktop-session");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("keeps the explicit operator override: T3CODE_PERSONAL_BROWSER_HEADLESS=1 launches headless without waiting", async () => {
+    const child = makeFakeChild();
+    const spawn = vi.fn(() => child);
+    let attempts = 0;
+    const discoverSession = vi.fn(() => ({ available: false, env: {}, detail: "none" }));
+    const sleep = vi.fn(async () => undefined);
+
+    await ensureSharedEndpoint(
+      { userDataDir: "/fake/brave", env: { T3CODE_PERSONAL_BROWSER_HEADLESS: "1" } },
+      {
+        resolveEndpoint: vi.fn(async () => {
+          attempts++;
+          if (attempts === 1) throw sharedAttachError("brave-not-running");
+          return ENDPOINT;
+        }),
+        detectLock: vi.fn(async () => UNLOCKED),
+        resolveExecutable: vi.fn(() => "/usr/bin/brave"),
+        discoverSession,
+        spawn,
+        sleep,
       },
     );
 
@@ -305,10 +408,13 @@ describe("ensureSharedEndpoint auto-launch", () => {
         "--remote-debugging-port=0",
         "--no-first-run",
         "--no-default-browser-check",
+        "--disable-blink-features=AutomationControlled",
         "--headless=new",
       ],
       expect.objectContaining({ detached: true, stdio: "ignore" }),
     );
+    expect(discoverSession).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
   });
 
   it("under systemd, launches Brave in its own user scope so an hbots restart cannot kill it", async () => {
@@ -354,6 +460,7 @@ describe("ensureSharedEndpoint auto-launch", () => {
         "--remote-debugging-port=0",
         "--no-first-run",
         "--no-default-browser-check",
+        "--disable-blink-features=AutomationControlled",
         "--ozone-platform=wayland",
       ],
       expect.objectContaining({ detached: true, stdio: "ignore" }),
