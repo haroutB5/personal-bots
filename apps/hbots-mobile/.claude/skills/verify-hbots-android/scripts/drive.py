@@ -681,7 +681,7 @@ class Run:
             return "FAIL", "plus sheet has no photo grid"
         l, t, r, b = grid.box
         w = (r - l) // 3
-        y = t + w // 2
+        y = self.d.photo_row_y(grid.box)
         for k in range(3):
             self.d.tap_xy(l + w * k + w // 2, y)
             time.sleep(0.6)
@@ -721,10 +721,12 @@ class Run:
         self.d.tap_xy(*self.h["plus"])
         time.sleep(1.2)
         s, _ = self.d.wait(lambda s: s.first(rid="attach-photos"), 6)
-        l, t, r, b = s.first(rid="attach-photos").box
+        box = s.first(rid="attach-photos").box
+        l, t, r, b = box
         w = (r - l) // 3
+        y = self.d.photo_row_y(box)
         for k in range(3):
-            self.d.tap_xy(l + w * k + w // 2, t + w // 2)
+            self.d.tap_xy(l + w * k + w // 2, y)
             time.sleep(0.6)
         s, add = self.d.wait(lambda s: s.first(text="Add 3 photos"), 4)
         self.d.tap(add)
@@ -1569,7 +1571,7 @@ class Run:
             return "FAIL", "plus sheet has no photo grid"
         l, t, r, b = grid.box
         w = (r - l) // 3
-        self.d.tap_xy(l + w // 2, t + w // 2)
+        self.d.tap_xy(l + w // 2, self.d.photo_row_y(grid.box))
         s, add = self.d.wait(lambda s: s.first(text=r"Add 1 photo"), 4)
         if not add:
             return "FAIL", "after tapping one photo the button is not 'Add 1 photo'"

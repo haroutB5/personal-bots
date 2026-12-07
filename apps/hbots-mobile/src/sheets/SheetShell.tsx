@@ -57,6 +57,10 @@ export function SheetShell({
   const responder = useRef(
     // eslint-disable-next-line react/refs -- the responder is created once
     PanResponder.create({
+      // The handle claims the touch when it starts: the move-time ask never reached it on Android
+      // (1.67.87), so a drag down did nothing. It holds only the grabber, so nothing else wants it.
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
       onMoveShouldSetPanResponder: (_event, gesture) =>
         Math.abs(gesture.dy) > 6 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
       onPanResponderMove: (_event, gesture) => {
