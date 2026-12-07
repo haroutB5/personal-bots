@@ -48,6 +48,11 @@ export const UPSTREAM_MIGRATION_IDS: Readonly<Record<string, number>> = {
   "088_TurnItemTypeStatusIndex": 156,
   "089_ShellThreadReadIndexes": 157,
   "063_DropUnusedV1Projections": 160,
+  "093_ProviderTurnAttemptIndex": 166,
+  "094_TurnItemMessageOrdinalIndex": 167,
+  "098_ActiveShellIndexIndexes": 168,
+  "100_TurnStartReadIndexes": 169,
+  "132_DropCommandReceiptSequenceIndex": 170,
 };
 
 /**

@@ -185,6 +185,11 @@ import MigrationUpstream0086 from "./Migrations/086_QueuedTurnInputIndex.ts";
 import MigrationUpstream0087 from "./Migrations/087_ProjectionProjectsCustomTitle.ts";
 import MigrationUpstream0088 from "./Migrations/088_TurnItemTypeStatusIndex.ts";
 import MigrationUpstream0089 from "./Migrations/089_ShellThreadReadIndexes.ts";
+import MigrationUpstream0093 from "./Migrations/093_ProviderTurnAttemptIndex.ts";
+import MigrationUpstream0094 from "./Migrations/094_TurnItemMessageOrdinalIndex.ts";
+import MigrationUpstream0098 from "./Migrations/098_ActiveShellIndexIndexes.ts";
+import MigrationUpstream0100 from "./Migrations/100_TurnStartReadIndexes.ts";
+import MigrationUpstream0132 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -400,6 +405,16 @@ const migrationEntries = [
   [163, "PersonalMemoryEmbeddings", Migration0163],
   [164, "PersonalExternalMcpServers", Migration0164],
   [165, "PersonalEcoMode", Migration0165],
+  // Upstream 093_ProviderTurnAttemptIndex, renumbered (see upstreamMigrationIds.ts).
+  [166, "ProviderTurnAttemptIndex", MigrationUpstream0093],
+  // Upstream 094_TurnItemMessageOrdinalIndex, renumbered (see upstreamMigrationIds.ts).
+  [167, "TurnItemMessageOrdinalIndex", MigrationUpstream0094],
+  // Upstream 098_ActiveShellIndexIndexes, renumbered (see upstreamMigrationIds.ts).
+  [168, "ActiveShellIndexIndexes", MigrationUpstream0098],
+  // Upstream 100_TurnStartReadIndexes, renumbered (see upstreamMigrationIds.ts).
+  [169, "TurnStartReadIndexes", MigrationUpstream0100],
+  // Upstream 132_DropCommandReceiptSequenceIndex, renumbered (see upstreamMigrationIds.ts).
+  [170, "DropCommandReceiptSequenceIndex", MigrationUpstream0132],
   // Ids are contiguous. The migrator runs only ids above the latest applied
   // one, so every new migration (ours or upstream's) takes the next free id;
   // never deploy a gap. Upstream migrations keep their file name and are
