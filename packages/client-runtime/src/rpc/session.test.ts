@@ -1277,9 +1277,7 @@ describe("RpcSessionFactory", () => {
         yield* Fiber.join(readyFiber);
 
         const receivedConfig = yield* Queue.unbounded<ServerConfigStreamEventType>();
-        const configFiber = yield* session.client[WS_METHODS.subscribeServerConfig]({
-          omitKeybindings: true,
-        }).pipe(
+        const configFiber = yield* session.client[WS_METHODS.subscribeServerConfig]({}).pipe(
           Stream.runForEach((event) => Queue.offer(receivedConfig, event)),
           Effect.forkChild,
         );
@@ -1406,9 +1404,7 @@ describe("RpcSessionFactory", () => {
       yield* Fiber.join(readyFiber);
 
       const received = yield* Queue.unbounded<ServerConfigStreamEventType>();
-      const streamFiber = yield* session.client[WS_METHODS.subscribeServerConfig]({
-        omitKeybindings: true,
-      }).pipe(
+      const streamFiber = yield* session.client[WS_METHODS.subscribeServerConfig]({}).pipe(
         Stream.runForEach((event) => Queue.offer(received, event)),
         Effect.forkChild,
       );

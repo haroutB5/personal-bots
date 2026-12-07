@@ -133,7 +133,7 @@ describe("provider status deltas", () => {
           {
             id: "acc-1",
             driver: "codex",
-            models: ["gpt-5"],
+            plan: "pro",
             usageLimits: {
               checkedAt: "2026-04-10T00:00:00.000Z",
               windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 35 }],
@@ -192,7 +192,9 @@ describe("provider status deltas", () => {
 
     const rebuiltSources = applyUsageLimitSourceCheckStamps(sources, sourceStamps);
     expect(rebuiltSources).toEqual(nextSources);
-    expect(rebuiltSources[0]?.accounts[0]?.models).toBe(sources[0]?.accounts[0]?.models);
+    expect(rebuiltSources[0]?.accounts[0]?.usageLimits.windows).toBe(
+      sources[0]?.accounts[0]?.usageLimits.windows,
+    );
     expect(rebuiltSources[0]?.accounts[1]).toBe(sources[0]?.accounts[1]);
   });
 
@@ -216,7 +218,7 @@ describe("provider status deltas", () => {
           {
             id: "acc-2",
             driver: ProviderDriverKind.make("codex"),
-            models: ["gpt-5"],
+            plan: "pro",
             usageLimits: {
               checkedAt: "2026-04-10T00:00:00.000Z",
               windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 50 }],
@@ -278,8 +280,8 @@ describe("provider status deltas", () => {
     expect(rebuilt[0]?.accounts).toHaveLength(1);
     expect(rebuilt[0]?.accounts[0]?.id).toBe("acc-2");
     expect(rebuilt[0]?.accounts[0]?.usageLimits.checkedAt).toBe("2026-04-10T00:05:00.000Z");
-    expect(rebuilt[0]?.accounts[0]?.models).toBe(
-      decodedInitial.payload.sources[0]?.accounts[0]?.models,
+    expect(rebuilt[0]?.accounts[0]?.usageLimits.windows).toBe(
+      decodedInitial.payload.sources[0]?.accounts[0]?.usageLimits.windows,
     );
 
     // Stamps matching 0 or >1 held accounts are skipped while unique ids still update.

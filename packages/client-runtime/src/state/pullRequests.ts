@@ -30,6 +30,7 @@ import * as Schema from "effect/Schema";
 import { persistPullRequestStats } from "./pullRequestStatsPersistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
@@ -38,10 +39,13 @@ import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
+  createEnvironmentSubscriptionAtomFamily,
   createEnvironmentQueryAtomFamily,
   queryPersistenceKey,
   type QueryAnswerHandler,
 } from "./runtime.ts";
+import { subscribeDynamicWithSession } from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
 import { createPullRequestRouter } from "./pullRequestRouting.ts";
 import * as PullRequestDiffLoader from "./pullRequestDiffHttp.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -426,6 +430,53 @@ export function pullRequestDetailToVcsStatus(
   };
 }
 
+function makeLinkedThreadRefreshesAtomFamily<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+) {
+  const sessionIds = new WeakMap<RpcSession, number>();
+  let nextSessionId = 0;
+  const stream = createEnvironmentSubscriptionAtomFamily(runtime, {
+    label: "environment-data:linked-thread-refreshes",
+    subscribe: (_input: Record<string, never>) =>
+      subscribeDynamicWithSession(WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes, () =>
+        Effect.succeed({}),
+      ).pipe(
+        Stream.map(([session, revision]) => {
+          let sessionId = sessionIds.get(session);
+          if (sessionId === undefined) {
+            sessionId = nextSessionId += 1;
+            sessionIds.set(session, sessionId);
+          }
+          return `${sessionId}:${revision}`;
+        }),
+        Stream.changes,
+      ),
+  });
+  const revision = Atom.family((environmentId: EnvironmentId) =>
+    Atom.map(stream({ environmentId, input: {} }), (result) =>
+      AsyncResult.getOrElse(result, () => null),
+    ).pipe(Atom.withLabel(`environment-data:linked-thread-refreshes:revision:${environmentId}`)),
+  );
+  return (environmentId: EnvironmentId) => revision(environmentId);
+}
+
+const linkedThreadRefreshFamiliesByRuntime = new WeakMap<
+  object,
+  ReturnType<typeof makeLinkedThreadRefreshesAtomFamily>
+>();
+
+function getLinkedThreadRefreshesAtomFamily<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+): ReturnType<typeof makeLinkedThreadRefreshesAtomFamily<R, E>> {
+  const existing = linkedThreadRefreshFamiliesByRuntime.get(runtime);
+  if (existing) {
+    return existing as ReturnType<typeof makeLinkedThreadRefreshesAtomFamily<R, E>>;
+  }
+  const family = makeLinkedThreadRefreshesAtomFamily(runtime);
+  linkedThreadRefreshFamiliesByRuntime.set(runtime, family);
+  return family;
+}
+
 export function createPullRequestEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<
     EnvironmentRegistry | PullRequestDiffLoader.PullRequestDiffLoader | R,
@@ -435,17 +486,14 @@ export function createPullRequestEnvironmentAtoms<R, E>(
 ) {
   const refreshes = createPullRequestRefreshAtomFamily(runtime);
   const sessions = createEnvironmentSessionAtoms(runtime);
-  const linkedThreadSignals = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-    label: "environment-data:pull-requests:linked-thread-refreshes",
-    tag: WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes,
-  });
+  const linkedThreadSignals = getLinkedThreadRefreshesAtomFamily(runtime);
   // Servers without `linkedThreadRefreshes` never signal link changes, so poll them instead.
   const linkedThreadsRefreshes = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): unknown => {
       const signal = get(refreshes({ environmentId, input: {} }));
       const config = get(sessions.initialConfigValueAtom(environmentId));
       if (config?.environment.capabilities.linkedThreadRefreshes === true) {
-        return [signal, get(linkedThreadSignals({ environmentId, input: {} }))];
+        return [signal, get(linkedThreadSignals(environmentId))];
       }
       // @effect-diagnostics-next-line globalTimers:off - Mirrors `Atom.withRefresh`, outside an Effect runtime.
       const handle = setTimeout(() => get.refreshSelf(), 10_000);
