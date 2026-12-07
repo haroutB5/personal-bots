@@ -1643,24 +1643,6 @@ const make = Effect.gen(function* () {
           : delegatedTaskAwaitsSubagents(followupRuns, childControls.subagents)
             ? "waiting_for_children"
             : "result_available";
-    const resultRunIds = [
-      ...new Set(
-        [taskResultRun?.id, terminalRun?.id].filter((id): id is RunId => id !== undefined),
-      ),
-    ];
-    const resultRecords = yield* threadManagement
-      .getThreadRecords(task.childThreadId, ["messages", "turnItems"], {
-        messageRoles: ["assistant"],
-        messageRunIds: resultRunIds,
-        turnItemRunIds: resultRunIds,
-        turnItemTypes: ["assistant_message", "error"],
-      })
-      .pipe(Effect.mapError(threadManagementFailure));
-    const childProjection = {
-      ...childControls,
-      messages: [...childControls.messages, ...resultRecords.messages],
-      turnItems: resultRecords.turnItems,
-    };
     const heldForRestart =
       task.result === null &&
       taskWorkState === "result_available" &&
@@ -1688,12 +1670,43 @@ const make = Effect.gen(function* () {
           : taskStatusForRun(taskResultRun ?? childRun) === "queued"
             ? "queued"
             : "running";
-    const derivedResult =
-      task.result !== null
-        ? task.result
-        : taskResultRun !== undefined && isTerminalTaskStatus(status)
-          ? subagentResultForRun(childProjection, taskResultRun).text
-          : null;
+    // Fetch assistant transcript records only when deriving an unstored result or a distinct follow-up summary.
+    const summaryRun =
+      task.result === null && isTerminalTaskStatus(status) ? taskResultRun : undefined;
+    const latestSummaryRun =
+      canExposeTaskRunResult(terminalRun) &&
+      terminalRun.id !== childRun?.id &&
+      terminalRun.id !== summaryRun?.id
+        ? terminalRun
+        : undefined;
+    const resultRunIds = [
+      ...new Set(
+        [summaryRun?.id, latestSummaryRun?.id].filter((id): id is RunId => id !== undefined),
+      ),
+    ];
+    const resultRecords =
+      resultRunIds.length === 0
+        ? { messages: [], turnItems: [] }
+        : yield* threadManagement
+            .getThreadRecords(task.childThreadId, ["messages", "turnItems"], {
+              messageRoles: ["assistant"],
+              messageRunIds: resultRunIds,
+              turnItemRunIds: resultRunIds,
+              turnItemTypes: ["assistant_message", "error"],
+            })
+            .pipe(Effect.mapError(threadManagementFailure));
+    const resultText = (run: OrchestrationV2Run) =>
+      subagentResultForRun(
+        {
+          providerTurns: childControls.providerTurns,
+          messages: [...childControls.messages, ...resultRecords.messages],
+          turnItems: resultRecords.turnItems,
+        },
+        run,
+      ).text;
+    const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+    const latestTerminalSummary =
+      latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
     const resultTransfers = childControls.contextTransfers.filter(
       (transfer) =>
         transfer.type === "subagent_result" &&
@@ -1708,13 +1721,8 @@ const make = Effect.gen(function* () {
             ? resultTransfers.find((transfer) => transfer.sourcePoint.runId === undefined)
             : undefined) ??
           null);
-    const resultTransfer = taskResultTransfer(scope.thread.threadId, childProjection, task) ?? null;
+    const resultTransfer = taskResultTransfer(scope.thread.threadId, childControls, task) ?? null;
     const terminalStatus = terminalRun === undefined ? null : taskStatusForRun(terminalRun);
-    const latestTerminalSummary = canExposeTaskRunResult(terminalRun)
-      ? terminalRun.id === childRun?.id
-        ? derivedResult
-        : subagentResultForRun(childProjection, terminalRun).text
-      : null;
     const resultContextTransferId = resultTransfer?.id ?? null;
     const latestTerminalResultContextTransferId = resultTransferForRun(terminalRun)?.id ?? null;
     const executionRun =
@@ -1738,7 +1746,7 @@ const make = Effect.gen(function* () {
       childNodeId: task.id,
       status,
       workState,
-      hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
+      hasPendingChildRuns: hasPendingChildRuns(childControls, childRun),
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
       executedModel: runExecutedModel(childControls, executionRun),
