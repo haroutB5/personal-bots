@@ -98,6 +98,7 @@ it.effect.each([
           return {
             output,
             input: (message) => Effect.sync(() => void inputs.push(message)),
+            setPaused: () => Effect.void,
           };
         }),
     });
@@ -167,7 +168,8 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
-      attachViewer: () => Effect.succeed({ output, input: () => Effect.void }),
+      attachViewer: () =>
+        Effect.succeed({ output, input: () => Effect.void, setPaused: () => Effect.void }),
     });
     const services = yield* Layer.build(
       HttpRouter.serve(
