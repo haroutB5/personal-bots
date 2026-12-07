@@ -101,6 +101,7 @@ const CLIENT_BOUNDED_OPT_INS = {
   compactTurnItems: "1",
   dedupeBodies: "1",
   compactIds: "1",
+  pruneOffWindowMessages: "1",
   deferWork: "1",
 } satisfies Required<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type>;
 const CLIENT_HISTORY_OPT_INS = { compactIds: "1", deferWork: "1" } satisfies Required<
@@ -109,6 +110,8 @@ const CLIENT_HISTORY_OPT_INS = { compactIds: "1", deferWork: "1" } satisfies Req
 const CLIENT_SHELL_OPT_INS = {
   omitIdleSubagents: "1",
   omitOlderSettled: "1",
+  compactShell: "1",
+  compactIds: "1",
 } satisfies Required<Omit<typeof EnvironmentOrchestrationShellSnapshotQuery.Type, "resumeFrom">>;
 const CLIENT_THREAD_SUBSCRIPTION = {
   requestCompletionMarker: true,
@@ -117,6 +120,8 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptCompactTurnItems: true,
   acceptCompactIds: true,
   acceptDedupedBodies: true,
+  acceptTextDeltas: true,
+  acceptPrunedOffWindowMessages: true,
   // Measured with streamed text (the heavier path, and the waits below read streamed rows);
   // the phone's default leaves the streamed copies out (SettledTextOnly.test.ts).
   settledTextOnly: false,
@@ -126,6 +131,9 @@ const CLIENT_SHELL_SUBSCRIPTION = {
   requestCompletionMarker: true,
   omitIdleSubagents: true,
   omitOlderSettled: true,
+  compactShell: true,
+  compactIds: true,
+  acceptShellDeltas: true,
 } satisfies Required<Omit<OrchestrationV2SubscribeShellInput, ShellResumeField>>;
 const query = (optIns: Readonly<Record<string, string>>) => new URLSearchParams(optIns).toString();
 const CLIENT_BOUNDED_QUERY = query(CLIENT_BOUNDED_OPT_INS);

@@ -1723,14 +1723,13 @@ describe("environment shell cold start", () => {
             threadId: missingId,
             patch: { title: "Missing during replay" },
           },
-          { kind: "synchronized", throughSequence: CACHED_SEQUENCE + 3 },
+          { kind: "synchronized" },
         ]);
         expect(yield* Queue.take(h.loadOptions)).toEqual(FAMILY_FLAGS);
 
         // Trailing items on the invalidated attempt must also be dropped while reload is pending.
         yield* Queue.offer(initial.events, {
           kind: "synchronized",
-          throughSequence: CACHED_SEQUENCE + 4,
         });
         yield* TestClock.adjust("1 millis");
 

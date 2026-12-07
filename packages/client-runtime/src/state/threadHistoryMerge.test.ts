@@ -852,6 +852,7 @@ describe("threadHistoryMerge", () => {
           role === "user"
             ? {
                 ...row(ordinal).item,
+                providerThreadId: null,
                 id: id as never,
                 runId: runId as never,
                 type: "user_message",
@@ -869,6 +870,7 @@ describe("threadHistoryMerge", () => {
               }
             : {
                 ...row(ordinal).item,
+                providerThreadId: null,
                 id: id as never,
                 runId: runId as never,
                 type: "assistant_message",
@@ -992,7 +994,7 @@ describe("threadHistoryMerge", () => {
     ).toBe(projection);
 
     const page = [inheritedRow, a2Row, rolledBackRow, omittedRow, u2Row, u1Row];
-    const withItems = mergeOlderHistoryIntoProjection(projection, page, undefined, true);
+    const withItems = mergeOlderHistoryIntoProjection(projection, page);
     const merged = mergeRestoredHistoryMessagesIntoProjection(withItems, page);
     expect(merged.messages.map((message) => String(message.id))).toEqual([
       "msg-workflow",
@@ -1015,7 +1017,7 @@ describe("threadHistoryMerge", () => {
       ],
     };
     const mergedTied = mergeRestoredHistoryMessagesIntoProjection(
-      mergeOlderHistoryIntoProjection(sameTimestampNoRuns, [u2Row], undefined, true),
+      mergeOlderHistoryIntoProjection(sameTimestampNoRuns, [u2Row]),
       [u2Row],
     );
     expect(mergedTied.messages.map((message) => String(message.id))).toEqual([
@@ -1075,6 +1077,7 @@ describe("threadHistoryMerge", () => {
         sourceItemId: `item-${ordinal}` as never,
         item: {
           ...row(ordinal).item,
+          providerThreadId: null,
           id: `item-${ordinal}` as never,
           runId,
           type: "assistant_message",
@@ -1137,7 +1140,7 @@ describe("threadHistoryMerge", () => {
       visibleTurnItems: existingRows,
     };
 
-    const withItems = mergeOlderHistoryIntoProjection(projection, pageRows, undefined, true);
+    const withItems = mergeOlderHistoryIntoProjection(projection, pageRows);
     const merged = mergeRestoredHistoryMessagesIntoProjection(withItems, pageRows);
 
     expect(merged.messages).toHaveLength(2_002);
