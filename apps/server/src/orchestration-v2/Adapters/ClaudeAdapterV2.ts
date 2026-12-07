@@ -1333,6 +1333,8 @@ export const layerQueryRunner: Layer.Layer<
     const trackDescendants = (cliPid: number) => {
       const tracked = new Map<string, ClaudeProcessRow>();
       const identity = (row: ClaudeProcessRow) => `${row.pid} ${row.started}`;
+      let working = true;
+      let exited = false;
       // After exit the CLI's pid may belong to an unrelated process, so only tracked jobs are roots.
       const refresh = Effect.fn("ClaudeAgentSdkQueryRunner.trackDescendants")(function* (
         cliRunning: boolean,
@@ -1346,14 +1348,27 @@ export const layerQueryRunner: Layer.Layer<
         for (const row of claudeDescendants(rows, roots)) tracked.set(identity(row), row);
         return running;
       });
-      const stop = refresh(false).pipe(
+      const refreshOnce = refresh(true).pipe(Effect.asVoid);
+      const pollOnce = Effect.suspend(() => (working && !exited ? refreshOnce : Effect.void));
+      const work = () => {
+        if (!exited) working = true;
+      };
+      const settle = Effect.suspend(() => {
+        working = false;
+        return exited ? Effect.void : refreshOnce;
+      });
+      const stop = Effect.sync(() => {
+        exited = true;
+        working = false;
+      }).pipe(
+        Effect.andThen(refresh(false)),
         Effect.map((running) => {
           for (const row of tracked.values()) {
             if (running.has(identity(row))) killClaudeDescendant(row);
           }
         }),
       );
-      return { refresh: refresh(true).pipe(Effect.asVoid), stop };
+      return { refresh: refreshOnce, pollOnce, work, settle, stop };
     };
 
     return ClaudeAgentSdkQueryRunner.of({
@@ -1419,7 +1434,7 @@ export const layerQueryRunner: Layer.Layer<
             if (answered) return;
             stderrTail = (stderrTail + text).slice(-CLAUDE_STDERR_TAIL_LENGTH);
           };
-          let refreshDescendants: Effect.Effect<void> = Effect.void;
+          let descendants: ReturnType<typeof trackDescendants> | undefined;
           const spawnProcess =
             options.spawnClaudeCodeProcess ??
             ((spawnOptions: ClaudeSpawnOptions) => {
@@ -1437,12 +1452,12 @@ export const layerQueryRunner: Layer.Layer<
                 if (unit === undefined && child.pid !== undefined) {
                   const tracker = trackDescendants(child.pid);
                   const polling = runFork(
-                    tracker.refresh.pipe(Effect.repeat(Schedule.spaced(CLAUDE_DESCENDANT_POLL))),
+                    tracker.pollOnce.pipe(Effect.repeat(Schedule.spaced(CLAUDE_DESCENDANT_POLL))),
                   );
                   child.once("exit", () =>
                     runFork(Fiber.interrupt(polling).pipe(Effect.andThen(tracker.stop))),
                   );
-                  refreshDescendants = tracker.refresh;
+                  descendants = tracker;
                 }
                 return child;
               }
@@ -1622,6 +1637,16 @@ export const layerQueryRunner: Layer.Layer<
                   answered = true;
                 }),
               ),
+              // The result waits for the turn's last tree read, so a session closed on it keeps that job.
+              Stream.tap((message) =>
+                descendants === undefined
+                  ? Effect.void
+                  : message.type === "result"
+                    ? descendants.settle
+                    : message.type === "assistant"
+                      ? Effect.sync(descendants.work)
+                      : Effect.void,
+              ),
               Stream.tap((message) =>
                 logProtocolEvent({
                   direction: "incoming",
@@ -1633,7 +1658,12 @@ export const layerQueryRunner: Layer.Layer<
             offer: (message, onQueued) =>
               Effect.uninterruptibleMask((restore) =>
                 restore(Queue.offer(promptQueue, message)).pipe(
-                  Effect.tap(() => Effect.sync(() => onQueued?.())),
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      descendants?.work();
+                      onQueued?.();
+                    }),
+                  ),
                 ),
               ).pipe(
                 Effect.asVoid,
@@ -1771,7 +1801,9 @@ export const layerQueryRunner: Layer.Layer<
               ),
             ),
             // A job started since the last poll is recorded before the CLI is told to exit.
-            close: Effect.suspend(() => (processExited ? Effect.void : refreshDescendants)).pipe(
+            close: Effect.suspend(() =>
+              processExited || descendants === undefined ? Effect.void : descendants.refresh,
+            ).pipe(
               Effect.andThen(Queue.shutdown(promptQueue)),
               Effect.andThen(closeClaudeQuery(queryRuntime)),
               Effect.tap(() =>
