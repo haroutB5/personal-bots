@@ -1,4 +1,12 @@
-import { EnvironmentId, WS_METHODS, WsRpcGroup } from "@t3tools/contracts";
+import {
+  applyServerProviderCheckStamps,
+  applyServerProviderDeltas,
+  EnvironmentId,
+  expandCompactServerConfig,
+  expandProviderModelCapabilities,
+  WS_METHODS,
+  WsRpcGroup,
+} from "@t3tools/contracts";
 import type { ServerProvider } from "@t3tools/contracts";
 import type { RpcSession, WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
 import * as Deferred from "effect/Deferred";
@@ -266,6 +274,7 @@ export async function connectNativeSession(
     throw cause;
   }
 
+  let heldProviders: ReadonlyArray<ServerProvider> = [];
   const configFiber =
     onProviders === undefined
       ? null
@@ -274,16 +283,62 @@ export async function connectNativeSession(
             usageLimitsCommand: true,
             usageLimitSources: true,
             workspaceSnapshotsOnDemand: true,
+            providerStatusDeltas: true,
+            modelCapabilityProfiles: true,
+            discoveryDeltas: true,
+            checkStampDeltas: true,
           }).pipe(
             Stream.runForEach((event) =>
               Effect.sync(() => {
-                if (event.type === "snapshot") {
-                  effectiveAckWindow = resolveAckWindow(
-                    event.config.environment.capabilities.wsAckWindow,
-                  );
-                  onProviders(event.config.providers);
-                } else if (event.type === "providerStatuses") {
-                  onProviders(event.payload.providers);
+                switch (event.type) {
+                  case "snapshot":
+                    effectiveAckWindow = resolveAckWindow(
+                      event.config.environment.capabilities.wsAckWindow,
+                    );
+                    heldProviders = event.config.providers;
+                    onProviders(heldProviders);
+                    break;
+                  case "compactSnapshot": {
+                    const expanded = expandCompactServerConfig(event.config);
+                    effectiveAckWindow = resolveAckWindow(
+                      expanded.environment.capabilities.wsAckWindow,
+                    );
+                    heldProviders = expanded.providers;
+                    onProviders(heldProviders);
+                    break;
+                  }
+                  case "providerStatuses":
+                    heldProviders = expandProviderModelCapabilities(
+                      event.payload.providers,
+                      event.payload.modelCapabilityProfiles,
+                    );
+                    onProviders(heldProviders);
+                    break;
+                  case "providerStatusDeltas":
+                    heldProviders = applyServerProviderDeltas(
+                      heldProviders,
+                      expandProviderModelCapabilities(
+                        event.payload.providers,
+                        event.payload.modelCapabilityProfiles,
+                      ),
+                    );
+                    onProviders(heldProviders);
+                    break;
+                  case "checkStampsUpdated":
+                    if (
+                      event.payload.providers !== undefined &&
+                      event.payload.providers.length > 0
+                    ) {
+                      const next = applyServerProviderCheckStamps(
+                        heldProviders,
+                        event.payload.providers,
+                      );
+                      if (next !== heldProviders) {
+                        heldProviders = next;
+                        onProviders(heldProviders);
+                      }
+                    }
+                    break;
                 }
               }),
             ),

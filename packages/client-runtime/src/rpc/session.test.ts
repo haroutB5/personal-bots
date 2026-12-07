@@ -774,7 +774,19 @@ describe("RpcSessionFactory", () => {
       expect((yield* Queue.take(observedByFastSubscriber)).type).toBe("snapshot");
       for (const event of allEvents) {
         yield* publishConfigEvents(socket, [event]);
-        expect(yield* Queue.take(observedByFastSubscriber)).toEqual(event);
+        const expected =
+          event.type === "providerStatusDeltas"
+            ? {
+                version: 1,
+                type: "providerStatuses",
+                payload: {
+                  providers: [
+                    { ...PROVIDER, checkedAt: "2026-04-10T00:05:00.000Z", message: "Checked" },
+                  ],
+                },
+              }
+            : event;
+        expect(yield* Queue.take(observedByFastSubscriber)).toEqual(expected);
       }
       yield* Deferred.succeed(releaseSlowSubscriber, undefined);
 
