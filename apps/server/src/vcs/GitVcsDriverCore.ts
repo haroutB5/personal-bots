@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - synchronous hard-link swap for index.lock-free index refresh.
+import * as NodeFS from "node:fs";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
@@ -30,6 +32,7 @@ import {
   type ReviewDiffPreviewInput,
   type ReviewDiffFileStat,
   type ReviewDiffPreviewSource,
+  type VcsCreateWorktreeInput,
   type VcsRef,
 } from "@t3tools/contracts";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
@@ -2153,6 +2156,79 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
+  // Without optional locks Git never saves its stat refresh, so a stat-stale index re-hashes every
+  // file on each read. Refresh a hard link (Git writes indexes by rename) and hold index.lock only to
+  // swap it in. A stat refresh never changes the size; a size change means Git dropped an extension.
+  let indexRefreshLinks = 0;
+  const saveIndexRefresh = (cwd: string, indexPath: string) => {
+    const stamp = (file: string) => {
+      const info = NodeFS.statSync(file);
+      return { size: info.size, key: `${info.size}:${info.ino}:${info.mtimeMs}` };
+    };
+    const saveFailed = (cause: unknown) =>
+      new GitCommandError({
+        operation: "GitVcsDriver.statusDetails.saveIndexRefresh",
+        command: "swap refreshed index",
+        cwd,
+        detail: "Failed to save the refreshed index.",
+        cause,
+      });
+    return Effect.acquireUseRelease(
+      Effect.try({
+        try: () => {
+          const linkPath = `${indexPath}.t3-refresh-${process.pid}-${++indexRefreshLinks}`;
+          NodeFS.linkSync(indexPath, linkPath);
+          return { linkPath, linked: stamp(linkPath) };
+        },
+        catch: saveFailed,
+      }),
+      (link) =>
+        executeGit(
+          "GitVcsDriver.statusDetails.refreshIndex",
+          cwd,
+          [
+            // fsmonitor stays off as in every workspace read; keep leaves the untracked cache alone.
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=keep",
+            // The real index keeps its shared index until the swap, which may not happen.
+            "-c",
+            "splitIndex.sharedIndexExpire=never",
+            "update-index",
+            "-q",
+            "--ignore-submodules",
+            "--refresh",
+          ],
+          { allowNonZeroExit: true, env: { GIT_INDEX_FILE: link.linkPath } },
+        ).pipe(
+          Effect.flatMap(() =>
+            Effect.try({
+              try: () => {
+                const refreshed = stamp(link.linkPath);
+                if (refreshed.key === link.linked.key || refreshed.size !== link.linked.size)
+                  return;
+                const lockPath = `${indexPath}.lock`;
+                // Synchronous, and link fails when the lock exists; once it is ours, release it on any failure.
+                NodeFS.linkSync(link.linkPath, lockPath);
+                try {
+                  if (stamp(indexPath).key === link.linked.key)
+                    NodeFS.renameSync(lockPath, indexPath);
+                  else NodeFS.rmSync(lockPath);
+                } catch (cause) {
+                  NodeFS.rmSync(lockPath, { force: true });
+                  throw cause;
+                }
+              },
+              catch: saveFailed,
+            }),
+          ),
+        ),
+      (link) =>
+        Effect.sync(() => NodeFS.rmSync(link.linkPath, { force: true })).pipe(Effect.ignore),
+    ).pipe(Effect.ignore({ log: "Debug" }));
+  };
+
   const readStatusDetailsLocal = Effect.fn("readStatusDetailsLocal")(function* (
     cwd: string,
     options?: GitVcsDriver.GitLocalStatusOptions,
@@ -2177,8 +2253,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }),
     );
     if (indexResult === null) return NON_REPOSITORY_STATUS_DETAILS;
-    if (indexResult.exitCode === 0) {
-      const lockPath = `${path.resolve(cwd, indexResult.stdout.trim())}.lock`;
+    const indexPath = indexResult.exitCode === 0 ? indexResult.stdout.trim() : "";
+    if (indexPath) {
+      const lockPath = `${path.resolve(cwd, indexPath)}.lock`;
       const lockError = new GitCommandError({
         operation: "GitVcsDriver.statusDetails.indexPath",
         command: "git",
@@ -2281,6 +2358,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               Effect.map((remoteNames) => remoteNames.length > 0),
               Effect.orElseSucceed(() => false),
             ),
+        indexPath ? saveIndexRefresh(cwd, path.resolve(cwd, indexPath)) : Effect.void,
       ],
       { concurrency: "unbounded" },
     );
@@ -4548,9 +4626,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     yield* refresh;
   });
 
-  const createWorktree: GitVcsDriver.GitVcsDriver["Service"]["createWorktree"] = Effect.fn(
-    "createWorktree",
-  )(function* (input, options) {
+  const createWorktree = Effect.fn("createWorktree")(function* (
+    input: VcsCreateWorktreeInput,
+    options: GitVcsDriver.CreateWorktreeOptions | undefined,
+    resolveCommonDir: ReturnType<typeof readGitCommonDir>,
+  ) {
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.refName);
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.newRefName);
     const targetBranch = input.newRefName ?? input.refName;
@@ -4572,7 +4652,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           detail: `The worktree location "${options?.worktreesDirectory}" must be an absolute folder on this machine, not a drive root. Change it in Settings → Worktrees.`,
         });
       }
-      const identity = `${yield* readGitCommonDir(input.cwd)}\0${targetBranch}`;
+      const identity = `${yield* resolveCommonDir}\0${targetBranch}`;
       const hash = yield* digest.digest(Digest.sha256, new TextEncoder().encode(identity));
       // UTF-8 bytes bound UTF-16 length too, leaving room for files on Windows.
       let prefix = "";
@@ -5455,8 +5535,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   const invalidateWorktreeCreationCaches = Effect.fn(
     "GitVcsDriverCore.invalidateWorktreeCreationCaches",
-  )(function* (cwd: string) {
-    let gitCommonDir = yield* readGitCommonDir(cwd).pipe(
+  )(function* (cwd: string, resolveCommonDir: ReturnType<typeof readGitCommonDir>) {
+    let gitCommonDir = yield* resolveCommonDir.pipe(
       Effect.catchTags({ GitCommandError: () => Effect.succeed(null) }),
     );
     if (gitCommonDir === null) {
@@ -5514,8 +5594,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     resolveBranchName,
     listRefs,
     createWorktree: Effect.fnUntraced(function* (input, options) {
-      return yield* createWorktree(input, options).pipe(
-        Effect.ensuring(invalidateWorktreeCreationCaches(input.cwd)),
+      // Share a successful common-dir lookup across naming and invalidation; retry null/errors.
+      let cachedCommonDir: string | null = null;
+      const resolveCommonDir = Effect.gen(function* () {
+        return (cachedCommonDir ??= yield* readGitCommonDir(input.cwd));
+      });
+      return yield* createWorktree(input, options, resolveCommonDir).pipe(
+        Effect.ensuring(invalidateWorktreeCreationCaches(input.cwd, resolveCommonDir)),
       );
     }),
     clearWorktreeCheckoutCache: checkoutCache?.clear ?? Effect.void,
