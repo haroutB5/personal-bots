@@ -261,27 +261,34 @@ class Device:
         with open(path, "wb") as f:
             f.write(data)
 
-    def photo_row_y(self, box):
+    def photo_row_y(self, box, wait=8.0):
         """Center y of the first row of photos in the embedded picker's `box` (the attach-photos node).
         Expanded, the picker draws its Photos/Collections chips and a privacy note above the photos,
         both inset from the edges, while the photos run edge to edge. So the first pixel down the
         grid's left edge that differs from the top-left one is the top of the first photo row; the
-        picker's surface is not in the UI dump. Falls back to the box top when nothing differs."""
+        picker's surface is not in the UI dump. The picker draws a moment after the sheet opens, so
+        this polls until two looks agree, for up to `wait` seconds, and falls back to the box top when
+        nothing ever differs."""
         l, t, r, b = box
         tile = (r - l) // 3
-        data = self.run("exec-out", "screencap", text=False)
-        w, h, _fmt = struct.unpack("<III", data[:12])
-        head = len(data) - w * h * 4
         x = l + 6
+        end = time.time() + wait
+        last = None
+        while True:
+            data = self.run("exec-out", "screencap", text=False)
+            w, h, _fmt = struct.unpack("<III", data[:12])
+            head = len(data) - w * h * 4
 
-        def px(y):
-            o = head + (y * w + x) * 4
-            return data[o:o + 3]
+            def px(y):
+                o = head + (y * w + x) * 4
+                return data[o:o + 3]
 
-        base = px(t + 2)
-        for y in range(t + 2, min(b, h) - 4):
-            if sum(abs(p - q) for p, q in zip(px(y), base)) > 60 and all(
-                sum(abs(p - q) for p, q in zip(px(y + k), base)) > 60 for k in (1, 2, 3)
-            ):
-                return min(y + tile // 2, b - 8)
-        return t + tile // 2
+            base = px(t + 2)
+            far = lambda y: sum(abs(p - q) for p, q in zip(px(y), base)) > 60
+            found = next((y for y in range(t + 2, min(b, h) - 4) if far(y) and all(far(y + k) for k in (1, 2, 3))), None)
+            if found is not None and found == last:
+                return min(found + tile // 2, b - 8)  # the same on two looks in a row: the layout has settled
+            last = found
+            if time.time() >= end:
+                return t + tile // 2 if found is None else min(found + tile // 2, b - 8)
+            time.sleep(0.4)
