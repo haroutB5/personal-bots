@@ -137,7 +137,7 @@ export const make = Effect.gen(function* () {
     const results = yield* Effect.forEach(
       entries,
       ([id, config]) => readSource(id as UsageLimitSourceId, config),
-      { concurrency: 4 },
+      { concurrency: "unbounded" },
     );
     yield* Ref.set(
       failureStreakRef,

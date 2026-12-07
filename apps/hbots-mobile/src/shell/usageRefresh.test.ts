@@ -21,7 +21,7 @@ describe("usage refresh", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0]?.[0]).toEqual({
       environmentId,
-      input: { refreshUsage: true },
+      input: { limitsOnly: true },
     });
   });
 
