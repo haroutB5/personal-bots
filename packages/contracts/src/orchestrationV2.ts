@@ -1059,6 +1059,8 @@ const PendingBackgroundTaskFields = {
   parentTaskId: Schema.optional(TrimmedNonEmptyString),
   /** Native id of the turn item that started this work, when it is not `taskId`. */
   nativeItemId: Schema.optional(TrimmedNonEmptyString),
+  /** The run that was executing when the work first appeared, stamped by the projection. */
+  runId: Schema.optional(RunId),
   /**
    * The agent declared it resumes when this work ends, so the thread holds like it does for a
    * subagent. Only the agent knows whether a command is a wait or a dev server it left running.
@@ -4054,6 +4056,7 @@ export type CommandReceiptLookup = typeof CommandReceiptLookup.Type;
 
 export const OrchestrationV2GetThreadProjectionInput = Schema.Struct({
   threadId: ThreadId,
+  acceptPrunedOffWindowMessages: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2GetThreadProjectionInput =
   typeof OrchestrationV2GetThreadProjectionInput.Type;
@@ -4219,6 +4222,8 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   acceptCompactIds: Schema.optionalKey(Schema.Boolean),
   /** The client applies incremental text-delta items for streaming text, reasoning, and plans. */
   acceptTextDeltas: Schema.optionalKey(Schema.Boolean),
+  /** The client accepts bounded snapshots that omit off-window completed assistant messages. */
+  acceptPrunedOffWindowMessages: Schema.optionalKey(Schema.Boolean),
   /**
    * The client shows a reply once it is written, so the server leaves out the assistant text
    * updates sent while a message streams; the finished message still arrives. Sent only by

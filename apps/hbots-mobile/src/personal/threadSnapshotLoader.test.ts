@@ -46,7 +46,7 @@ const STORED: StoredSession = {
 const load = () => loadThreadSnapshot(STORED, THREAD_ID);
 
 const BOUNDED_URL =
-  "http://192.168.0.50:3773/api/orchestration/threads/f37b73c4-f46d-4da7-8d7b-32007f18562b/bounded?compactTurnItems=1&dedupeBodies=1&compactIds=1&deferWork=1";
+  "http://192.168.0.50:3773/api/orchestration/threads/f37b73c4-f46d-4da7-8d7b-32007f18562b/bounded?compactTurnItems=1&dedupeBodies=1&compactIds=1&pruneOffWindowMessages=1&deferWork=1";
 
 const AT = "2026-11-08T21:04:00.000Z";
 const toolCall = (id: string, ordinal: number, output: string) => ({

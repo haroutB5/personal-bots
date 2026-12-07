@@ -17,7 +17,8 @@ import { getWithStallTimeout, type StallResponse } from "./stallRequest";
 const decodeBoundedSnapshot = Schema.decodeUnknownSync(OrchestrationV2ThreadBoundedSnapshot);
 
 /** The opt-ins the web loader sends (boundedThreadSnapshotHttp.ts): the body is about 58% smaller. */
-const COMPACT_QUERY = "compactTurnItems=1&dedupeBodies=1&compactIds=1&deferWork=1";
+const COMPACT_QUERY =
+  "compactTurnItems=1&dedupeBodies=1&compactIds=1&pruneOffWindowMessages=1&deferWork=1";
 
 /** A request started at the press is handed to the open that follows it within this time. */
 export const PREFETCH_MAX_AGE_MS = 5_000;
