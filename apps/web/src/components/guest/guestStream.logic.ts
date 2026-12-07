@@ -138,6 +138,8 @@ export function applyGuestStreamEvent(
       }
       if (item.kind === "synchronized" || item.sequence <= state.sequence) return state;
       if (item.kind === "unknown-event") return { ...state, sequence: item.sequence };
+      // Guest streams never ask for text deltas (acceptTextDeltas); full events carry the text.
+      if (item.kind === "text-delta") return state;
       const projection =
         applyOrchestrationV2ProjectionEvent(
           state.projection,

@@ -4083,20 +4083,25 @@ export const layer = Layer.unwrap(
           process.env,
           rawPongSender(NodeHttpServerRequest.toIncomingMessage(request).socket),
         );
-        const framedRpcWebSocketHttpEffect = rpcWebSocketHttpEffect.pipe(
-          Effect.provideService(
-            HttpServerRequest.HttpServerRequest,
-            // The RPC server upgrades the request itself, so its socket is
-            // wrapped through the request it reads.
-            Object.create(request, {
-              upgrade: {
-                value: Effect.map(request.upgrade, (socket) =>
-                  withSocketHeartbeat(wrapSocket === null ? socket : wrapSocket(socket)),
-                ),
-              },
-            }),
-          ),
-        );
+        const framedRpcWebSocketHttpEffect = Effect.gen(function* () {
+          // The request serveUntilSessionRevoked provides, not the outer one: its upgrade
+          // tracking must see this socket, or a revoke never closes it with 4401.
+          const served = yield* HttpServerRequest.HttpServerRequest;
+          return yield* rpcWebSocketHttpEffect.pipe(
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              // The RPC server upgrades the request itself, so its socket is
+              // wrapped through the request it reads.
+              Object.create(served, {
+                upgrade: {
+                  value: Effect.map(served.upgrade, (socket) =>
+                    withSocketHeartbeat(wrapSocket === null ? socket : wrapSocket(socket)),
+                  ),
+                },
+              }),
+            ),
+          );
+        });
         return yield* Effect.acquireUseRelease(
           sessions.markConnected(session.sessionId),
           () =>
