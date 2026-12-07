@@ -1,10 +1,17 @@
 import * as NodeZlib from "node:zlib";
 
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ServerConfigStreamEvent,
+  type ServerProvider,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { deflateSocketFrame } from "@t3tools/shared/socketFrameDeflate";
-import { splitSocketFrame } from "@t3tools/shared/socketFrameParts";
+import { DEFAULT_SOCKET_ACK_WINDOW, splitSocketFrame } from "@t3tools/shared/socketFrameParts";
 
 import { classifyFailure } from "../failure";
 import { resetPerfOffForTest, setPerfOff } from "../perfFlags";
@@ -333,4 +340,223 @@ describe("connectNativeSession frame parts", () => {
       await native.dispose();
     },
   );
+});
+
+describe("connectNativeSession compact provider config and Ack batching", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const encodeConfigEvent = Schema.encodeUnknownSync(Schema.toCodecJson(ServerConfigStreamEvent));
+
+  it("opts into compact provider config, expands compactSnapshot/deltas/checkStamps to complete ServerProvider[], and batches Acks", async () => {
+    const receivedProviders: Array<ReadonlyArray<ServerProvider>> = [];
+    const native = await connectNativeSession(stored, "1.67.72", (providers) => {
+      receivedProviders.push(providers);
+    });
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0];
+    if (socket === undefined) throw new Error("no socket was opened");
+    expect(new URL(socket.url).searchParams.get("ackWindow")).toBe(
+      String(DEFAULT_SOCKET_ACK_WINDOW),
+    );
+    await vi.waitFor(() =>
+      expect(sentRequests(socket).some((r) => r.tag === WS_METHODS.subscribeServerConfig)).toBe(
+        true,
+      ),
+    );
+    const configReq = sentRequests(socket).find(
+      (r) => r.tag === WS_METHODS.subscribeServerConfig,
+    ) as (SentRequest & { payload?: Record<string, unknown> }) | undefined;
+    expect(configReq?.payload).toMatchObject({
+      workspaceSnapshotsOnDemand: true,
+      providerStatusDeltas: true,
+      modelCapabilityProfiles: true,
+      discoveryDeltas: true,
+      checkStampDeltas: true,
+    });
+
+    const optionDescriptors = [
+      {
+        id: "reasoningEffort",
+        label: "Reasoning",
+        type: "select",
+        options: [
+          { id: "low", label: "Low", isDefault: true },
+          { id: "high", label: "High" },
+        ],
+        currentValue: "low",
+      },
+    ];
+
+    const compactSnapshot = encodeConfigEvent({
+      version: 1,
+      type: "compactSnapshot",
+      config: {
+        environment: {
+          environmentId: "environment-1",
+          label: "Laptop",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "1.67.72",
+          capabilities: { wsAckWindow: 4 },
+        },
+        auth: {
+          policy: "desktop-managed-local",
+          bootstrapMethods: [],
+          sessionMethods: [],
+          sessionCookieName: "t3_session",
+        },
+        cwd: "/repo",
+        keybindingsConfigPath: "/repo/keybindings.json",
+        keybindings: [],
+        issues: [],
+        providers: [
+          {
+            instanceId: "codex",
+            driver: "codex",
+            enabled: true,
+            installed: true,
+            version: "1.0.0",
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-04-10T00:00:00.000Z",
+            models: [
+              {
+                slug: "gpt-5",
+                name: "GPT-5",
+                isCustom: false,
+                capabilities: { optionProfileId: "p0" },
+              },
+              {
+                slug: "gpt-5-mini",
+                name: "GPT-5 Mini",
+                isCustom: false,
+                capabilities: { optionProfileId: "p0" },
+              },
+            ],
+            slashCommands: [{ name: "compact", description: "Compact" }],
+            skills: [{ name: "skill-1", description: "Skill 1", path: "/s1", enabled: true }],
+            usageLimits: {
+              checkedAt: "2026-04-10T00:00:00.000Z",
+              windows: [{ id: "session", kind: "session", label: "Session", usedPercent: 10 }],
+            },
+          },
+        ],
+        modelCapabilityProfiles: { p0: optionDescriptors },
+        availableEditors: [],
+        observability: {
+          logsDirectoryPath: "/repo/logs",
+          localTracingEnabled: false,
+          otlpTracesEnabled: false,
+          otlpMetricsEnabled: false,
+          otlpLogsEnabled: false,
+        },
+        settings: DEFAULT_SERVER_SETTINGS,
+      },
+    });
+
+    const sendChunk = (event: unknown) => {
+      socket.emit("message", {
+        data: JSON.stringify({
+          _tag: "Chunk",
+          requestId: configReq!.id,
+          values: [event],
+        }),
+      });
+    };
+
+    // Chunk 1: compactSnapshot expands optionProfileId -> optionDescriptors & activates wsAckWindow=4
+    sendChunk(compactSnapshot);
+    await vi.waitFor(() => expect(receivedProviders).toHaveLength(1));
+    expect(receivedProviders[0]?.[0]?.models[0]?.capabilities?.optionDescriptors).toEqual(
+      optionDescriptors,
+    );
+    expect(receivedProviders[0]?.[0]?.models[1]?.capabilities?.optionDescriptors).toEqual(
+      optionDescriptors,
+    );
+
+    // Chunk 2: providerStatusDeltas omits models/slashCommands/skills and restores them from heldProviders
+    const deltaEvent = encodeConfigEvent({
+      version: 1,
+      type: "providerStatusDeltas",
+      payload: {
+        providers: [
+          {
+            instanceId: "codex",
+            driver: "codex",
+            enabled: true,
+            installed: true,
+            version: "1.0.1",
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-04-10T00:01:00.000Z",
+            usageLimits: {
+              checkedAt: "2026-04-10T00:01:00.000Z",
+              windows: [{ id: "session", kind: "session", label: "Session", usedPercent: 25 }],
+            },
+          },
+        ],
+      },
+    });
+    sendChunk(deltaEvent);
+    await vi.waitFor(() => expect(receivedProviders).toHaveLength(2));
+    expect(receivedProviders[1]?.[0]?.version).toBe("1.0.1");
+    expect(receivedProviders[1]?.[0]?.models).toEqual(receivedProviders[0]?.[0]?.models);
+    expect(receivedProviders[1]?.[0]?.slashCommands).toEqual(
+      receivedProviders[0]?.[0]?.slashCommands,
+    );
+    expect(receivedProviders[1]?.[0]?.skills).toEqual(receivedProviders[0]?.[0]?.skills);
+
+    // Chunk 3: checkStampsUpdated updates checkedAt timestamps while preserving models by reference
+    const stampEvent = encodeConfigEvent({
+      version: 1,
+      type: "checkStampsUpdated",
+      payload: {
+        providers: [
+          {
+            instanceId: "codex",
+            checkedAt: "2026-04-10T00:02:00.000Z",
+            usageLimitsCheckedAt: "2026-04-10T00:02:00.000Z",
+          },
+        ],
+      },
+    });
+    sendChunk(stampEvent);
+    await vi.waitFor(() => expect(receivedProviders).toHaveLength(3));
+    expect(receivedProviders[2]?.[0]?.checkedAt).toBe("2026-04-10T00:02:00.000Z");
+    expect(receivedProviders[2]?.[0]?.usageLimits?.checkedAt).toBe("2026-04-10T00:02:00.000Z");
+    expect(receivedProviders[2]?.[0]?.models).toBe(receivedProviders[1]?.[0]?.models);
+
+    // Chunk 4: another checkStamp so 4 chunks total -> Ack batching sends 1 Ack instead of 4
+    const stampEvent2 = encodeConfigEvent({
+      version: 1,
+      type: "checkStampsUpdated",
+      payload: {
+        providers: [
+          {
+            instanceId: "codex",
+            checkedAt: "2026-04-10T00:03:00.000Z",
+          },
+        ],
+      },
+    });
+    sendChunk(stampEvent2);
+    await vi.waitFor(() => expect(receivedProviders).toHaveLength(4));
+
+    const acks = socket.sent
+      .map((frame): unknown => JSON.parse(frame))
+      .filter(
+        (frame): frame is { _tag: "Ack"; requestId: string } =>
+          (frame as { _tag?: unknown })._tag === "Ack" &&
+          String((frame as { requestId?: unknown }).requestId) === String(configReq!.id),
+      );
+    expect(acks).toHaveLength(1);
+
+    await native.dispose();
+  });
 });

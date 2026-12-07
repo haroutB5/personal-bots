@@ -604,7 +604,7 @@ export function PersonalUsageStrip({
     probe.current.lastProbeAt = at;
     void refreshProviders({
       environmentId: native.environmentId,
-      input: { refreshUsage: true },
+      input: { limitsOnly: true },
     });
   }, [providers, now, hidden]);
 

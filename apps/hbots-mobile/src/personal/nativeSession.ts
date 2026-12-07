@@ -1,4 +1,12 @@
-import { EnvironmentId, WS_METHODS, WsRpcGroup } from "@t3tools/contracts";
+import {
+  applyServerProviderCheckStamps,
+  applyServerProviderDeltas,
+  EnvironmentId,
+  expandCompactServerConfig,
+  expandProviderModelCapabilities,
+  WS_METHODS,
+  WsRpcGroup,
+} from "@t3tools/contracts";
 import type { ServerProvider } from "@t3tools/contracts";
 import type { RpcSession, WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
 import * as Deferred from "effect/Deferred";
@@ -18,7 +26,10 @@ import * as Socket from "effect/socket/Socket";
 import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
 import { inflateSocketFrames } from "@t3tools/shared/socketFrameDeflate";
 import {
+  DEFAULT_SOCKET_ACK_WINDOW,
   joinSocketFrameParts,
+  SOCKET_ACK_WINDOW_QUERY_PARAM,
+  SOCKET_BYTE_WINDOWED_STREAMS,
   SOCKET_FRAME_PARTS_QUERY_PARAM,
 } from "@t3tools/shared/socketFrameParts";
 import { inflateSync, strFromU8 } from "fflate";
@@ -58,6 +69,17 @@ export function withFrameParts(socketUrl: string): string {
   return url.toString();
 }
 
+function resolveAckWindow(advertised: number | undefined): number {
+  if (advertised === undefined) return 1;
+  return Math.max(1, Math.min(Math.floor(advertised), DEFAULT_SOCKET_ACK_WINDOW));
+}
+
+function withAckWindow(socketUrl: string): string {
+  const url = new URL(socketUrl);
+  url.searchParams.set(SOCKET_ACK_WINDOW_QUERY_PARAM, String(DEFAULT_SOCKET_ACK_WINDOW));
+  return url.toString();
+}
+
 /**
  * One authenticated WebSocket session. The socket URL is minted per attempt,
  * so a reconnect always carries a fresh wsTicket.
@@ -77,18 +99,25 @@ export async function connectNativeSession(
   // parts every part is a sign of life, and the RPC ping and the watchdog count it as one.
   const frameParts = androidPerfOptimizationOn("android-socket-frame-parts");
   const ticketedUrl = await openSocketUrl(stored, appVersion, signal);
-  const socketUrl = frameParts ? withFrameParts(ticketedUrl) : ticketedUrl;
+  const socketUrl = withAckWindow(frameParts ? withFrameParts(ticketedUrl) : ticketedUrl);
   await warmed();
   const disconnected = await Effect.runPromise(Deferred.make<never, ConnectionTransientError>());
+  let effectiveAckWindow = 1;
+  const byteWindowedRequests = new Set<string>();
+  const ackedChunksByRequest = new Map<string, number>();
   const hooks = RpcClient.ConnectionHooks.of({
     onConnect: Effect.void,
-    onDisconnect: Deferred.fail(
-      disconnected,
-      new ConnectionTransientError({
-        reason: "transport",
-        detail: `${stored.label} disconnected.`,
-      }),
-    ).pipe(Effect.asVoid),
+    onDisconnect: Effect.suspend(() => {
+      byteWindowedRequests.clear();
+      ackedChunksByRequest.clear();
+      return Deferred.fail(
+        disconnected,
+        new ConnectionTransientError({
+          reason: "transport",
+          detail: `${stored.label} disconnected.`,
+        }),
+      );
+    }).pipe(Effect.asVoid),
   });
   const scope = await Effect.runPromise(Scope.make());
   const observed: { close: { readonly code: number; readonly reason: string } | null } = {
@@ -136,7 +165,78 @@ export async function connectNativeSession(
       retryTransientErrors: false,
       retryPolicy: Schedule.recurs(0),
       ...(frameParts ? { pingTimeout: FRAME_PARTS_PING_TIMEOUT } : {}),
-    }),
+    }).pipe(
+      Effect.map((protocol) => ({
+        ...protocol,
+        run: (clientId, handle) =>
+          protocol.run(clientId, (message) =>
+            Effect.suspend(() => {
+              if (message._tag === "Chunk") {
+                const id = String(message.requestId);
+                if (!byteWindowedRequests.has(id) && !ackedChunksByRequest.has(id)) {
+                  ackedChunksByRequest.set(id, 0);
+                }
+              } else if (message._tag === "Exit") {
+                const id = String(message.requestId);
+                byteWindowedRequests.delete(id);
+                ackedChunksByRequest.delete(id);
+              } else if (message._tag === "Defect" || message._tag === "ClientProtocolError") {
+                byteWindowedRequests.clear();
+                ackedChunksByRequest.clear();
+              }
+              return handle(message);
+            }),
+          ),
+        send: (clientId, request, transferables) =>
+          Effect.suspend(() => {
+            if (request._tag === "Request") {
+              const id = String(request.id);
+              if (SOCKET_BYTE_WINDOWED_STREAMS.has(request.tag)) {
+                byteWindowedRequests.add(id);
+              }
+              return protocol.send(clientId, request, transferables).pipe(
+                Effect.onError(() =>
+                  Effect.sync(() => {
+                    byteWindowedRequests.delete(id);
+                    ackedChunksByRequest.delete(id);
+                  }),
+                ),
+              );
+            }
+            if (request._tag === "Interrupt") {
+              const id = String(request.requestId);
+              byteWindowedRequests.delete(id);
+              ackedChunksByRequest.delete(id);
+            }
+            if (Deferred.isDoneUnsafe(disconnected)) {
+              return Effect.void;
+            }
+            if (request._tag === "Ack") {
+              const id = String(request.requestId);
+              if (byteWindowedRequests.has(id)) {
+                return protocol.send(clientId, request, transferables);
+              }
+              if (effectiveAckWindow <= 1) {
+                if (ackedChunksByRequest.has(id)) {
+                  ackedChunksByRequest.set(id, 0);
+                }
+                return protocol.send(clientId, request, transferables);
+              }
+              const ackedChunks = ackedChunksByRequest.get(id);
+              if (ackedChunks === undefined) {
+                return Effect.void;
+              }
+              const nextAckedChunks = ackedChunks + 1;
+              if (nextAckedChunks < effectiveAckWindow) {
+                ackedChunksByRequest.set(id, nextAckedChunks);
+                return Effect.void;
+              }
+              ackedChunksByRequest.set(id, 0);
+            }
+            return protocol.send(clientId, request, transferables);
+          }),
+      })),
+    ),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -174,6 +274,7 @@ export async function connectNativeSession(
     throw cause;
   }
 
+  let heldProviders: ReadonlyArray<ServerProvider> = [];
   const configFiber =
     onProviders === undefined
       ? null
@@ -182,11 +283,63 @@ export async function connectNativeSession(
             usageLimitsCommand: true,
             usageLimitSources: true,
             workspaceSnapshotsOnDemand: true,
+            providerStatusDeltas: true,
+            modelCapabilityProfiles: true,
+            discoveryDeltas: true,
+            checkStampDeltas: true,
           }).pipe(
             Stream.runForEach((event) =>
               Effect.sync(() => {
-                if (event.type === "snapshot") onProviders(event.config.providers);
-                else if (event.type === "providerStatuses") onProviders(event.payload.providers);
+                switch (event.type) {
+                  case "snapshot":
+                    effectiveAckWindow = resolveAckWindow(
+                      event.config.environment.capabilities.wsAckWindow,
+                    );
+                    heldProviders = event.config.providers;
+                    onProviders(heldProviders);
+                    break;
+                  case "compactSnapshot": {
+                    const expanded = expandCompactServerConfig(event.config);
+                    effectiveAckWindow = resolveAckWindow(
+                      expanded.environment.capabilities.wsAckWindow,
+                    );
+                    heldProviders = expanded.providers;
+                    onProviders(heldProviders);
+                    break;
+                  }
+                  case "providerStatuses":
+                    heldProviders = expandProviderModelCapabilities(
+                      event.payload.providers,
+                      event.payload.modelCapabilityProfiles,
+                    );
+                    onProviders(heldProviders);
+                    break;
+                  case "providerStatusDeltas":
+                    heldProviders = applyServerProviderDeltas(
+                      heldProviders,
+                      expandProviderModelCapabilities(
+                        event.payload.providers,
+                        event.payload.modelCapabilityProfiles,
+                      ),
+                    );
+                    onProviders(heldProviders);
+                    break;
+                  case "checkStampsUpdated":
+                    if (
+                      event.payload.providers !== undefined &&
+                      event.payload.providers.length > 0
+                    ) {
+                      const next = applyServerProviderCheckStamps(
+                        heldProviders,
+                        event.payload.providers,
+                      );
+                      if (next !== heldProviders) {
+                        heldProviders = next;
+                        onProviders(heldProviders);
+                      }
+                    }
+                    break;
+                }
               }),
             ),
             Effect.catchEager(() => Effect.void),

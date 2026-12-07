@@ -532,9 +532,13 @@ const refreshOnSignalWhileRead =
       self,
       (get) => {
         const current = get(signal);
+        const cacheAtom = self.initialValueTarget ?? self;
+        const wasLive = get.registry.getNodes().has(cacheAtom);
         get.subscribe(self, (value) => get.setSelf(value));
         const changed =
-          readUnder.has(get.registry) && !Object.is(readUnder.get(get.registry), current);
+          wasLive &&
+          readUnder.has(get.registry) &&
+          !signal.equals(readUnder.get(get.registry), current);
         readUnder.set(get.registry, current);
         if (changed && !isFinal(get.once(self))) get.refresh(self);
         return get.once(self);
@@ -849,21 +853,22 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
       .pipe(Atom.setIdleTTL(idleTtlMs));
     const isFinal = (result: AsyncResult.AsyncResult<A, unknown>) =>
       options.isFinal !== undefined && Option.exists(AsyncResult.value(result), options.isFinal);
+    // Interval and trigger wrappers stay outside the cache TTL so unmounted queries stop
+    // polling and drop their subscription to `queryAtom` immediately while `queryAtom` stays warm.
     const intervalQuery =
       options.refreshIntervalMs === undefined
         ? queryAtom
         : queryAtom.pipe(refreshEveryUntilFinal(options.refreshIntervalMs, isFinal));
     const refreshTrigger = options.refreshTrigger?.(target);
-    const cache = (
+    const active =
       refreshTrigger === undefined
         ? intervalQuery
-        : intervalQuery.pipe(refreshOnSignalWhileRead(refreshTrigger, isFinal))
-    ).pipe(Atom.setIdleTTL(idleTtlMs));
-    const member = cache.pipe(
+        : intervalQuery.pipe(refreshOnSignalWhileRead(refreshTrigger, isFinal));
+    const member = active.pipe(
       revalidateOnMount(options.staleTimeMs ?? 30_000),
       Atom.withLabel(`${options.label}:${key}`),
     );
-    membersByCache.set(cache, member);
+    membersByCache.set(queryAtom, member);
     return member;
   });
   return (target) => family(environmentRpcKey(target));
@@ -875,7 +880,7 @@ export function createEnvironmentSubscriptionAtomFamily<R, ER, Input, A, E>(
     Input,
     A,
     E,
-    EnvironmentSupervisor.EnvironmentSupervisor | R
+    EnvironmentSupervisor.EnvironmentSupervisor | AtomRegistry.AtomRegistry | R
   >,
 ) {
   const idleTtlMs = options.idleTtlMs ?? 5 * 60_000;

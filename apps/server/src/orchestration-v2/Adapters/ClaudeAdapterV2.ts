@@ -177,6 +177,7 @@ import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import { resolveClaudeSdkExecutablePath } from "../../provider/Drivers/ClaudeExecutable.ts";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import {
+  hasClaudeSkillMention,
   planClaudeSkillDispatch,
   type ClaudeSkillTarget,
 } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
@@ -1333,6 +1334,8 @@ export const layerQueryRunner: Layer.Layer<
     const trackDescendants = (cliPid: number) => {
       const tracked = new Map<string, ClaudeProcessRow>();
       const identity = (row: ClaudeProcessRow) => `${row.pid} ${row.started}`;
+      let working = true;
+      let exited = false;
       // After exit the CLI's pid may belong to an unrelated process, so only tracked jobs are roots.
       const refresh = Effect.fn("ClaudeAgentSdkQueryRunner.trackDescendants")(function* (
         cliRunning: boolean,
@@ -1346,14 +1349,27 @@ export const layerQueryRunner: Layer.Layer<
         for (const row of claudeDescendants(rows, roots)) tracked.set(identity(row), row);
         return running;
       });
-      const stop = refresh(false).pipe(
+      const refreshOnce = refresh(true).pipe(Effect.asVoid);
+      const pollOnce = Effect.suspend(() => (working && !exited ? refreshOnce : Effect.void));
+      const work = () => {
+        if (!exited) working = true;
+      };
+      const settle = Effect.suspend(() => {
+        working = false;
+        return exited ? Effect.void : refreshOnce;
+      });
+      const stop = Effect.sync(() => {
+        exited = true;
+        working = false;
+      }).pipe(
+        Effect.andThen(refresh(false)),
         Effect.map((running) => {
           for (const row of tracked.values()) {
             if (running.has(identity(row))) killClaudeDescendant(row);
           }
         }),
       );
-      return { refresh: refresh(true).pipe(Effect.asVoid), stop };
+      return { refresh: refreshOnce, pollOnce, work, settle, stop };
     };
 
     return ClaudeAgentSdkQueryRunner.of({
@@ -1419,7 +1435,7 @@ export const layerQueryRunner: Layer.Layer<
             if (answered) return;
             stderrTail = (stderrTail + text).slice(-CLAUDE_STDERR_TAIL_LENGTH);
           };
-          let refreshDescendants: Effect.Effect<void> = Effect.void;
+          let descendants: ReturnType<typeof trackDescendants> | undefined;
           const spawnProcess =
             options.spawnClaudeCodeProcess ??
             ((spawnOptions: ClaudeSpawnOptions) => {
@@ -1437,12 +1453,12 @@ export const layerQueryRunner: Layer.Layer<
                 if (unit === undefined && child.pid !== undefined) {
                   const tracker = trackDescendants(child.pid);
                   const polling = runFork(
-                    tracker.refresh.pipe(Effect.repeat(Schedule.spaced(CLAUDE_DESCENDANT_POLL))),
+                    tracker.pollOnce.pipe(Effect.repeat(Schedule.spaced(CLAUDE_DESCENDANT_POLL))),
                   );
                   child.once("exit", () =>
                     runFork(Fiber.interrupt(polling).pipe(Effect.andThen(tracker.stop))),
                   );
-                  refreshDescendants = tracker.refresh;
+                  descendants = tracker;
                 }
                 return child;
               }
@@ -1622,6 +1638,16 @@ export const layerQueryRunner: Layer.Layer<
                   answered = true;
                 }),
               ),
+              // The result waits for the turn's last tree read, so a session closed on it keeps that job.
+              Stream.tap((message) =>
+                descendants === undefined
+                  ? Effect.void
+                  : message.type === "result"
+                    ? descendants.settle
+                    : message.type === "assistant"
+                      ? Effect.sync(descendants.work)
+                      : Effect.void,
+              ),
               Stream.tap((message) =>
                 logProtocolEvent({
                   direction: "incoming",
@@ -1633,7 +1659,12 @@ export const layerQueryRunner: Layer.Layer<
             offer: (message, onQueued) =>
               Effect.uninterruptibleMask((restore) =>
                 restore(Queue.offer(promptQueue, message)).pipe(
-                  Effect.tap(() => Effect.sync(() => onQueued?.())),
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      descendants?.work();
+                      onQueued?.();
+                    }),
+                  ),
                 ),
               ).pipe(
                 Effect.asVoid,
@@ -1771,7 +1802,9 @@ export const layerQueryRunner: Layer.Layer<
               ),
             ),
             // A job started since the last poll is recorded before the CLI is told to exit.
-            close: Effect.suspend(() => (processExited ? Effect.void : refreshDescendants)).pipe(
+            close: Effect.suspend(() =>
+              processExited || descendants === undefined ? Effect.void : descendants.refresh,
+            ).pipe(
               Effect.andThen(Queue.shutdown(promptQueue)),
               Effect.andThen(closeClaudeQuery(queryRuntime)),
               Effect.tap(() =>
@@ -3414,7 +3447,7 @@ const decodeClaudeSubagentCacheSettings = Schema.decodeUnknownEffect(
     ),
   ),
 );
-const decodeClaudeCompactSettings = Schema.decodeUnknownEffect(
+const decodeClaudeCompactSettings = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       autoCompactWindow: Schema.optionalKey(Schema.Unknown),
@@ -3423,7 +3456,7 @@ const decodeClaudeCompactSettings = Schema.decodeUnknownEffect(
   ),
 );
 const decodeClaudeCompactWindow = Schema.decodeUnknownOption(Schema.Int);
-const decodeClaudeEnvSettings = Schema.decodeUnknownEffect(
+const decodeClaudeEnvSettings = Schema.decodeUnknownOption(
   fromLenientJson(
     Schema.StructWithRest(
       Schema.Struct({ env: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)) }),
@@ -5597,15 +5630,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     },
   );
 
-  const readSettingsEnv = (filePath: string, name: string) =>
-    fileSystem.readFileString(filePath).pipe(
-      Effect.flatMap(decodeClaudeEnvSettings),
-      Effect.map((settings) => {
-        const value = settings.env?.[name];
-        return typeof value === "string" ? value : undefined;
-      }),
-      Effect.orElseSucceed(() => undefined),
-    );
   // A worktree's .git file points at <main>/.git/worktrees/<name>, whose commondir leads back to
   // <main>/.git. A bare repository has no main checkout, so its worktree keeps its own file.
   const mainCheckoutRoot = (checkout: string) =>
@@ -5656,29 +5680,40 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
       ];
     },
   );
-  // Settings env beats the process env, --settings over local over project over user, and a local
-  // file an older Claude Code left in cwd applies under the root one. resolveSettings reads local
-  // from cwd only.
-  const resolveClaudeEnv = Effect.fn("ClaudeAdapterV2.resolveClaudeEnv")(function* (
+  // Read a fresh snapshot per turn; settings can change while the SDK process stays alive.
+  // Precedence: --settings > root local > cwd local > project > user > process environment.
+  const readSettingsSnapshot = Effect.fn("ClaudeAdapterV2.readSettingsSnapshot")(function* (
     cwd: string | null,
     launchArgSettings: ClaudeSdkSettings | undefined,
-    name: string,
   ) {
-    const launchValue = launchArgSettings?.env?.[name];
-    if (typeof launchValue === "string") return launchValue;
-    for (const settingsFile of yield* settingsFilesByPrecedence(cwd)) {
-      const value = yield* readSettingsEnv(settingsFile, name);
-      if (value !== undefined) return value;
-    }
-    return adapterOptions.environment[name];
-  });
-  const resolveToolSearchOverride = (
-    cwd: string | null,
-    launchArgSettings: ClaudeSdkSettings | undefined,
-  ) =>
-    resolveClaudeEnv(cwd, launchArgSettings, "ENABLE_TOOL_SEARCH").pipe(
-      Effect.map(claudeToolSearchOverride),
+    const rawFiles = yield* Effect.forEach(
+      yield* settingsFilesByPrecedence(cwd),
+      (filePath) => fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+      { concurrency: "unbounded" },
     );
+    const contents = rawFiles.filter((raw): raw is string => raw !== undefined);
+    const envSources = [
+      launchArgSettings?.env,
+      ...contents.map((raw) => Option.getOrUndefined(decodeClaudeEnvSettings(raw))?.env),
+      adapterOptions.environment,
+    ];
+    const readEnv = (name: string) => {
+      for (const source of envSources) {
+        const value = source?.[name];
+        if (typeof value === "string") return value;
+      }
+      return undefined;
+    };
+    return { contents, readEnv };
+  });
+  const resolveToolSearchOverride = Effect.fn("ClaudeAdapterV2.resolveToolSearchOverride")(
+    function* (cwd: string | null, launchArgSettings: ClaudeSdkSettings | undefined) {
+      const launchValue = launchArgSettings?.env?.ENABLE_TOOL_SEARCH;
+      if (typeof launchValue === "string") return claudeToolSearchOverride(launchValue);
+      const { readEnv } = yield* readSettingsSnapshot(cwd, launchArgSettings);
+      return claudeToolSearchOverride(readEnv("ENABLE_TOOL_SEARCH"));
+    },
+  );
 
   const resolveAutoCompactWindow = Effect.fn("ClaudeAdapterV2.resolveAutoCompactWindow")(function* (
     cwd: string | null,
@@ -5693,12 +5728,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         ? String(selected)
         : undefined;
     };
+    const { contents, readEnv } = yield* readSettingsSnapshot(cwd, launchArgSettings);
     // Claude gives CLAUDE_CODE_AUTO_COMPACT_WINDOW precedence over the autoCompactWindow keys.
-    const envValue = yield* resolveClaudeEnv(
-      cwd,
-      launchArgSettings,
-      "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-    );
+    const envValue = readEnv("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
     const envWindow = envValue === undefined ? undefined : validWindow(Number(envValue));
     if (envWindow !== undefined) return envWindow;
     const model = compileClaudeModelSelection(modelSelection).apiModelId.replace(/\[1m\]$/i, "");
@@ -5715,14 +5747,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         ? ""
         : (validWindow(modelWindow) ?? validWindow(Reflect.get(settings, "autoCompactWindow")));
     };
-    const launchWindow = windowFrom(launchArgSettings);
-    if (launchWindow !== undefined) return launchWindow;
-    for (const settingsFile of yield* settingsFilesByPrecedence(cwd)) {
-      const settings = yield* fileSystem.readFileString(settingsFile).pipe(
-        Effect.flatMap(decodeClaudeCompactSettings),
-        Effect.orElseSucceed(() => undefined),
-      );
-      const value = windowFrom(settings);
+    const compactSources = [
+      launchArgSettings,
+      ...contents.map((raw) => Option.getOrUndefined(decodeClaudeCompactSettings(raw))),
+    ];
+    for (const entry of compactSources) {
+      const value = windowFrom(entry);
       if (value !== undefined) return value;
     }
     return "";
@@ -12757,7 +12787,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     attachmentsDir,
                     fileSystem,
                     pdfReservation,
-                    skills: yield* userInvocableSkills(turnInput.runtimePolicy.cwd),
+                    ...(turnInput.message.attachments.length > 0 ||
+                    hasClaudeSkillMention(turnInput.message.text)
+                      ? { skills: yield* userInvocableSkills(turnInput.runtimePolicy.cwd) }
+                      : {}),
                     uuid: promptUuid,
                   }).pipe(
                     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -13265,7 +13298,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               attachmentsDir,
               fileSystem,
               pdfReservation,
-              skills: yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd),
+              ...(turnInput.message.attachments.length > 0 ||
+              hasClaudeSkillMention(turnInput.message.text)
+                ? { skills: yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd) }
+                : {}),
             }).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
               Effect.provideService(Path.Path, path),

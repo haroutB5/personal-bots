@@ -1,21 +1,37 @@
 import {
   AuthSessionId,
+  CheckpointId,
+  CheckpointScopeId,
   type AuthEnvironmentScope,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
   EnvironmentId,
   EventId,
+  MessageId,
+  NodeId,
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ProviderThread,
   OrchestrationV2Run,
+  OrchestrationV2ShellHttpSnapshot,
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadBoundedSnapshot,
+  OrchestrationV2ThreadHistoryPage,
   OrchestrationV2TurnItem,
   OrchestrationV2ThreadTranscript,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
+  RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
@@ -49,6 +65,9 @@ class TranscriptTestApi extends HttpApi.make("environment").add(
 ) {}
 const decodeTranscript = Schema.decodeUnknownEffect(
   Schema.toCodecJson(OrchestrationV2ThreadTranscript),
+);
+const decodeShellHttp = Schema.decodeUnknownEffect(
+  Schema.toCodecJson(OrchestrationV2ShellHttpSnapshot),
 );
 
 const now = DateTime.makeUnsafe("2026-09-29T00:00:00.000Z");
@@ -392,5 +411,565 @@ it.effect("leaves older settled threads out of the HTTP shell only when asked", 
     for (const cursor of [full.snapshotSequence + 1, "x"]) {
       expect((yield* shell(`?omitOlderSettled=1&resumeFrom=${cursor}`)).threads).toHaveLength(26);
     }
+
+    const readText = (query: string) =>
+      Effect.promise(async () => {
+        const response = await handler(
+          new Request(`http://localhost/api/orchestration/shell${query}`, {
+            headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+          }),
+        );
+        expect(response.status).toBe(200);
+        return await response.text();
+      });
+    const plainText = yield* readText("?omitOlderSettled=1");
+    const compactText = yield* readText("?omitOlderSettled=1&compactShell=1&compactIds=1");
+    const plainJson = JSON.parse(plainText) as Record<string, unknown>;
+    const compactJson = JSON.parse(compactText) as Record<string, unknown>;
+    expect(plainJson.compactShell).toBeUndefined();
+    expect(plainJson.ids).toBeUndefined();
+    expect(compactJson.compactShell).toBe(true);
+    expect(Array.isArray(compactJson.ids)).toBe(true);
+    expect(compactText.length).toBeLessThanOrEqual(plainText.length * 0.4);
+    expect(yield* decodeShellHttp(compactJson)).toEqual(yield* decodeShellHttp(plainJson));
   }),
+);
+
+const decodeBoundedThreadSnapshot = Schema.decodeUnknownSync(
+  Schema.toCodecJson(OrchestrationV2ThreadBoundedSnapshot),
+);
+
+it.effect("returns weak ETag and 304 Not Modified for unchanged bounded thread snapshots", () =>
+  Effect.gen(function* () {
+    let allowed = true;
+    const { eventSink, handler } = yield* serveOrchestrationHttp(() => allowed);
+    yield* eventSink.write({
+      events: items.slice(0, 3).map((item) => ({
+        id: EventId.make(`bounded-create-${item.id}`),
+        type: "turn-item.updated" as const,
+        threadId: thread.id,
+        occurredAt: now,
+        payload: item,
+      })),
+    });
+
+    const readBounded = (query: string, headers?: Record<string, string>) =>
+      Effect.promise(() =>
+        handler(
+          new Request(`http://localhost/api/orchestration/threads/${thread.id}/bounded${query}`, {
+            headers: {
+              [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+              ...headers,
+            },
+          }),
+        ),
+      );
+
+    const query = "?compactTurnItems=1&dedupeBodies=1&compactIds=1";
+    const initial = yield* readBounded(query);
+    expect(initial.status).toBe(200);
+    expect(initial.headers.get("content-type")).toBe("application/json");
+    expect(initial.headers.get("cache-control")).toBe("private, no-cache");
+    const etag = initial.headers.get("etag");
+    expect(etag).toMatch(/^W\/"tbs-[0-9a-f]{32}"$/);
+    const initialRaw = yield* Effect.promise(() => initial.json());
+    expect(initialRaw).toHaveProperty("ids");
+    const initialBody = decodeBoundedThreadSnapshot(initialRaw);
+    expect(initialBody.turnItemsOmitLocalVisible).toBe(true);
+    expect(initialBody.projection.visibleTurnItems).toHaveLength(3);
+
+    for (const ifNoneMatch of [etag!, etag!.replace(/^W\//, ""), `"other", ${etag!}`, "*"]) {
+      const unchanged = yield* readBounded(query, { "if-none-match": ifNoneMatch });
+      expect(unchanged.status).toBe(304);
+      expect(unchanged.headers.get("etag")).toBe(etag);
+      expect(unchanged.headers.get("cache-control")).toBe("private, no-cache");
+      expect(unchanged.headers.get("vary")).toBe("Accept-Encoding");
+      expect(yield* Effect.promise(() => unchanged.text())).toBe("");
+    }
+
+    // Different query flags produce a distinct representation and ETag.
+    const differentFlags = yield* readBounded("?compactTurnItems=1", { "if-none-match": etag! });
+    expect(differentFlags.status).toBe(200);
+    expect(differentFlags.headers.get("etag")).not.toBe(etag);
+
+    // Writing a new event advances snapshotSequence and invalidates the previous ETag.
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("bounded-create-next"),
+          type: "turn-item.updated" as const,
+          threadId: thread.id,
+          occurredAt: now,
+          payload: items[3]!,
+        },
+      ],
+    });
+    const updated = yield* readBounded(query, { "if-none-match": etag! });
+    expect(updated.status).toBe(200);
+    expect(updated.headers.get("etag")).not.toBe(etag);
+    const updatedBody = decodeBoundedThreadSnapshot(yield* Effect.promise(() => updated.json()));
+    expect(updatedBody.snapshotSequence).toBeGreaterThan(initialBody.snapshotSequence);
+
+    // Authorization still gates before returning 304.
+    allowed = false;
+    const forbidden = yield* readBounded(query, {
+      "if-none-match": updated.headers.get("etag")!,
+    });
+    expect(forbidden.status).toBe(403);
+  }),
+);
+
+const decodeRun = Schema.decodeEffect(OrchestrationV2Run);
+const decodeProviderThread = Schema.decodeEffect(OrchestrationV2ProviderThread);
+const decodeConversationMessage = Schema.decodeEffect(OrchestrationV2ConversationMessage);
+const decodeSubagent = Schema.decodeEffect(OrchestrationV2Subagent);
+const decodeTurnItem = Schema.decodeUnknownEffect(OrchestrationV2TurnItem);
+const decodeBoundedSnapshot = Schema.decodeUnknownEffect(
+  Schema.toCodecJson(OrchestrationV2ThreadBoundedSnapshot),
+);
+const decodeHistoryPage = Schema.decodeUnknownSync(
+  Schema.toCodecJson(OrchestrationV2ThreadHistoryPage),
+);
+
+it.effect(
+  "prunes off-window running messages only when opted in and preserves pending task references across bounded snapshots and history pages",
+  () =>
+    Effect.gen(function* () {
+      const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+      const runId = RunId.make("run-compact");
+      const settledTaskRunId = RunId.make("run-bg-task");
+      const userMessageId = MessageId.make("msg-compact-user");
+      const bgTaskUserMessageId = MessageId.make("msg-bg-task-user");
+      const bgTaskAssistantMessageId = MessageId.make("msg-bg-task-assistant");
+      const subagentId = NodeId.make("sub-compact");
+      const earlier = DateTime.makeUnsafe("2026-09-28T23:59:00.000Z");
+      const settledTaskRun = yield* decodeRun({
+        id: settledTaskRunId,
+        threadId: thread.id,
+        ordinal: 1,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        providerThreadId: null,
+        userMessageId: bgTaskUserMessageId,
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "completed",
+        requestedAt: earlier,
+        startedAt: earlier,
+        completedAt: earlier,
+        checkpointId: null,
+        contextHandoffId: null,
+      });
+      const runningRun = yield* decodeRun({
+        id: runId,
+        threadId: thread.id,
+        ordinal: 2,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        providerThreadId: null,
+        userMessageId,
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "running",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      });
+      const activeProviderThread = yield* decodeProviderThread({
+        id: ProviderThreadId.make("pt-active"),
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerSessionId: null,
+        appThreadId: thread.id,
+        ownerNodeId: null,
+        nativeThreadRef: null,
+        nativeConversationHeadRef: null,
+        status: "active",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 2,
+        handoffIds: [],
+        forkedFrom: null,
+        pendingBackgroundTasks: [
+          {
+            kind: "command",
+            taskId: "bg_task_1",
+            description: "tail -f dev.log",
+            runId: settledTaskRunId,
+          },
+        ],
+        contextUsage: null,
+        nativeMetadata: null,
+        goal: null,
+        createdAt: earlier,
+        updatedAt: now,
+      });
+      const bgTaskUserMsg = yield* decodeConversationMessage({
+        id: bgTaskUserMessageId,
+        threadId: thread.id,
+        runId: settledTaskRunId,
+        nodeId: null,
+        role: "user",
+        text: "Start background log tail",
+        attachments: [],
+        streaming: false,
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: earlier,
+        updatedAt: earlier,
+      });
+      const bgTaskAssistantMsg = yield* decodeConversationMessage({
+        id: bgTaskAssistantMessageId,
+        threadId: thread.id,
+        runId: settledTaskRunId,
+        nodeId: null,
+        role: "assistant",
+        text: "Started tail in background.",
+        attachments: [],
+        streaming: false,
+        createdBy: "agent",
+        creationSource: "provider",
+        createdAt: DateTime.makeUnsafe("2026-09-28T23:59:10.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-09-28T23:59:10.000Z"),
+      });
+      const userMsg = yield* decodeConversationMessage({
+        id: userMessageId,
+        threadId: thread.id,
+        runId,
+        nodeId: null,
+        role: "user",
+        text: "Run a long turn",
+        attachments: [],
+        streaming: false,
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: now,
+        updatedAt: now,
+      });
+      const subagentRecord = yield* decodeSubagent({
+        id: subagentId,
+        threadId: thread.id,
+        runId,
+        parentNodeId: NodeId.make("node-root"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerThreadId: null,
+        childThreadId: null,
+        nativeTaskRef: {
+          driver: ProviderDriverKind.make("codex"),
+          nativeId: "native-task-1",
+          strength: "strong",
+        },
+        prompt: "Prompt ".repeat(400),
+        title: "Inspect history",
+        model: null,
+        status: "completed",
+        result: "Result ".repeat(500),
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      });
+      const nativeRef = {
+        driver: ProviderDriverKind.make("codex"),
+        nativeId: "toolu_compact",
+        strength: "strong" as const,
+      };
+      const pendingTaskCommandItem = yield* decodeTurnItem({
+        id: TurnItemId.make("item-bg-task-1"),
+        threadId: thread.id,
+        runId: settledTaskRunId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: {
+          driver: ProviderDriverKind.make("codex"),
+          nativeId: "bg_task_1",
+          strength: "strong",
+        },
+        parentItemId: null,
+        ordinal: 0,
+        status: "completed",
+        title: "tail -f dev.log",
+        type: "command_execution",
+        input: "tail -f dev.log",
+        exitCode: 0,
+        startedAt: earlier,
+        completedAt: earlier,
+        updatedAt: earlier,
+      });
+      const offWindowMessages = yield* Effect.forEach(
+        Array.from({ length: 20 }, (_, index) => index),
+        (index) => {
+          const msgId = MessageId.make(`msg-early-${index}`);
+          const at = DateTime.makeUnsafe(Date.UTC(2026, 8, 29, 0, 0, index + 1));
+          return Effect.all({
+            message: decodeConversationMessage({
+              id: msgId,
+              threadId: thread.id,
+              runId,
+              nodeId: null,
+              role: "assistant",
+              text: `Early assistant step ${index}: ${"x".repeat(400)}`,
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "provider",
+              createdAt: at,
+              updatedAt: at,
+            }),
+            item: decodeTurnItem({
+              id: TurnItemId.make(`item-early-${index}`),
+              threadId: thread.id,
+              runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: nativeRef,
+              parentItemId: null,
+              ordinal: index + 1,
+              status: "completed",
+              title: null,
+              type: "assistant_message",
+              messageId: msgId,
+              text: `Early assistant step ${index}: ${"x".repeat(400)}`,
+              streaming: false,
+              startedAt: at,
+              completedAt: at,
+              updatedAt: at,
+            }),
+          });
+        },
+      );
+      const subagentTurnItem = yield* decodeTurnItem({
+        id: TurnItemId.make("item-sub-compact"),
+        threadId: thread.id,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: nativeRef,
+        parentItemId: null,
+        ordinal: 21,
+        status: "completed",
+        title: "Inspect history",
+        type: "subagent",
+        subagentId,
+        origin: "app_owned",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        childThreadId: null,
+        prompt: subagentRecord.prompt,
+        result: subagentRecord.result,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      });
+      const checkpointTurnItem = yield* decodeTurnItem({
+        id: TurnItemId.make("item-cp-compact"),
+        threadId: thread.id,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: nativeRef,
+        parentItemId: null,
+        ordinal: 22,
+        status: "completed",
+        title: null,
+        type: "checkpoint",
+        checkpointId: CheckpointId.make("cp-compact"),
+        scopeId: CheckpointScopeId.make("scope-compact"),
+        files: Array.from({ length: 10 }, (_, index) => ({
+          path: `src/file-${index}.ts`,
+          kind: "modified",
+          additions: 2,
+          deletions: 1,
+        })),
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      });
+      const trailingCommands = yield* Effect.forEach(
+        Array.from({ length: 85 }, (_, index) => index),
+        (index) =>
+          decodeTurnItem({
+            id: TurnItemId.make(`item-tail-${index}`),
+            threadId: thread.id,
+            runId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: nativeRef,
+            parentItemId: null,
+            ordinal: 30 + index,
+            status: "completed",
+            title: null,
+            type: "command_execution",
+            input: `echo ${index}`,
+            exitCode: 0,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          }),
+      );
+
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("ev-settled-run"),
+            type: "run.created",
+            threadId: thread.id,
+            occurredAt: earlier,
+            payload: settledTaskRun,
+          },
+          {
+            id: EventId.make("ev-bg-user-msg"),
+            type: "message.updated",
+            threadId: thread.id,
+            occurredAt: earlier,
+            payload: bgTaskUserMsg,
+          },
+          {
+            id: EventId.make("ev-bg-asst-msg"),
+            type: "message.updated",
+            threadId: thread.id,
+            occurredAt: earlier,
+            payload: bgTaskAssistantMsg,
+          },
+          {
+            id: EventId.make("ev-bg-cmd"),
+            type: "turn-item.updated",
+            threadId: thread.id,
+            occurredAt: earlier,
+            payload: pendingTaskCommandItem,
+          },
+          {
+            id: EventId.make("ev-run"),
+            type: "run.created",
+            threadId: thread.id,
+            occurredAt: now,
+            payload: runningRun,
+          },
+          {
+            id: EventId.make("ev-provider-thread"),
+            type: "provider-thread.updated",
+            threadId: thread.id,
+            occurredAt: now,
+            payload: activeProviderThread,
+          },
+          {
+            id: EventId.make("ev-user-msg"),
+            type: "message.updated",
+            threadId: thread.id,
+            occurredAt: now,
+            payload: userMsg,
+          },
+          {
+            id: EventId.make("ev-sub-rec"),
+            type: "subagent.updated",
+            threadId: thread.id,
+            occurredAt: now,
+            payload: subagentRecord,
+          },
+          ...offWindowMessages.flatMap(({ message, item }, index) => [
+            {
+              id: EventId.make(`ev-m-${index}`),
+              type: "message.updated" as const,
+              threadId: thread.id,
+              occurredAt: now,
+              payload: message,
+            },
+            {
+              id: EventId.make(`ev-i-${index}`),
+              type: "turn-item.updated" as const,
+              threadId: thread.id,
+              occurredAt: now,
+              payload: item,
+            },
+          ]),
+          {
+            id: EventId.make("ev-sub-item"),
+            type: "turn-item.updated",
+            threadId: thread.id,
+            occurredAt: now,
+            payload: subagentTurnItem,
+          },
+          {
+            id: EventId.make("ev-cp-item"),
+            type: "turn-item.updated",
+            threadId: thread.id,
+            occurredAt: now,
+            payload: checkpointTurnItem,
+          },
+          ...trailingCommands.map((item, index) => ({
+            id: EventId.make(`ev-tail-${index}`),
+            type: "turn-item.updated" as const,
+            threadId: thread.id,
+            occurredAt: now,
+            payload: item,
+          })),
+        ],
+      });
+
+      const getJson = (path: string) =>
+        Effect.promise(async () => {
+          const response = await handler(
+            new Request(`http://localhost${path}`, {
+              headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+            }),
+          );
+          expect(response.status).toBe(200);
+          const text = await response.text();
+          return { text, json: JSON.parse(text) as Record<string, unknown> };
+        });
+
+      const legacyBounded = yield* getJson(
+        `/api/orchestration/threads/${thread.id}/bounded?compactTurnItems=1&dedupeBodies=1&compactIds=1`,
+      );
+      const prunedBounded = yield* getJson(
+        `/api/orchestration/threads/${thread.id}/bounded?compactTurnItems=1&dedupeBodies=1&compactIds=1&pruneOffWindowMessages=1`,
+      );
+      expect(prunedBounded.json).not.toHaveProperty("cw");
+      expect(Array.isArray(prunedBounded.json.ids)).toBe(true);
+      expect(prunedBounded.text.length).toBeLessThan(legacyBounded.text.length);
+
+      const decodedLegacyBounded = yield* decodeBoundedSnapshot(legacyBounded.json);
+      const decodedPrunedBounded = yield* decodeBoundedSnapshot(prunedBounded.json);
+      expect(decodedLegacyBounded.projection.messages.length).toBe(21);
+      // Prunes off-window completed assistant prose while preserving pending-task run messages,
+      // active user prompt, and latest assistant message.
+      expect(decodedPrunedBounded.projection.messages.map((message) => message.id)).toEqual([
+        bgTaskUserMessageId,
+        bgTaskAssistantMessageId,
+        userMessageId,
+        MessageId.make("msg-early-19"),
+      ]);
+      const restoredBounded = boundedSnapshotProjection(decodedPrunedBounded);
+      expect(restoredBounded.visibleTurnItems).toHaveLength(
+        decodedLegacyBounded.projection.visibleTurnItems.length,
+      );
+      expect(restoredBounded.turnItems).toHaveLength(restoredBounded.visibleTurnItems.length);
+
+      const cursor = decodedPrunedBounded.historyCursor!;
+      const historyPage = yield* getJson(
+        `/api/orchestration/threads/${thread.id}/history?cursor=${encodeURIComponent(cursor)}&compactIds=1`,
+      );
+      const decodedHistory = decodeHistoryPage(historyPage.json);
+      const historyBgTask = decodedHistory.items.find(
+        (row) => row.sourceItemId === pendingTaskCommandItem.id,
+      )?.item;
+      expect(historyBgTask?.nativeItemRef).toEqual(pendingTaskCommandItem.nativeItemRef);
+      const historySubagent = decodedHistory.items.find(
+        (row) => row.item.type === "subagent",
+      )?.item;
+      expect(historySubagent?.type).toBe("subagent");
+      if (historySubagent?.type === "subagent") {
+        // Subagent bodies stay unclipped here because history rows have no separate preview-fetch path.
+        expect(historySubagent.prompt).toBe(subagentRecord.prompt);
+        expect(historySubagent.result).toBe(subagentRecord.result);
+      }
+    }),
 );

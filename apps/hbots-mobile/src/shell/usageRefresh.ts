@@ -6,7 +6,7 @@ export const USAGE_REFRESH_FAILED_MESSAGE = "Couldn't refresh usage";
 
 export interface UsageRefreshRequest {
   readonly environmentId: EnvironmentId;
-  readonly input: { readonly refreshUsage: true };
+  readonly input: { readonly limitsOnly: true };
 }
 
 /** The refresh command, narrowed to the request and result the sheet uses. */
@@ -15,15 +15,14 @@ export type SendUsageRefresh = (
 ) => Promise<AtomCommandResult<unknown, unknown>>;
 
 /**
- * Ask the server to re-read subscription limits. `refreshUsage` is the flag
- * that makes the server probe each provider; `fresh` only invalidates caches
- * when a cwd or the model list is refreshed, so a refresh built on it returns
- * the same cached reading. Returns the message to show on failure, or null.
+ * Ask the server to re-read subscription limits via the fast limits-only path
+ * (skipping full provider health checks, PATH/maintenance lookups, and model
+ * discovery). Returns the message to show on failure, or null.
  */
 export async function sendUsageRefresh(
   send: SendUsageRefresh,
   environmentId: EnvironmentId,
 ): Promise<string | null> {
-  const result = await send({ environmentId, input: { refreshUsage: true } });
+  const result = await send({ environmentId, input: { limitsOnly: true } });
   return commandFailureMessage(result, USAGE_REFRESH_FAILED_MESSAGE);
 }
