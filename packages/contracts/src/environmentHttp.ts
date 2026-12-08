@@ -731,6 +731,11 @@ export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
   view: Schema.optional(Schema.Literals(["conversation", "activity", "work"])),
   deferWork: Schema.optionalKey(Schema.String),
   compactIds: Schema.optionalKey(Schema.String),
+  /**
+   * "1": settled reasoning, subagent and checkpoint items come as short previews (the hbots
+   * phone, 1.67.90). A server without it ignores the key and sends full bodies.
+   */
+  compactItemBodies: Schema.optionalKey(Schema.String),
 });
 
 const EnvironmentOrchestrationThreadHistoryErrors = [

@@ -1728,6 +1728,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("reasoning"),
     text: Schema.String,
+    /** Set on the wire when settled reasoning was clipped to a preview (`compactItemBodies`). */
+    textOmitted: DedupedBodyMarker,
     streaming: Schema.Boolean,
   }),
   Schema.Struct({

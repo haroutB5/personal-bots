@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema";
 
 import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
+  compactHistoryPageForWire,
   makeLiveBodyDeduper,
   projectTurnItemForWire,
   projectTurnItemForDetail,
@@ -571,5 +572,74 @@ describe("live body deduper", () => {
     const delivered = [message(1, "Hel"), mismatched, fallbackReply].map(dedupe);
 
     expect(delivered[2]).toBe(fallbackReply);
+  });
+});
+
+describe("compactHistoryPageForWire (1.67.90)", () => {
+  const at = DateTime.makeUnsafe("2026-08-13T00:00:01.000Z");
+  const row = (item: OrchestrationV2TurnItem) => ({
+    position: item.ordinal,
+    visibility: "local" as const,
+    sourceThreadId: item.threadId,
+    sourceItemId: item.id,
+    item,
+  });
+  const reasoning = (text: string, over: Record<string, unknown> = {}) =>
+    decodeTurnItem({
+      ...base,
+      id: TurnItemId.make(`reasoning-${text.length}-${String(over.status ?? "c")}`),
+      type: "reasoning",
+      title: null,
+      text,
+      streaming: false,
+      ...over,
+      toolName: undefined,
+      input: undefined,
+    });
+
+  it("cuts a settled long thought to a preview that keeps its heading", () => {
+    const text = `**Planning the fix**\n${"word ".repeat(200)}`;
+    const page = compactHistoryPageForWire({ items: [row(reasoning(text))] });
+    const item = page.items[0]!.item;
+    expect(item.type).toBe("reasoning");
+    if (item.type !== "reasoning") return;
+    expect(item.textOmitted).toBe(true);
+    expect(item.text.length).toBeLessThanOrEqual(200);
+    expect(item.text.startsWith("**Planning the fix**\n")).toBe(true);
+  });
+
+  it("leaves short, streaming and running thoughts whole and returns the same page", () => {
+    const items = [
+      row(reasoning("short thought")),
+      row(
+        reasoning("long ".repeat(100), { streaming: true, status: "running", completedAt: null }),
+      ),
+    ];
+    const page = { items };
+    expect(compactHistoryPageForWire(page)).toBe(page);
+  });
+
+  it("drops a checkpoint's file list but keeps its totals", () => {
+    const checkpoint = decodeTurnItem({
+      ...base,
+      id: TurnItemId.make("cp-1"),
+      type: "checkpoint",
+      title: null,
+      checkpointId: CheckpointId.make("cp-1"),
+      scopeId: CheckpointScopeId.make("scope-1"),
+      files: [
+        { path: "a.ts", kind: "modified", additions: 3, deletions: 1 },
+        { path: "b.ts", kind: "added", additions: 5, deletions: 0 },
+      ],
+      toolName: undefined,
+      input: undefined,
+    });
+    const item = compactHistoryPageForWire({ items: [row(checkpoint)] }).items[0]!.item;
+    expect(item.type).toBe("checkpoint");
+    if (item.type !== "checkpoint") return;
+    expect(item.files).toEqual([]);
+    expect(item.filesOmitted).toBe(true);
+    expect(item.filesTotal).toEqual({ count: 2, additions: 8, deletions: 1 });
+    expect(at).toBeDefined();
   });
 });

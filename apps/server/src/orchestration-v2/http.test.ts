@@ -971,5 +971,43 @@ it.effect(
         expect(historySubagent.prompt).toBe(subagentRecord.prompt);
         expect(historySubagent.result).toBe(subagentRecord.result);
       }
+
+      // 1.67.90: the phone opts in to compact item bodies; the same rows come back, smaller.
+      const historyPath = `/api/orchestration/threads/${thread.id}/history?cursor=${encodeURIComponent(cursor)}&compactIds=1`;
+      const compactHistory = yield* getJson(`${historyPath}&compactItemBodies=1`);
+      const decodedCompact = decodeHistoryPage(compactHistory.json);
+      expect(decodedCompact.items.map((row) => row.sourceItemId)).toEqual(
+        decodedHistory.items.map((row) => row.sourceItemId),
+      );
+      expect(decodedCompact.nextCursor).toBe(decodedHistory.nextCursor);
+      expect(decodedCompact.hasMoreHistory).toBe(decodedHistory.hasMoreHistory);
+      expect(compactHistory.text.length).toBeLessThan(historyPage.text.length);
+      const compactSubagent = decodedCompact.items.find(
+        (row) => row.item.type === "subagent",
+      )?.item;
+      expect(compactSubagent?.type).toBe("subagent");
+      if (compactSubagent?.type === "subagent") {
+        expect(compactSubagent.title).toBe(subagentRecord.title);
+        expect(compactSubagent.prompt.length).toBeLessThanOrEqual(280);
+        expect(compactSubagent.promptOmitted).toBe(true);
+        expect(compactSubagent.result!.length).toBeLessThanOrEqual(320);
+        expect(compactSubagent.resultOmitted).toBe(true);
+      }
+      const compactCheckpoint = decodedCompact.items.find(
+        (row) => row.sourceItemId === checkpointTurnItem.id,
+      )?.item;
+      expect(compactCheckpoint?.type).toBe("checkpoint");
+      if (compactCheckpoint?.type === "checkpoint") {
+        expect(compactCheckpoint.files).toEqual([]);
+        expect(compactCheckpoint.filesOmitted).toBe(true);
+        expect(compactCheckpoint.filesTotal).toEqual({ count: 10, additions: 20, deletions: 10 });
+      }
+      // Any value but "1" leaves bodies whole, and a key the server does not know is ignored:
+      // that is how a server before 1.67.90 answers the phone's new key.
+      const notOptedIn = yield* getJson(`${historyPath}&compactItemBodies=0`);
+      expect(notOptedIn.text).toBe(historyPage.text);
+      expect(decodeHistoryPage(notOptedIn.json)).toEqual(decodedHistory);
+      const unknownKey = yield* getJson(`${historyPath}&someFutureOptIn=1`);
+      expect(unknownKey.text).toBe(historyPage.text);
     }),
 );
