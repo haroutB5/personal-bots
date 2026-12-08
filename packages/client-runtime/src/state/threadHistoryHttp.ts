@@ -1,6 +1,8 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadHistoryPage, ThreadId } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import type { RemoteEnvironmentAuthorization } from "../authorization/service.ts";
 import type { PreparedConnection } from "../connection/model.ts";
@@ -44,3 +46,36 @@ export const fetchEnvironmentThreadHistoryPage = Effect.fn(
       client.threadHistoryPage({ ...endpoint, headers: withOrchestrationProtocolHeader(headers) }),
   });
 });
+
+/** A page of older history that a `ThreadHistoryPageLoader` could not load; `detail` is shown. */
+export class ThreadHistoryPageLoadError extends Schema.TaggedError<ThreadHistoryPageLoadError>()(
+  "ThreadHistoryPageLoadError",
+  { detail: Schema.String },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/** One older-history page request, as `loadEarlier` asks for it. */
+export interface ThreadHistoryPageRequest {
+  readonly threadId: ThreadId;
+  readonly cursor: string;
+  readonly throughEntryId?: string | undefined;
+  readonly view?: "conversation" | "activity" | "work" | undefined;
+}
+
+/**
+ * A client that fetches history pages itself (the hbots phone, which signs its own requests and
+ * has no Effect HttpClient) provides this; `loadEarlier` then uses it instead of the HTTP API client.
+ * It also lets that client opt in to smaller pages (`compactItemBodies`) that only it can read.
+ */
+export class ThreadHistoryPageLoader extends Context.Service<
+  ThreadHistoryPageLoader,
+  {
+    readonly load: (
+      prepared: PreparedConnection,
+      request: ThreadHistoryPageRequest,
+    ) => Effect.Effect<OrchestrationV2ThreadHistoryPage, ThreadHistoryPageLoadError>;
+  }
+>()("@t3tools/client-runtime/state/threadHistoryHttp/ThreadHistoryPageLoader") {}

@@ -59,6 +59,11 @@ import {
   type ThreadSnapshotLoadResult,
 } from "./threads.ts";
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
+import {
+  ThreadHistoryPageLoader,
+  ThreadHistoryPageLoadError,
+  type ThreadHistoryPageRequest,
+} from "./threadHistoryHttp.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -135,6 +140,8 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   };
   readonly initialConfig?: Effect.Effect<object>;
   readonly historyHttpClient?: HttpClient.HttpClient;
+  /** The phone's own page loader (1.67.90): used in place of the Effect HttpClient. */
+  readonly historyPageLoader?: ThreadHistoryPageLoader["Service"];
   readonly getTurnItem?: (input: {
     readonly itemId: TurnItemId;
   }) => Effect.Effect<{ readonly item: OrchestrationV2TurnItem | null }>;
@@ -289,6 +296,12 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
         options?.historyHttpClient ??
           HttpClient.make(() => Effect.die("Unexpected history HTTP request")),
       ),
+    );
+  }
+  const pageLoader = options?.historyPageLoader;
+  if (pageLoader !== undefined) {
+    makeThreadState = makeThreadState.pipe(
+      Effect.provideService(ThreadHistoryPageLoader, pageLoader),
     );
   }
   const historyController = yield* ThreadHistoryController.ThreadHistoryController.pipe(
@@ -1116,6 +1129,59 @@ describe("EnvironmentThreads", () => {
           message: "History did not advance.",
         });
         expect((yield* SubscriptionRef.get(harness.threadState)).history.loading).toBe(false);
+      }),
+    );
+    it.effect("loads older pages through a provided page loader when there is no HttpClient", () =>
+      Effect.gen(function* () {
+        const older = Array.from({ length: 4 }, (_, index) =>
+          command(`older-${index}`, "completed", 0, index),
+        );
+        const tail = command("tail", "completed", 0, 4);
+        const requests: ThreadHistoryPageRequest[] = [];
+        let fail = true;
+        const harness = yield* makeHarness({
+          historyPaging: "no-http",
+          cached: cachedItem(tail),
+          cachedHistory: { historyCursor: "4", hasMoreHistory: true },
+          historyPageLoader: ThreadHistoryPageLoader.of({
+            load: (_prepared, request) => {
+              requests.push(request);
+              if (fail) {
+                fail = false;
+                return Effect.fail(
+                  new ThreadHistoryPageLoadError({
+                    detail: "Couldn't load earlier messages (503).",
+                  }),
+                );
+              }
+              return Effect.succeed({
+                snapshotSequence: CACHED_SNAPSHOT_SEQUENCE,
+                items: older.map(localRow),
+                nextCursor: null,
+                hasMoreHistory: false,
+              } as never);
+            },
+          }),
+        });
+        expect(yield* harness.loadEarlier()).toEqual({
+          _tag: "error",
+          message: "Couldn't load earlier messages (503).",
+        });
+        expect((yield* SubscriptionRef.get(harness.threadState)).history).toMatchObject({
+          loading: false,
+          error: "Couldn't load earlier messages (503).",
+          historyCursor: "4",
+        });
+        expect(yield* harness.loadEarlier()).toEqual({ _tag: "loaded" });
+        const state = yield* SubscriptionRef.get(harness.threadState);
+        expect(
+          Option.getOrThrow(state.data).visibleTurnItems.map((row) => row.sourceItemId),
+        ).toEqual([...older, tail].map((item) => item.id));
+        expect(state.history).toMatchObject({ hasMoreHistory: false, loading: false, error: null });
+        expect(requests.map(({ cursor, throughEntryId }) => ({ cursor, throughEntryId }))).toEqual([
+          { cursor: "4", throughEntryId: undefined },
+          { cursor: "4", throughEntryId: undefined },
+        ]);
       }),
     );
     const boundary = (fields: object, id = "boundary", ordinal = 2) => ({

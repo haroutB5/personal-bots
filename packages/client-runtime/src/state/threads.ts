@@ -3,6 +3,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   type EnvironmentId as EnvironmentIdType,
   type OrchestrationV2ThreadDetailSnapshot,
+  type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2ThreadTextDelta,
@@ -49,7 +50,11 @@ import {
 import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
-import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
+import {
+  fetchEnvironmentThreadHistoryPage,
+  ThreadHistoryPageLoader,
+  ThreadHistoryPageLoadError,
+} from "./threadHistoryHttp.ts";
 import {
   applyHistoryPageMeta,
   clearActiveHistoryLoading,
@@ -242,6 +247,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     ThreadHistoryController.ThreadHistoryController,
   );
   const httpClient = yield* Effect.serviceOption(HttpClient.HttpClient);
+  const historyPageLoader = yield* Effect.serviceOption(ThreadHistoryPageLoader);
   const dpopSigner = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
   const remoteAuthorization = yield* Effect.serviceOption(
     RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
@@ -922,8 +928,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     const runLoad = Effect.gen(function* () {
       while (true) {
         const preparedOption = yield* SubscriptionRef.get(supervisor.prepared);
-        if (Option.isNone(preparedOption) || Option.isNone(httpClient))
+        if (
+          Option.isNone(preparedOption) ||
+          (Option.isNone(httpClient) && Option.isNone(historyPageLoader))
+        )
           return yield* failLoad("Environment is not connected.");
+        const prepared = preparedOption.value;
         const views =
           workAnchorId !== undefined
             ? ["work" as const]
@@ -932,15 +942,34 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               : ["conversation" as const, undefined];
         let nextCursor: string | null = null;
         for (const view of views) {
-          const pageResult = yield* fetchEnvironmentThreadHistoryPage({
-            prepared: preparedOption.value,
+          const request = {
             threadId,
             cursor: requestCursor,
             throughEntryId: workAnchorId ?? throughEntryId,
             view,
-            signer: dpopSigner,
-            remoteAuthorization,
-          }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value), Effect.result);
+          };
+          const loadPage: Effect.Effect<
+            OrchestrationV2ThreadHistoryPage,
+            ThreadHistoryPageLoadError
+          > = Option.isSome(historyPageLoader)
+            ? historyPageLoader.value.load(prepared, request)
+            : Option.isSome(httpClient)
+              ? fetchEnvironmentThreadHistoryPage({
+                  ...request,
+                  prepared,
+                  signer: dpopSigner,
+                  remoteAuthorization,
+                }).pipe(
+                  Effect.provideService(HttpClient.HttpClient, httpClient.value),
+                  Effect.mapError(
+                    (error) =>
+                      new ThreadHistoryPageLoadError({ detail: formatHistoryError(error) }),
+                  ),
+                )
+              : Effect.fail(
+                  new ThreadHistoryPageLoadError({ detail: "Environment is not connected." }),
+                );
+          const pageResult = yield* loadPage.pipe(Effect.result);
           if (Result.isFailure(pageResult))
             return yield* failLoad(formatHistoryError(pageResult.failure));
           const page = pageResult.success;
@@ -1412,6 +1441,12 @@ export * from "./checkpointDiff.ts";
 export * as BoundedThreadSnapshotLoader from "./boundedThreadSnapshotHttp.ts";
 export * as ThreadHistoryController from "./threadHistoryController.ts";
 export type { ThreadHistoryLoadEarlierResult } from "./threadHistoryController.ts";
+export {
+  ThreadHistoryPageLoader,
+  ThreadHistoryPageLoadError,
+  type ThreadHistoryPageRequest,
+} from "./threadHistoryHttp.ts";
+export * from "./threadHistoryAutoLoad.ts";
 export * from "./threadHistoryMerge.ts";
 export * from "./threadSnapshotHttp.ts";
 export * from "./composerPathSearch.ts";
