@@ -190,6 +190,7 @@ import MigrationUpstream0094 from "./Migrations/094_TurnItemMessageOrdinalIndex.
 import MigrationUpstream0098 from "./Migrations/098_ActiveShellIndexIndexes.ts";
 import MigrationUpstream0100 from "./Migrations/100_TurnStartReadIndexes.ts";
 import MigrationUpstream0132 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
+import MigrationUpstream0133 from "./Migrations/133_StripStoredToolOutputImageBytes.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -415,6 +416,8 @@ const migrationEntries = [
   [169, "TurnStartReadIndexes", MigrationUpstream0100],
   // Upstream 132_DropCommandReceiptSequenceIndex, renumbered (see upstreamMigrationIds.ts).
   [170, "DropCommandReceiptSequenceIndex", MigrationUpstream0132],
+  // Upstream 133_StripStoredToolOutputImageBytes, renumbered (see upstreamMigrationIds.ts).
+  [171, "StripStoredToolOutputImageBytes", MigrationUpstream0133],
   // Ids are contiguous. The migrator runs only ids above the latest applied
   // one, so every new migration (ours or upstream's) takes the next free id;
   // never deploy a gap. Upstream migrations keep their file name and are

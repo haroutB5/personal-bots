@@ -71,7 +71,8 @@ it.effect("registers the five upstream index migrations at 166-170", () =>
         file.slice(4),
       ]);
     }
-    assert.strictEqual(Math.max(...migrationManifest.map(([id]) => id)), 170);
+    // 171 (upstream 133) followed in 1.67.91; Migrations.registry.test.ts keeps the ids contiguous.
+    assert.isAtLeast(Math.max(...migrationManifest.map(([id]) => id)), 170);
   }),
 );
 
@@ -88,7 +89,7 @@ it.effect(
       for (const name of NEW_INDEXES) assert.isFalse(before.has(name), name);
 
       assert.deepEqual(
-        (yield* runMigrations()).map(([id]) => id),
+        (yield* runMigrations({ toMigrationInclusive: 170 })).map(([id]) => id),
         [166, 167, 168, 169, 170],
       );
 
@@ -112,7 +113,12 @@ it.effect(
         UPDATE orchestration_v2_projection_turn_items SET payload_json = '{still not json'
         WHERE turn_item_id = 'item:before'
       `;
-      assert.deepEqual(yield* runMigrations(), []);
+      assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 170 }), []);
+      // 171 (upstream 133) runs over the malformed rows too: json_valid keeps it off them.
+      assert.deepEqual(
+        (yield* runMigrations()).map(([id]) => id),
+        [171],
+      );
       const integrity = yield* sql<{ readonly integrity_check: string }>`PRAGMA integrity_check`;
       assert.deepEqual(integrity, [{ integrity_check: "ok" }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),

@@ -53,6 +53,7 @@ export const UPSTREAM_MIGRATION_IDS: Readonly<Record<string, number>> = {
   "098_ActiveShellIndexIndexes": 168,
   "100_TurnStartReadIndexes": 169,
   "132_DropCommandReceiptSequenceIndex": 170,
+  "133_StripStoredToolOutputImageBytes": 171,
 };
 
 /**
