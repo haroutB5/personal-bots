@@ -131,8 +131,63 @@ function remoteRefreshFailureDiagnostics(cause: Cause.Cause<unknown>) {
 
 interface VcsStatusChange {
   readonly cwd: string;
+  readonly revision: number;
   readonly event: VcsStatusStreamEvent;
 }
+
+const MAX_PENDING_CHANGES = 16;
+
+interface PendingChanges<C, S> {
+  readonly recent: ReadonlyArray<C>;
+  readonly droppedRevision: number;
+  readonly latest: S;
+}
+
+// Each subscription is drained into a one-slot buffer from the stream's first pull, before the
+// reader takes `first`, so a connection that stops reading keeps a bounded backlog. A reader
+// that keeps up gets every change; one more than MAX_PENDING_CHANGES behind gets `catchUp`.
+const withBoundedBacklog = <C extends { readonly revision: number }, S, A>(
+  changes: Stream.Stream<C>,
+  options: {
+    readonly first: ReadonlyArray<A>;
+    readonly sinceRevision: number;
+    readonly initial: S;
+    readonly apply: (latest: S, change: C) => S;
+    readonly toEvent: (change: C) => A;
+    readonly catchUp: (latest: S) => ReadonlyArray<A>;
+  },
+): Stream.Stream<A> =>
+  changes.pipe(
+    Stream.scan(
+      (): PendingChanges<C, S> => ({ recent: [], droppedRevision: 0, latest: options.initial }),
+      (pending, change) => {
+        const recent = [...pending.recent, change];
+        const dropped = recent.length > MAX_PENDING_CHANGES ? recent.shift() : undefined;
+        return {
+          recent,
+          droppedRevision: dropped?.revision ?? pending.droppedRevision,
+          latest: options.apply(pending.latest, change),
+        };
+      },
+    ),
+    Stream.buffer({ capacity: 1, strategy: "sliding" }),
+    Stream.mapAccum(
+      (): number | null => null,
+      (previousRevision, pending) => {
+        const sentRevision = previousRevision ?? options.sinceRevision;
+        const unsent =
+          pending.droppedRevision > sentRevision
+            ? options.catchUp(pending.latest)
+            : pending.recent
+                .filter((change) => change.revision > sentRevision)
+                .map(options.toEvent);
+        return [
+          Math.max(sentRevision, pending.recent.at(-1)?.revision ?? sentRevision),
+          previousRevision === null ? [...options.first, ...unsent] : unsent,
+        ] as const;
+      },
+    ),
+  );
 
 interface CachedValue<T> {
   readonly fingerprint: string;
@@ -289,6 +344,9 @@ export const make = Effect.gen(function* () {
     { readonly refName: string | null; readonly isRepo: boolean; readonly revision: number }
   >();
   let branchRevision = 0;
+  let statusRevision = 0;
+  const publishStatus = (cwd: string, event: VcsStatusStreamEvent) =>
+    PubSub.publish(changesPubSub, { cwd, revision: ++statusRevision, event });
   const publishBranch = Effect.fn("VcsStatusBroadcaster.publishBranch")(function* (
     cwd: string,
     { refName, isRepo }: { readonly refName: string | null; readonly isRepo: boolean },
@@ -329,16 +387,10 @@ export const make = Effect.gen(function* () {
       });
       yield* publishBranch(cwd, local);
       if (options?.publish && remoteCleared) {
-        yield* PubSub.publish(changesPubSub, {
-          cwd,
-          event: { _tag: "remoteUpdated", remote: null },
-        });
+        yield* publishStatus(cwd, { _tag: "remoteUpdated", remote: null });
       }
       if (options?.publish && localChanged) {
-        yield* PubSub.publish(changesPubSub, {
-          cwd,
-          event: { _tag: "localUpdated", local },
-        });
+        yield* publishStatus(cwd, { _tag: "localUpdated", local });
       }
       return local;
     },
@@ -355,10 +407,7 @@ export const make = Effect.gen(function* () {
         ] as const;
       });
       if (options?.publish && changed) {
-        yield* PubSub.publish(changesPubSub, {
-          cwd,
-          event: { _tag: "remoteUpdated", remote: value },
-        });
+        yield* publishStatus(cwd, { _tag: "remoteUpdated", remote: value });
       }
       return value;
     },
@@ -959,6 +1008,8 @@ export const make = Effect.gen(function* () {
             }),
         );
         const subscription = yield* PubSub.subscribe(changesPubSub);
+        // Every change published after the subscription follows the snapshot, as before.
+        const sinceRevision = statusRevision;
         // Watch before reading so a checkout in between still publishes.
         yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
         const initialLocal = yield* getOrLoadLocalStatus(cwd);
@@ -976,16 +1027,30 @@ export const make = Effect.gen(function* () {
             ? Effect.void
             : releaseRemotePoller(cwd, input.cwd).pipe(Effect.ignore, Effect.asVoid);
 
-        return Stream.concat(
-          Stream.make({
-            _tag: "snapshot" as const,
-            local: initialLocal,
-            remote: initialRemote,
-          }),
+        const initial = { local: initialLocal, remote: initialRemote };
+        return withBoundedBacklog(
           Stream.fromSubscription(subscription).pipe(
-            Stream.filter((event) => event.cwd === cwd),
-            Stream.map((event) => event.event),
+            Stream.filter((change) => change.cwd === cwd && change.revision > sinceRevision),
           ),
+          {
+            first: [{ _tag: "snapshot", ...initial } satisfies VcsStatusStreamEvent],
+            sinceRevision,
+            initial,
+            apply: (latest, { event }) =>
+              event._tag === "localUpdated"
+                ? { ...latest, local: event.local }
+                : event._tag === "remoteUpdated"
+                  ? { ...latest, remote: event.remote }
+                  : latest,
+            toEvent: ({ event }) => event,
+            // Cleared first, as a checkout publishes, so no state pairs one branch's local status
+            // with another branch's remote.
+            catchUp: ({ local, remote }): ReadonlyArray<VcsStatusStreamEvent> => [
+              { _tag: "remoteUpdated", remote: null },
+              { _tag: "localUpdated", local },
+              ...(remote ? [{ _tag: "remoteUpdated" as const, remote }] : []),
+            ],
+          },
         ).pipe(Stream.ensuring(release));
       }),
     );
@@ -1006,12 +1071,19 @@ export const make = Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(branchChangesPubSub);
         yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
         const branch = yield* refreshBranchStatusCore(cwd);
-        return Stream.concat(
-          Stream.make({ refName: branch.refName, isRepo: branch.isRepo }),
+        const initial = { refName: branch.refName, isRepo: branch.isRepo };
+        return withBoundedBacklog(
           Stream.fromSubscription(subscription).pipe(
             Stream.filter((event) => event.cwd === cwd && event.revision > branch.revision),
-            Stream.map(({ refName, isRepo }) => ({ refName, isRepo })),
           ),
+          {
+            first: [initial],
+            sinceRevision: branch.revision,
+            initial,
+            apply: (_, { refName, isRepo }) => ({ refName, isRepo }),
+            toEvent: ({ refName, isRepo }) => ({ refName, isRepo }),
+            catchUp: (latest) => [latest],
+          },
         ).pipe(
           Stream.changesWith(
             (left, right) => left.refName === right.refName && left.isRepo === right.isRepo,
