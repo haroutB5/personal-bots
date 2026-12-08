@@ -7,7 +7,13 @@ import { stripUnservedToolOutputImageBytes } from "../../orchestration-v2/toolOu
 const pageSize = 200;
 
 function strippedPayloadJson(payloadJson: string): string | undefined {
-  const item = JSON.parse(payloadJson) as OrchestrationV2TurnItem;
+  let item: OrchestrationV2TurnItem;
+  try {
+    item = JSON.parse(payloadJson) as OrchestrationV2TurnItem;
+  } catch {
+    // json_valid already filters; a row it accepts but JS rejects is left as stored, not a failed startup.
+    return undefined;
+  }
   const stripped = stripUnservedToolOutputImageBytes(item);
   return stripped === item ? undefined : JSON.stringify(stripped);
 }
