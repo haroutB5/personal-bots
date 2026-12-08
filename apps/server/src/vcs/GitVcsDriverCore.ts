@@ -111,6 +111,13 @@ const REVIEW_DIFF_ARGS = [
 const STATUS_UPSTREAM_REFRESH_INTERVAL = Duration.seconds(15);
 const STATUS_UPSTREAM_REFRESH_TIMEOUT = Duration.seconds(5);
 const STATUS_UPSTREAM_FETCH_TIMEOUT = Duration.minutes(5);
+const FETCHED_OBJECTS_REPACK_INTERVAL = Duration.hours(1);
+// As long as Git itself waits after a failed `gc --auto` (`gc.logExpiry`).
+const FETCHED_OBJECTS_REPACK_FAILURE_COOLDOWN = Duration.days(1);
+const FETCHED_OBJECTS_REPACK_TIMEOUT = Duration.minutes(5);
+// Git's defaults for `gc.autoPackLimit` and `gc.auto`.
+const FETCHED_OBJECTS_PACK_LIMIT = 50;
+const FETCHED_OBJECTS_LOOSE_LIMIT = 6_700;
 
 const STATUS_UPSTREAM_REFRESH_FAILURE_BASE_COOLDOWN = Duration.seconds(30);
 const STATUS_UPSTREAM_REFRESH_FAILURE_MAX_COOLDOWN = Duration.minutes(15);
@@ -168,6 +175,13 @@ class StatusRemoteRefreshCacheKey extends Data.Class<{
   gitCommonDir: string;
   remoteName: string;
 }> {}
+
+const gitVersionAtLeast = (versionOutput: string, minor: number): boolean => {
+  const match = /^git version (\d+)\.(\d+)/.exec(versionOutput);
+  if (match === null) return false;
+  const major = Number(match[1]);
+  return major > 2 || (major === 2 && Number(match[2]) >= minor);
+};
 
 function statusUpstreamRefreshFailureCooldown(consecutiveFailures: number): Duration.Duration {
   const exponent = Math.max(0, consecutiveFailures - 1);
@@ -976,6 +990,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const serviceScope = yield* Effect.scope;
   const statusFetches = new Map<string, Fiber.Fiber<void, GitCommandError>>();
   const statusFetchProcesses = yield* Semaphore.make(4);
+  const fetchedObjectsRepackNotBefore = new Map<string, number>();
+  const fetchedObjectsRepacks = yield* Semaphore.make(1);
 
   const executeRaw: GitVcsDriver.GitVcsDriver["Service"]["execute"] = Effect.fnUntraced(
     function* (input) {
@@ -1373,6 +1389,79 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   });
 
+  let gitVersionOutput: string | undefined;
+  const gitAtLeast = Effect.fn("GitVcsDriver.gitAtLeast")(function* (cwd: string, minor: number) {
+    if (gitVersionOutput === undefined) {
+      const version = yield* executeGit("GitVcsDriver.version", cwd, ["version"]).pipe(
+        Effect.option,
+      );
+      if (Option.isNone(version)) return false;
+      gitVersionOutput = version.value.stdout;
+    }
+    return gitVersionAtLeast(gitVersionOutput, minor);
+  });
+
+  const deferFetchedObjectsRepack = Effect.fnUntraced(function* (
+    gitCommonDir: string,
+    delay: Duration.Duration,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    fetchedObjectsRepackNotBefore.delete(gitCommonDir);
+    fetchedObjectsRepackNotBefore.set(gitCommonDir, now + Duration.toMillis(delay));
+    if (fetchedObjectsRepackNotBefore.size > STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY) {
+      const oldestKey = fetchedObjectsRepackNotBefore.keys().next().value;
+      if (oldestKey !== undefined) fetchedObjectsRepackNotBefore.delete(oldestKey);
+    }
+  });
+
+  // The background fetch passes `--no-auto-gc`, so nothing else packs what it adds. A geometric
+  // repack merges loose objects and small packs and leaves a large pack alone, unlike a full gc.
+  // It corrupted repositories before Git 2.37 and broke on alternates before 2.41; before 2.53 it
+  // fails in a partial clone.
+  const repackFetchedObjects = Effect.fn("GitVcsDriver.repackFetchedObjects")(function* (
+    gitCommonDir: string,
+  ) {
+    const cwd = path.basename(gitCommonDir) === ".git" ? path.dirname(gitCommonDir) : gitCommonDir;
+    const counts = yield* runGitStdout("GitVcsDriver.repackFetchedObjects.count", cwd, [
+      "--git-dir",
+      gitCommonDir,
+      "count-objects",
+      "-v",
+    ]);
+    const packs = Number(/^packs: (\d+)$/m.exec(counts)?.[1] ?? 0);
+    const loose = Number(/^count: (\d+)$/m.exec(counts)?.[1] ?? 0);
+    if (packs <= FETCHED_OBJECTS_PACK_LIMIT && loose <= FETCHED_OBJECTS_LOOSE_LIMIT) return;
+    if (!(yield* gitAtLeast(cwd, 41))) return;
+    yield* runGit(
+      "GitVcsDriver.repackFetchedObjects",
+      cwd,
+      ["--git-dir", gitCommonDir, "repack", "-d", "-l", "-q", "--geometric=2"],
+      { timeoutMs: Duration.toMillis(FETCHED_OBJECTS_REPACK_TIMEOUT) },
+    );
+  });
+
+  // Runs apart from the fetch, which a pull waits for. A repack that fails would fail again on
+  // every poll and can leave its unfinished pack behind each time, so it waits a day.
+  const repackFetchedObjectsWhenDue = Effect.fn("GitVcsDriver.repackFetchedObjectsWhenDue")(
+    function* (gitCommonDir: string) {
+      const notBefore = fetchedObjectsRepackNotBefore.get(gitCommonDir) ?? 0;
+      if ((yield* Clock.currentTimeMillis) < notBefore) return;
+      yield* deferFetchedObjectsRepack(gitCommonDir, FETCHED_OBJECTS_REPACK_INTERVAL);
+      const repack = yield* repackFetchedObjects(gitCommonDir).pipe(
+        fetchedObjectsRepacks.withPermits(1),
+        Effect.catch((error) =>
+          deferFetchedObjectsRepack(gitCommonDir, FETCHED_OBJECTS_REPACK_FAILURE_COOLDOWN).pipe(
+            Effect.andThen(
+              Effect.logWarning("Could not repack a background Git fetch's objects", error),
+            ),
+          ),
+        ),
+        Effect.forkIn(serviceScope),
+      );
+      yield* Fiber.await(repack);
+    },
+  );
+
   const fetchRemoteForStatus = Effect.fn("GitVcsDriver.fetchRemoteForStatus.wait")(function* (
     gitCommonDir: string,
     remoteName: string,
@@ -1437,7 +1526,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       yield* Effect.logDebug(
         "Background Git fetch is still running; using the last fetched references.",
       );
+      return;
     }
+    yield* repackFetchedObjectsWhenDue(gitCommonDir).pipe(
+      Effect.timeoutOption(STATUS_UPSTREAM_REFRESH_TIMEOUT),
+    );
   });
 
   const readGitCommonDir = Effect.fn("readGitCommonDir")(function* (cwd: string) {
