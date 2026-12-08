@@ -139,6 +139,25 @@ it("names how the provider process exited and the stage it failed in, without it
   );
 });
 
+it("shows a lost Claude conversation's own guidance instead of the generic turn failure", () => {
+  // The server's ClaudeConversationNotFoundError: its message is a getter, as on the real class.
+  class ClaudeConversationNotFoundError {
+    readonly _tag = "ClaudeConversationNotFoundError";
+    readonly cause = new Error("No conversation found with session ID private-session");
+    get message() {
+      return "Claude Code could not find this conversation to resume. Send the message again to continue in a new Claude session with this thread's history.";
+    }
+  }
+  const message = makeProviderFailure({
+    cause: Cause.fail({
+      _tag: "ProviderAdapterTurnStartError",
+      cause: new ClaudeConversationNotFoundError(),
+    }),
+  }).message;
+  assert.include(message, "Claude Code could not find this conversation to resume.");
+  assert.notInclude(message, "private-session");
+});
+
 it("keeps unrecognized reasons and provider text out of category messages", () => {
   for (const cause of [
     "Private launch command",
