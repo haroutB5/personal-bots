@@ -79,14 +79,19 @@ const NATIVE_RESUME_DRIVERS: ReadonlySet<string> = new Set([
   "opencode",
 ]);
 
+// Drivers that do useful work while idle. pi refreshes an idle prompt cache only while it runs:
+// first after 270 s, then for up to 30 minutes. Upstream sets this on the Pi runtime (idleTimeoutMs);
+// it lives here so the workspace packages the phone app is built from stay unchanged.
+const DRIVER_IDLE_TIMEOUT_MS: ReadonlyMap<string, number> = new Map([["pi", 30 * 60 * 1000]]);
+
 /** How long an idle session stays open, unless the manager was given its own timeout. */
 export const idleTimeoutMsFor = (
   runtime: Pick<
     ProviderAdapter.ProviderAdapterV2SessionRuntime,
-    "canResumeAfterRestart" | "driver" | "idleTimeoutMs"
+    "canResumeAfterRestart" | "driver"
   >,
 ) =>
-  runtime.idleTimeoutMs ??
+  DRIVER_IDLE_TIMEOUT_MS.get(runtime.driver) ??
   ((runtime.canResumeAfterRestart ?? NATIVE_RESUME_DRIVERS.has(runtime.driver))
     ? DEFAULT_IDLE_TIMEOUT_MS
     : NO_RESUME_IDLE_TIMEOUT_MS);

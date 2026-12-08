@@ -58,6 +58,7 @@ import {
 import { mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 import { assert, describe, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Predicate from "effect/Predicate";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -121,6 +122,18 @@ import {
   materializeFixtureInput,
   projectionFor,
 } from "../testkit/fixtures/shared.ts";
+
+// 1.67.89 keeps this failure's text generic: the curated message lives in provider-core, a package
+// the phone app is built from. The classification below is what sends the next turn to a fresh session.
+const conversationNotFoundIn = (cause: unknown): boolean => {
+  let value: unknown = cause;
+  for (let depth = 0; depth < 16 && value != null; depth++) {
+    if (Cause.isCause(value)) value = Cause.squash(value);
+    if (Predicate.isTagged(value, "ClaudeConversationNotFoundError")) return true;
+    value = typeof value === "object" ? (value as { readonly cause?: unknown }).cause : undefined;
+  }
+  return false;
+};
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof ClaudeSdk>()),
@@ -12971,10 +12984,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const started = yield* harness.runtime.startTurn(turnInput).pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(started));
       if (Exit.isFailure(started)) {
-        assert.include(
-          makeProviderFailure({ cause: started.cause, class: "transport_error" }).message,
-          "could not find this conversation",
-        );
+        assert.isTrue(conversationNotFoundIn(started.cause));
       }
       // A failed resume is what sends the next turn to a fresh native session.
       const resumed = yield* harness.runtime
