@@ -83,12 +83,13 @@ const NATIVE_RESUME_DRIVERS: ReadonlySet<string> = new Set([
 export const idleTimeoutMsFor = (
   runtime: Pick<
     ProviderAdapter.ProviderAdapterV2SessionRuntime,
-    "canResumeAfterRestart" | "driver"
+    "canResumeAfterRestart" | "driver" | "idleTimeoutMs"
   >,
 ) =>
-  (runtime.canResumeAfterRestart ?? NATIVE_RESUME_DRIVERS.has(runtime.driver))
+  runtime.idleTimeoutMs ??
+  ((runtime.canResumeAfterRestart ?? NATIVE_RESUME_DRIVERS.has(runtime.driver))
     ? DEFAULT_IDLE_TIMEOUT_MS
-    : NO_RESUME_IDLE_TIMEOUT_MS;
+    : NO_RESUME_IDLE_TIMEOUT_MS);
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */

@@ -461,6 +461,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly canResumeAfterRestart?: boolean;
+    readonly runtimeIdleTimeoutMs?: number;
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
     readonly onStartTurn?: (input: ProviderAdapter.ProviderAdapterV2TurnInput) => void;
@@ -571,6 +572,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.canResumeAfterRestart === undefined
             ? {}
             : { canResumeAfterRestart: options.canResumeAfterRestart }),
+          ...(options.runtimeIdleTimeoutMs === undefined
+            ? {}
+            : { idleTimeoutMs: options.runtimeIdleTimeoutMs }),
           ...(options.hasPendingBackgroundWork === undefined
             ? {}
             : { hasPendingBackgroundWork: options.hasPendingBackgroundWork }),
@@ -659,6 +663,7 @@ function layerTest(input: {
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly canResumeAfterRestart?: boolean;
+  readonly runtimeIdleTimeoutMs?: number;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly onStartTurn?: (input: ProviderAdapter.ProviderAdapterV2TurnInput) => void;
@@ -713,6 +718,9 @@ function layerTest(input: {
       ...(input.canResumeAfterRestart === undefined
         ? {}
         : { canResumeAfterRestart: input.canResumeAfterRestart }),
+      ...(input.runtimeIdleTimeoutMs === undefined
+        ? {}
+        : { runtimeIdleTimeoutMs: input.runtimeIdleTimeoutMs }),
       ...(input.hangSessionScopeClose === undefined
         ? {}
         : { hangSessionScopeClose: input.hangSessionScopeClose }),
@@ -2189,9 +2197,15 @@ it.effect.each([
   { resume: "default resumable", canResumeAfterRestart: undefined, minutes: 2 },
   { resume: "restart resume", canResumeAfterRestart: true, minutes: 2 },
   { resume: "no restart resume", canResumeAfterRestart: false, minutes: 30 },
+  {
+    resume: "restart resume and its own idle timeout",
+    canResumeAfterRestart: true,
+    runtimeIdleTimeoutMs: 30 * 60_000,
+    minutes: 30,
+  },
 ])(
   "ProviderSessionManagerV2 releases an idle session with $resume after $minutes minutes",
-  ({ canResumeAfterRestart, minutes }) =>
+  ({ canResumeAfterRestart, runtimeIdleTimeoutMs, minutes }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       yield* Effect.gen(function* () {
@@ -2218,6 +2232,7 @@ it.effect.each([
           layerTest({
             state,
             ...(canResumeAfterRestart === undefined ? {} : { canResumeAfterRestart }),
+            ...(runtimeIdleTimeoutMs === undefined ? {} : { runtimeIdleTimeoutMs }),
           }),
         ),
       );
@@ -2241,6 +2256,15 @@ it.effect(
         assert.equal(minutes(driver), 30, driver);
       }
       assert.equal(minutes("pi", true), 2);
+      // A runtime's own idle timeout (Pi's prompt-cache warming) beats the driver default.
+      assert.equal(
+        ProviderSessionManager.idleTimeoutMsFor({
+          driver: ProviderDriverKind.make("pi"),
+          canResumeAfterRestart: true,
+          idleTimeoutMs: 30 * 60_000,
+        }) / 60_000,
+        30,
+      );
       assert.equal(minutes("codex", false), 30);
     }),
 );

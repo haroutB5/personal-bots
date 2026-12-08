@@ -675,6 +675,17 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  // pi refreshes an idle prompt cache only while its process runs (first after 270 s, then up to
+  // 30 minutes), so its session asks the manager for a 30-minute idle window.
+  it.effect("keeps an idle session open for pi's 30-minute prompt-cache warming", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime } = yield* openRuntime(fake);
+      assert.strictEqual(runtime.idleTimeoutMs, 30 * 60_000);
+      assert.isTrue(runtime.canResumeAfterRestart);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("bounds native extension statuses and lets cleared keys free capacity", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
