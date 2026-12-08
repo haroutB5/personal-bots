@@ -1,7 +1,11 @@
 import type { ServerProvider } from "@t3tools/contracts";
 import { EnvironmentId } from "@t3tools/contracts";
 import { Persistence } from "@t3tools/client-runtime/platform";
-import { ThreadSnapshotLoader } from "@t3tools/client-runtime/state/threads";
+import {
+  ThreadHistoryController,
+  ThreadHistoryPageLoader,
+  ThreadSnapshotLoader,
+} from "@t3tools/client-runtime/state/threads";
 import * as ExpoCrypto from "expo-crypto";
 import { fetch as expoFetch } from "expo/fetch";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -83,6 +87,7 @@ import { subscribeConnectedPhase } from "./connectionSubscription";
 import { connectWithDeadline } from "./connectDeadline";
 import { untilSocketEnds, watchSocket } from "./socketWatchdog";
 import { threadSnapshotLoader } from "./threadSnapshotLoader";
+import { threadHistoryPageLoader } from "./threadHistoryLoader";
 import { phoneHasInternet, resetNetworkClient } from "./networkReset";
 import { shouldResetNetworkClient } from "./reconnectPolicy";
 import { connectNativeSession, environmentIdOf, type NativeSession } from "./nativeSession";
@@ -158,6 +163,8 @@ export type NativePersonalRuntime =
   | Persistence.EnvironmentCacheStore
   | ShellSnapshotLoader.ShellSnapshotLoader
   | ThreadSnapshotLoader
+  | ThreadHistoryController.ThreadHistoryController
+  | ThreadHistoryPageLoader
   | KnownSessionGrants
   | SecureRandom.SecureRandom;
 
@@ -326,6 +333,9 @@ export function createNativePersonal(
         load: () => Effect.succeed(Option.none()),
       }),
       Layer.succeed(ThreadSnapshotLoader, loader),
+      // Older messages load page by page as the chat scrolls up (1.67.90).
+      ThreadHistoryController.layer,
+      Layer.succeed(ThreadHistoryPageLoader, threadHistoryPageLoader(stored)),
       ReplyDelivery.layer(replyDeliveryService),
       Layer.succeed(KnownSessionGrants, {
         authenticated: true,

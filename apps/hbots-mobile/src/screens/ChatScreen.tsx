@@ -831,7 +831,6 @@ export function ChatScreen({
     });
   };
   const history = view.state.history;
-  const loadEarlierAvailable = history.hasMoreHistory;
 
   if (thread === null && view.status === "deleted") {
     return (
@@ -1164,8 +1163,8 @@ export function ChatScreen({
                   if (!native.readConnection().connected) native.retry();
                 }}
                 onRetryPending={(id) => void composerControl.current?.retry(id)}
-                onLoadEarlier={loadEarlierAvailable ? loadEarlier : null}
-                loadEarlierBusy={history.loading}
+                onLoadEarlier={loadEarlier}
+                history={history}
                 listControl={messageListControl}
                 onHeightChange={setListHeight}
                 keyboardInset={keyboard.padding}

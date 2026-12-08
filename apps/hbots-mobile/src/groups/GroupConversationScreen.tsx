@@ -186,7 +186,6 @@ export function GroupConversationScreen({
     reportFailure: false,
   });
   const history = view.state.history;
-  const loadEarlierAvailable = history.hasMoreHistory;
   const loadEarlier = () => {
     if (threadId === null) return;
     void loadEarlierCommand({
@@ -438,8 +437,8 @@ export function GroupConversationScreen({
             }}
             onCancelQueued={() => undefined}
             onRetryQueued={() => undefined}
-            onLoadEarlier={loadEarlierAvailable && threadId !== null ? loadEarlier : null}
-            loadEarlierBusy={history.loading}
+            onLoadEarlier={threadId !== null ? loadEarlier : null}
+            history={history}
             groupSpeaker={speakerOf}
           />
 

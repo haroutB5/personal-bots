@@ -44,6 +44,7 @@ import {
   useContext,
 } from "react";
 import {
+  ActivityIndicator,
   Animated,
   Dimensions,
   FlatList,
@@ -104,6 +105,7 @@ import { ChoiceButtons } from "./ChoiceButtons";
 import { LiveWorkRow } from "./LiveWorkRow";
 import type { PendingSend } from "./composerSendModel";
 import { JUMP_SETTLE_MS, jumpVisible } from "./jumpToLatest";
+import { useHistoryAutoLoad } from "./historyAutoLoad";
 import { useNow } from "./useNow";
 import { SWIPE_TIME_LABEL_HEIGHT, swipeTimeTop } from "./swipeTime";
 import { noteListCommit } from "../personal/chatOpenPerf";
@@ -1473,7 +1475,7 @@ export function MessageList({
   onRetryQueued,
   onRetryPending,
   onLoadEarlier,
-  loadEarlierBusy,
+  history,
   groupSpeaker,
   listControl,
   keyboardInset = 0,
@@ -1503,8 +1505,10 @@ export function MessageList({
   readonly onCancelQueued: (id: string) => void;
   readonly onRetryQueued: (id: string) => void;
   readonly onRetryPending?: ((id: string) => void) | undefined;
+  /** Loads the next page of older messages; null where the chat cannot page. */
   readonly onLoadEarlier: (() => void) | null;
-  readonly loadEarlierBusy: boolean;
+  /** The chat's older-history state: pages load by themselves as the list scrolls up. */
+  readonly history: HistoryState;
   /** The body's keyboard padding, so the reveal runs after the list shrinks. */
   readonly keyboardInset?: number;
   /** Set by the chat screen so a card can bring itself above the keyboard. */
@@ -1699,8 +1703,22 @@ export function MessageList({
       jumpTimer.current = null;
     }
   };
+  const historyAutoLoad = useHistoryAutoLoad({
+    threadId,
+    hasMoreHistory: history.hasMoreHistory,
+    loading: history.loading,
+    error: history.error,
+    leadingItemId: items[0]?.id ?? null,
+    suppressed: !openSettled,
+    onLoadEarlier,
+  });
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const offsetY = event.nativeEvent.contentOffset.y;
+    historyAutoLoad.onScroll({
+      offsetFromNewest: offsetY,
+      viewportSize: event.nativeEvent.layoutMeasurement.height,
+      contentSize: event.nativeEvent.contentSize.height,
+    });
     clearJumpTimer();
     jumpTimer.current = setTimeout(() => {
       jumpTimer.current = null;
@@ -1727,7 +1745,13 @@ export function MessageList({
         extraData={rowContext}
         inverted
         nestedScrollEnabled
-        onLayout={(event) => onHeightChange?.(event.nativeEvent.layout.height)}
+        onLayout={(event) => {
+          historyAutoLoad.onViewportSize(event.nativeEvent.layout.height);
+          onHeightChange?.(event.nativeEvent.layout.height);
+        }}
+        onContentSizeChange={(_width, height) => historyAutoLoad.onContentSize(height)}
+        onEndReached={historyAutoLoad.onReachedOldest}
+        onEndReachedThreshold={0.5}
         onScroll={onScroll}
         scrollEventThrottle={16}
         style={styles.list}
@@ -1741,20 +1765,7 @@ export function MessageList({
         removeClippedSubviews
         onScrollToIndexFailed={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })}
         {...highRefresh}
-        ListFooterComponent={
-          onLoadEarlier === null ? null : (
-            <Pressable
-              onPress={onLoadEarlier}
-              disabled={loadEarlierBusy}
-              accessibilityRole="button"
-              style={styles.loadEarlier}
-            >
-              <Text style={styles.loadEarlierText}>
-                {loadEarlierBusy ? "Loading…" : "Load earlier messages"}
-              </Text>
-            </Pressable>
-          )
-        }
+        ListFooterComponent={<HistoryEdge history={history} onRetry={onLoadEarlier} />}
         renderItem={renderItem}
       />
       {jumpShown ? (
@@ -1771,6 +1782,47 @@ export function MessageList({
           </Pressable>
         </View>
       ) : null}
+    </View>
+  );
+}
+
+export type HistoryState = {
+  readonly hasMoreHistory: boolean;
+  readonly loading: boolean;
+  readonly error: string | null;
+};
+
+/**
+ * The top of the loaded chat (the inverted list's footer). While older messages remain it keeps
+ * one fixed-height row, a spinner while a page loads, so nothing on screen moves when a load
+ * starts or ends. A failed page shows the only button: retry.
+ */
+export function HistoryEdge({
+  history,
+  onRetry,
+}: {
+  readonly history: HistoryState;
+  readonly onRetry: (() => void) | null;
+}) {
+  if (history.error !== null && onRetry !== null) {
+    return (
+      <Pressable
+        onPress={onRetry}
+        accessibilityRole="button"
+        accessibilityLabel="Retry loading earlier messages"
+        style={styles.historyEdge}
+      >
+        <Text style={styles.historyRetryText}>Couldn't load earlier messages. Tap to retry</Text>
+      </Pressable>
+    );
+  }
+  if (!history.hasMoreHistory || onRetry === null) return null;
+  return (
+    <View
+      style={styles.historyEdge}
+      accessibilityLabel={history.loading ? "Loading earlier messages" : undefined}
+    >
+      {history.loading ? <ActivityIndicator size="small" color={tokens.textSecondary} /> : null}
     </View>
   );
 }
@@ -1966,8 +2018,8 @@ const styles = StyleSheet.create({
   queuedState: { color: tokens.textSecondary, fontSize: 12, flexShrink: 1 },
   queuedButton: { minHeight: 32, justifyContent: "center", flexShrink: 0 },
   queuedButtonText: { color: tokens.text, fontSize: 12, fontWeight: "600" },
-  loadEarlier: { minHeight: 44, alignItems: "center", justifyContent: "center" },
-  loadEarlierText: { color: tokens.textSecondary, fontSize: 13 },
+  historyEdge: { height: 44, alignItems: "center", justifyContent: "center" },
+  historyRetryText: { color: tokens.textSecondary, fontSize: 13 },
   jumpWrap: { position: "absolute", left: 0, right: 0, bottom: 8, alignItems: "center" },
   jumpButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   jumpDisc: {

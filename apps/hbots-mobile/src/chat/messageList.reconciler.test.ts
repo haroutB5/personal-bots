@@ -84,7 +84,7 @@ vi.mock("react-native", async () => {
 vi.mock("../display/useHighRefresh", () => ({ useHighRefresh: () => ({}) }));
 vi.mock("./useStreamCommitPerf", () => ({ useStreamCommitPerf: () => undefined }));
 
-const { MessageList } = (await import("./MessageList")) as {
+const { MessageList } = (await import("./MessageList")) as unknown as {
   MessageList: (props: Record<string, unknown>) => React.ReactNode;
 };
 
@@ -133,7 +133,7 @@ function props(over: Record<string, unknown> = {}): Record<string, unknown> {
     onCancelQueued: () => undefined,
     onRetryQueued: () => undefined,
     onLoadEarlier: null,
-    loadEarlierBusy: false,
+    history: { hasMoreHistory: false, loading: false, error: null },
     ...over,
   };
 }
@@ -654,5 +654,197 @@ describe("double tap on a bot message", () => {
     update(props({ items: streaming("first part and a lot more"), onSelectText }));
     const request = onSelectText.mock.calls[0]![0];
     expect(request.message).toMatchObject({ text: "first part", streaming: true });
+  });
+});
+
+// 1.67.90: older messages load by themselves as the chat scrolls up; the only button is retry.
+const { FlatList: StubList } = await import("./testSupport/reactNativeStub");
+
+describe("MessageList older history (1.67.90)", () => {
+  const VIEWPORT = 785;
+  const CONTENT = 6000;
+  const MAX = CONTENT - VIEWPORT;
+  let frames: Array<() => void> = [];
+  beforeEach(() => {
+    frames = [];
+    vi.stubGlobal("requestAnimationFrame", (run: () => void) => frames.push(run));
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const list = () => renderer!.root.find((node) => node.type === StubList);
+  /** One scroll event, `fromNewest` px away from the newest message (inverted offset). */
+  const scrollTo = (fromNewest: number, content = CONTENT) =>
+    act(() =>
+      (list().props.onScroll as (event: unknown) => void)({
+        nativeEvent: {
+          contentOffset: { y: fromNewest },
+          layoutMeasurement: { height: VIEWPORT },
+          contentSize: { height: content },
+        },
+      }),
+    );
+  const more = (over: Partial<{ loading: boolean; error: string | null }> = {}) => ({
+    hasMoreHistory: true,
+    loading: false,
+    error: null,
+    ...over,
+  });
+
+  it("H1 no load-earlier button: an idle edge has no text and no button, a loading edge a spinner", () => {
+    const onLoadEarlier = vi.fn();
+    mount(props({ threadId: "t1", items: chat(30), onLoadEarlier, history: more() }));
+    expect(strings().some((text) => /load earlier/i.test(text))).toBe(false);
+    expect(
+      hosts("Pressable", (node) => /earlier/i.test(String(node.props.accessibilityLabel))),
+    ).toHaveLength(0);
+    expect(hosts("ActivityIndicator")).toHaveLength(0);
+    update(
+      props({ threadId: "t1", items: chat(30), onLoadEarlier, history: more({ loading: true }) }),
+    );
+    expect(hosts("ActivityIndicator")).toHaveLength(1);
+    expect(
+      hosts("Pressable", (node) => /earlier/i.test(String(node.props.accessibilityLabel))),
+    ).toHaveLength(0);
+  });
+
+  it("H2 a failed page shows the retry button, and a tap asks again", () => {
+    const onLoadEarlier = vi.fn();
+    mount(
+      props({ threadId: "t1", items: chat(30), onLoadEarlier, history: more({ error: "boom" }) }),
+    );
+    const retry = hosts(
+      "Pressable",
+      (node) => node.props.accessibilityLabel === "Retry loading earlier messages",
+    );
+    expect(retry).toHaveLength(1);
+    expect(strings()).toContain("Couldn't load earlier messages. Tap to retry");
+    act(() => (retry[0]!.props.onPress as () => void)());
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    update(props({ threadId: "t1", items: chat(30), onLoadEarlier, history: more() }));
+    expect(
+      hosts(
+        "Pressable",
+        (node) => node.props.accessibilityLabel === "Retry loading earlier messages",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("H3 no retry without a loader (a group chat with no thread yet), and nothing at the first message", () => {
+    mount(
+      props({
+        threadId: "t1",
+        items: chat(30),
+        onLoadEarlier: null,
+        history: more({ error: "boom" }),
+      }),
+    );
+    expect(strings()).not.toContain("Couldn't load earlier messages. Tap to retry");
+    update(
+      props({
+        threadId: "t1",
+        items: chat(30),
+        onLoadEarlier: () => undefined,
+        history: { hasMoreHistory: false, loading: false, error: null },
+      }),
+    );
+    expect(hosts("ActivityIndicator")).toHaveLength(0);
+    expect(strings()).not.toContain("Couldn't load earlier messages. Tap to retry");
+  });
+
+  it("H4 scrolling up near the oldest loaded message asks for the next page once", () => {
+    const onLoadEarlier = vi.fn();
+    mount(props({ threadId: "t1", items: chat(30), onLoadEarlier, history: more() }));
+    scrollTo(0);
+    scrollTo(1000);
+    scrollTo(2000);
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+    scrollTo(MAX - 300);
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    scrollTo(MAX - 200);
+    scrollTo(MAX - 100);
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it("H5 scrolling down towards the newest message never asks", () => {
+    const onLoadEarlier = vi.fn();
+    mount(props({ threadId: "t1", items: chat(30), onLoadEarlier, history: more() }));
+    scrollTo(MAX - 100);
+    scrollTo(MAX - 400);
+    scrollTo(MAX - 800);
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+  });
+
+  it("H6 nothing loads while the chat is still opening", () => {
+    const onLoadEarlier = vi.fn();
+    mount(
+      props({
+        threadId: "t1",
+        items: chat(30),
+        onLoadEarlier,
+        history: more(),
+        openSettled: false,
+      }),
+    );
+    scrollTo(0);
+    scrollTo(MAX - 300);
+    scrollTo(MAX - 100);
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+  });
+
+  it("H7 no more history, no ask", () => {
+    const onLoadEarlier = vi.fn();
+    mount(
+      props({
+        threadId: "t1",
+        items: chat(30),
+        onLoadEarlier,
+        history: { hasMoreHistory: false, loading: false, error: null },
+      }),
+    );
+    scrollTo(0);
+    scrollTo(MAX - 300);
+    scrollTo(MAX - 100);
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+  });
+
+  it("H8 a page that lands with the reader still at the top asks for the next one after layout", () => {
+    const onLoadEarlier = vi.fn();
+    const older = (n: number) => [
+      ...chat(n).map((item) => ({ ...item, id: `old-${String(item.id)}` })),
+      ...chat(30),
+    ];
+    mount(props({ threadId: "t1", items: chat(30), onLoadEarlier, history: more() }));
+    scrollTo(0);
+    scrollTo(MAX - 100);
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    update(
+      props({ threadId: "t1", items: chat(30), onLoadEarlier, history: more({ loading: true }) }),
+    );
+    update(props({ threadId: "t1", items: older(2), onLoadEarlier, history: more() }));
+    // The page grows the content above the screen; the offset from the newest end stays put.
+    act(() =>
+      (list().props.onContentSizeChange as (w: number, h: number) => void)(360, CONTENT + 400),
+    );
+    scrollTo(MAX - 100, CONTENT + 400);
+    act(() => frames.splice(0).forEach((run) => run()));
+    expect(onLoadEarlier).toHaveBeenCalledTimes(2);
+  });
+
+  it("H9 a short chat that fits on screen asks once on open", () => {
+    const onLoadEarlier = vi.fn();
+    mount(
+      props({ threadId: "t1", items: chat(2), onLoadEarlier, history: more(), openSettled: false }),
+    );
+    act(() =>
+      (list().props.onLayout as (event: unknown) => void)({
+        nativeEvent: { layout: { height: VIEWPORT } },
+      }),
+    );
+    act(() => (list().props.onContentSizeChange as (w: number, h: number) => void)(360, 300));
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+    update(
+      props({ threadId: "t1", items: chat(2), onLoadEarlier, history: more(), openSettled: true }),
+    );
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
   });
 });
