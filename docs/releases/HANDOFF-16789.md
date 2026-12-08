@@ -59,72 +59,44 @@ An independent Claude review subagent (not Fable) compared the diff with the ups
   - A missing Claude session gets a fresh start (`ClaudeAgentSdkQueryRunner` and adapter tests).
   - Each new test was checked against the old code by mutation and fails there (`dev-team/qa/hbots-16789/test-*mut*.log`).
 - **Typecheck:** server 5 of 5 configs, effect-acp passes.
-- **Gates** (`gates-linux.scoped.json`, full and untiered, server-only so no APK build) on `8bcff18c6026`: preflight, server-tests, server-tsc, web-tests, web-tsc, e2e, personal-client, hbots-mobile and parity PASS. hbots-mobile-kotlin and release-tools were skipped because none of their inputs changed. 930 s wall (`dev-team/qa/hbots-16789/gates-8bcff18c6026.log`).
+- **Gates** (`gates-linux.scoped.json`, full and untiered, server-only so no APK build) on `8bcff18c6026` against live 1.67.88 (`57534c64a6b9`): preflight, server-tests (348 selected), server-tsc, web-tests, web-tsc, e2e (12 journeys selected) and hbots-mobile PASS. personal-client, hbots-mobile-kotlin, parity and release-tools were skipped because none of their inputs changed. 600 s wall (`dev-team/qa/hbots-16789/gates-8bcff18c6026.log`). An earlier full run against 1.67.87 also passed, with every gate except hbots-mobile-kotlin and release-tools, in 930 s (`gates-8bcff18c6026.base16787.log`).
 - **Changed tests no gate runs**, run by hand at `8bcff18c6026`: `entrypoint.test.ts`, `GitVcsDriverCore.test.ts` and `VcsStatusBroadcaster.test.ts` (347/347), and effect-acp `protocol.test.ts` (41/41). Logs: `ungated-server.log` and `ungated-acp.log`.
 
 ## Gate evidence
 
-<!-- gate-evidence:begin sha=8bcff18c602642060089360c38073f531f76c76c release=8bcff18c6026 json-sha256=21d36eda77574ba9d30640199419b2c09348cb471cdafd035dd205106092d499 result=PASS -->
+<!-- gate-evidence:begin sha=8bcff18c602642060089360c38073f531f76c76c release=8bcff18c6026 json-sha256=dc7fc5ed1f407a222bdad2ef3a9a8ca3a79b4269337d065272468d1139cd3278 result=PASS -->
 
-- server-tests: PASS, exit 0
+- server-tests: PASS, selected: server-tests inputs changed: apps/server/src/bin.ts, apps/server/src/entrypoint.test.ts, apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts, apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts, ...; selected 348 test files
 - server-tsc: PASS, exit 0
 - web-tests: PASS, exit 0
 - web-tsc: PASS, exit 0
-- e2e: PASS, exit 0
-- personal-client: PASS, exit 0
+- e2e: PASS, selected: e2e inputs changed: apps/server/src/bin.ts, apps/server/src/entrypoint.test.ts, apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts, apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts, ...; selected 12 journeys
+- personal-client: SKIPPED, skip: no changed path is an input of personal-client: packages/personal-client, packages/client-runtime, packages/contracts, packages/shared
 - hbots-mobile: PASS, exit 0
 - hbots-mobile-kotlin: SKIPPED, skip: no changed path is an input of hbots-mobile-kotlin: apps/hbots-mobile/modules/_/android, apps/hbots-mobile/modules/_/expo-module.config.json, apps/hbots-mobile/plugins, apps/hbots-mobile/app.config.ts
-- parity: PASS, exit 0
+- parity: SKIPPED, skip: no changed path is an input of parity: apps/web, apps/hbots-mobile, packages/personal-client, scripts/personal/parity (not apps/hbots-mobile/package.json, scripts/personal/parity/parity.json)
 - release-tools: SKIPPED, skip: no changed path is an input of release-tools: scripts/personal/linux, scripts/personal/node, scripts/personal/migration-check.cjs, scripts/personal/sqlite-, scripts/personal/copy-externals.mjs, scripts/personal/idle-classification-, scripts/personal/dsh-runtime, scripts/personal/release-runner
-- not run by any gate: apps/server/integration/transferBudgetV2.integration.test.ts
 - not run by any gate: apps/server/src/entrypoint.test.ts
-- not run by any gate: apps/server/src/environment/ServerEnvironment.test.ts
-- not run by any gate: apps/server/src/httpCompression.test.ts
-- not run by any gate: apps/server/src/relay/AgentAwarenessRelay.test.ts
-- not run by any gate: apps/server/src/socketHeartbeat.test.ts
-- not run by any gate: apps/server/src/terminal/Manager.test.ts
-- not run by any gate: apps/server/src/terminal/OutputProtocol.test.ts
-- not run by any gate: apps/server/src/usage/UsageService.test.ts
 - not run by any gate: apps/server/src/vcs/GitVcsDriverCore.test.ts
-- not run by any gate: apps/server/src/vcs/VcsDriverRegistry.test.ts
 - not run by any gate: apps/server/src/vcs/VcsStatusBroadcaster.test.ts
-- not run by any gate: apps/server/src/ws.test.ts
-- not run by any gate: packages/client-runtime/src/connection/supervisor.test.ts
-- not run by any gate: packages/client-runtime/src/rpc/session.test.ts
-- not run by any gate: packages/client-runtime/src/state/boundedThreadSnapshotHttp.test.ts
-- not run by any gate: packages/client-runtime/src/state/olderSettledThreads.test.ts
-- not run by any gate: packages/client-runtime/src/state/orchestrationV2Projection.test.ts
-- not run by any gate: packages/client-runtime/src/state/serverUsage.test.ts
-- not run by any gate: packages/client-runtime/src/state/shell-sync.test.ts
-- not run by any gate: packages/client-runtime/src/state/shellReducer.test.ts
-- not run by any gate: packages/client-runtime/src/state/threadHistoryMerge.test.ts
-- not run by any gate: packages/client-runtime/src/state/threadShell.test.ts
-- not run by any gate: packages/client-runtime/src/state/vcs.test.ts
-- not run by any gate: packages/contracts/src/orchestrationV2.test.ts
-- not run by any gate: packages/contracts/src/orchestrationV2ShellWire.test.ts
-- not run by any gate: packages/contracts/src/server.test.ts
 - not run by any gate: packages/effect-acp/src/protocol.test.ts
-- not run by any gate: packages/provider-core/src/server/managedProvider.test.ts
-- not run by any gate: packages/provider-muse/src/server/usage.test.ts
-- not run by any gate: packages/provider-opencode/src/server/usage.test.ts
-- not run by any gate: packages/shared/src/socketFrameParts.test.ts
 
 <!-- gate-evidence:end -->
 
 <!-- gate-timing:begin -->
 
 ```
-gate timing: 930 s wall, 1908 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 6028 MB, swap growth 788 MB, peak load 12.2
-  preflight            guards   start    0 s     14 s   1 job  PASS  |#
-  server-tests         whole    start   14 s    917 s   4 jobs PASS  | ###########################################################
-  server-tsc           whole    start    9 s    264 s   1 job  PASS  | #################
-  web-tests            whole    start  724 s    128 s   1 job  PASS  |                                               ########
-  web-tsc              whole    start  420 s    102 s   1 job  PASS  |                           #######
-  e2e                  whole    start  128 s    292 s   1 job  PASS  |        ###################
-  personal-client      whole    start  420 s     69 s   1 job  PASS  |                           ####
-  hbots-mobile         whole    start   14 s    114 s   1 job  PASS  | #######
+gate timing: 600 s wall, 1107 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 16128 MB, swap growth 0 MB, peak load 10.2
+  preflight            guards   start    0 s      8 s   1 job  PASS  |#
+  server-tests         selected start    8 s    558 s  12 jobs PASS  | ########################################################
+  server-tsc           whole    start    0 s     39 s   1 job  PASS  |####
+  web-tests            whole    start  414 s    112 s   1 job  PASS  |                                         ###########
+  web-tsc              whole    start  302 s     22 s   1 job  PASS  |                              ##
+  e2e                  selected start    8 s    295 s   1 job  PASS  | #############################
+  personal-client      skip     start    0 s      0 s   0 jobs SKIP  |
+  hbots-mobile         whole    start  527 s     74 s   1 job  PASS  |                                                     #######
   hbots-mobile-kotlin  skip     start    0 s      0 s   0 jobs SKIP  |
-  parity               whole    start    0 s      9 s   1 job  PASS  |#
+  parity               skip     start    0 s      0 s   0 jobs SKIP  |
   release-tools        skip     start    0 s      0 s   0 jobs SKIP  |
 ```
 
