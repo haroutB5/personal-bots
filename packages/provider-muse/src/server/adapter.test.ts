@@ -823,6 +823,29 @@ describe("MuseAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
+  it.effect("launches Muse with its thread id so port discovery can attribute its servers", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeMuse();
+      const launched: Array<NodeJS.ProcessEnv | undefined> = [];
+      yield* makeHarness(fake).pipe(
+        Effect.scoped,
+        Effect.provideService(AgentScope, {
+          ...AgentScope.defaultValue(),
+          wrap: ({ command, args, env }) =>
+            Effect.sync(() => {
+              launched.push(env);
+              return { command, args };
+            }),
+        }),
+      );
+      assert.isAbove(launched.length, 0);
+      for (const env of launched) {
+        assert.strictEqual(env?.T3CODE_THREAD_ID, THREAD_ID);
+        assert.strictEqual(env?.PATH, "/fake/bin");
+      }
+    }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect.each(["normal", "inherited pipe"] as const)(
     "closes its SDK host exactly once on session teardown with %s shutdown",
     (shutdown) =>
