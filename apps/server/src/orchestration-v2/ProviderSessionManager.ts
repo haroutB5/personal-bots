@@ -96,6 +96,10 @@ export const idleTimeoutMsFor = (
     ? DEFAULT_IDLE_TIMEOUT_MS
     : NO_RESUME_IDLE_TIMEOUT_MS);
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
+// A listening agent dev server dies with its session, so it pins longer than other work. Any process
+// that inherited the thread's environment counts (an MCP helper or a browser debug port too), so the
+// pin still ends.
+const DEFAULT_MAX_AGENT_SERVER_PIN_MS = 24 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
 export const PROVIDER_INTERRUPT_TIMEOUT_MS = 15 * 1000;
@@ -364,6 +368,7 @@ type ProviderSessionEventSignal =
 export interface ProviderSessionManagerV2LayerOptions {
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
+  readonly maxAgentServerPinMs?: number;
   readonly configureMcp?: boolean;
 }
 
@@ -567,6 +572,10 @@ export const layerWithOptions = (
       const idleTimeoutFor = (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) =>
         Math.max(1, options.idleTimeoutMs ?? idleTimeoutMsFor(runtime));
       const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
+      const maxAgentServerPinMs = Math.max(
+        maxIdlePinMs,
+        options.maxAgentServerPinMs ?? DEFAULT_MAX_AGENT_SERVER_PIN_MS,
+      );
       interface PreparedMcpCredential {
         readonly mcpCredentialId: string | undefined;
         readonly issued: boolean;
@@ -1480,18 +1489,12 @@ export const layerWithOptions = (
           }
           // Capture runtime identity before yielding; replacements can reuse the session id.
           const probedRuntime = entry.runtime;
-          const hasListeningAgentServer = yield* hasListeningAgentServerFor(
-            entry.attachedThreadIds,
-          );
-          const hasPendingWork =
+          const hasOtherPendingWork =
             (probedRuntime.hasPendingBackgroundWork === undefined
               ? false
               : yield* probedRuntime.hasPendingBackgroundWork.pipe(
                   Effect.catchCause(() => Effect.succeed(false)),
                 )) ||
-            // Closing a session stops its agent scope and descendant tracker, which would kill a
-            // dev server the agent started while its thread is still active.
-            hasListeningAgentServer ||
             // Closing now would skip the archive of a child whose parent has not taken its result.
             Option.isSome(
               yield* Effect.findFirst(entry.idleThreadUnloads.keys(), (threadId) =>
@@ -1500,11 +1503,21 @@ export const layerWithOptions = (
                 ),
               ),
             );
+          const now = yield* Clock.currentTimeMillis;
+          const pinnedSinceMs = entry.pinnedSinceMs ?? now;
+          // Closing a session stops its agent scope and descendant tracker, which would kill a dev
+          // server the agent started while its thread is still active. The /proc scan only runs
+          // when it can change the outcome: nothing else pins the session within its cap.
+          const hasListeningAgentServer =
+            hasOtherPendingWork && now - pinnedSinceMs < maxIdlePinMs
+              ? false
+              : yield* hasListeningAgentServerFor(entry.attachedThreadIds);
+          const hasPendingWork = hasOtherPendingWork || hasListeningAgentServer;
           if (hasPendingWork) {
-            const now = yield* Clock.currentTimeMillis;
-            const pinnedSinceMs = entry.pinnedSinceMs ?? now;
-            // A listening agent dev server dies with the session, so its pin is not capped.
-            if (hasListeningAgentServer || now - pinnedSinceMs < maxIdlePinMs) {
+            if (
+              now - pinnedSinceMs <
+              (hasListeningAgentServer ? maxAgentServerPinMs : maxIdlePinMs)
+            ) {
               const shouldContinuePin = yield* Ref.modify(sessions, (latest) => {
                 const latestEntry = latest.get(key);
                 if (

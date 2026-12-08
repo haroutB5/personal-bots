@@ -25,6 +25,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -636,6 +637,7 @@ function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
+  readonly maxAgentServerPinMs?: number;
   readonly failEventStream?: boolean;
   readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
   readonly capabilities?: OrchestrationV2ProviderCapabilities;
@@ -762,6 +764,9 @@ function layerTest(input: {
     ProviderSessionManager.layerWithOptions({
       ...(input.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.idleTimeoutMs }),
       ...(input.maxIdlePinMs === undefined ? {} : { maxIdlePinMs: input.maxIdlePinMs }),
+      ...(input.maxAgentServerPinMs === undefined
+        ? {}
+        : { maxAgentServerPinMs: input.maxAgentServerPinMs }),
     }).pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -5931,6 +5936,120 @@ it.effect(
             backgroundTasksEndWithProcess: false,
             unloads,
             portDiscoveryLayer,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+const devServerPinFixture = Effect.fnUntraced(function* (fixtureName: string) {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const now = yield* DateTime.now;
+  const projectId = yield* idAllocator.allocate.project({ fixtureName });
+  const threadId = yield* idAllocator.allocate.thread({ fixtureName, projectId });
+  const providerSessionId = yield* idAllocator.allocate.providerSession({
+    providerInstanceId: modelSelection.instanceId,
+    threadId,
+  });
+  yield* eventSink.write({
+    events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+  });
+  return { manager, threadId, providerSessionId };
+});
+
+const listeningPortDiscovery = (probes: Queue.Queue<boolean>) =>
+  Layer.mock(PortScanner.PortDiscovery)({
+    trackAgent: () => () => undefined,
+    hasAgentServerForThreads: () => Queue.offer(probes, true).pipe(Effect.as(true)),
+  });
+
+it.effect(
+  "ProviderSessionManagerV2 releases a session whose agent server still listens once the longer pin ends",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const probes = yield* Queue.unbounded<boolean>();
+      const unloads = yield* Queue.unbounded<string>();
+      yield* Effect.gen(function* () {
+        const { manager, threadId, providerSessionId } = yield* devServerPinFixture(
+          "provider-session-manager-dev-server-pin-cap",
+        );
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const nextIdleCheck = TestClock.adjust("1 minute").pipe(Effect.andThen(Queue.take(probes)));
+
+        // Pinned from the first check (minute 1) through minute 4, past maxIdlePinMs.
+        for (let minute = 1; minute <= 4; minute += 1) {
+          assert.isTrue(yield* nextIdleCheck);
+          assert.isTrue(yield* manager.isLive(providerSessionId));
+        }
+        // At minute 5 it has been pinned for maxAgentServerPinMs, so it is released.
+        assert.isTrue(yield* nextIdleCheck);
+        assert.equal(yield* Queue.take(unloads), "close");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            capabilities: ExclusiveCapabilities,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 2 * 60_000,
+            maxAgentServerPinMs: 4 * 60_000,
+            backgroundTasksEndWithProcess: false,
+            unloads,
+            portDiscoveryLayer: listeningPortDiscovery(probes),
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 skips the agent server scan while other pending work pins the session",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const scannedAt = yield* Queue.unbounded<number>();
+      const pendingChecks = yield* Queue.unbounded<void>();
+      yield* Effect.gen(function* () {
+        const { manager, threadId, providerSessionId } = yield* devServerPinFixture(
+          "provider-session-manager-dev-server-scan-skip",
+        );
+        const openedAt = yield* Clock.currentTimeMillis;
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const nextIdleCheck = TestClock.adjust("1 minute").pipe(
+          Effect.andThen(Queue.take(pendingChecks)),
+        );
+
+        // Minutes 1 and 2: pending work pins it within maxIdlePinMs, so there is no scan.
+        // Minute 3 reached maxIdlePinMs: the first scan runs there.
+        yield* nextIdleCheck;
+        yield* nextIdleCheck;
+        yield* nextIdleCheck;
+        assert.equal((yield* Queue.take(scannedAt)) - openedAt, 3 * 60_000);
+        // The listening server keeps the pin past maxIdlePinMs.
+        yield* nextIdleCheck;
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            capabilities: ExclusiveCapabilities,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 2 * 60_000,
+            backgroundTasksEndWithProcess: false,
+            hasPendingBackgroundWork: Queue.offer(pendingChecks, undefined).pipe(Effect.as(true)),
+            portDiscoveryLayer: Layer.mock(PortScanner.PortDiscovery)({
+              trackAgent: () => () => undefined,
+              hasAgentServerForThreads: () =>
+                Clock.currentTimeMillis.pipe(
+                  Effect.flatMap((now) => Queue.offer(scannedAt, now)),
+                  Effect.as(true),
+                ),
+            }),
           }),
         ),
         Effect.scoped,
