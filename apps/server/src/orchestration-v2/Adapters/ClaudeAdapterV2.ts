@@ -2118,6 +2118,8 @@ export function makeClaudeQueryOptions(input: {
   readonly systemInstructions?: string;
   /** The personal-bot query options, when this session is a bot's chat. */
   readonly personal?: PersonalClaudeQueryOptions;
+  /** Claude Code's Stop hook, which reports the session's CronCreate and /loop jobs. */
+  readonly onStop?: HookCallback;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
 }): ClaudeAgentSdkQueryOptions {
@@ -2221,10 +2223,14 @@ export function makeClaudeQueryOptions(input: {
   const deviceHooks = deviceInstructions
     ? { SubagentStart: [{ hooks: [subagentDeviceInstructions] }] }
     : undefined;
-  const queryHooks =
-    personalHooks === undefined && deviceHooks === undefined
+  const stopHooks =
+    input.onStop === undefined
       ? undefined
-      : { ...personalHooks, ...deviceHooks };
+      : { Stop: [...(personalHooks?.Stop ?? []), { hooks: [input.onStop] }] };
+  const queryHooks =
+    personalHooks === undefined && deviceHooks === undefined && stopHooks === undefined
+      ? undefined
+      : { ...personalHooks, ...deviceHooks, ...stopHooks };
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -6077,6 +6083,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         // mode change; replacing the process cancels it, and that clears this record too.
         const scheduleWakeupCalls = new Set<string>();
         const scheduledWakeupsByNativeThread = new Map<string, number>();
+        // CronCreate and /loop jobs live only in the Claude process; each turn's Stop hook reports
+        // the full list, so the latest one replaces this record.
+        const sessionCronNativeThreads = new Set<string>();
         // Native threads whose current turn Claude started by itself inside the early-fire margin.
         const possibleEarlyWakeNativeThreads = new Set<string>();
         const trackClaudeScheduledWakeup = Effect.fnUntraced(function* (
@@ -6800,6 +6809,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             bufferedTaskNotificationIds.has(taskId),
           );
           scheduledWakeupsByNativeThread.delete(nativeThreadId);
+          sessionCronNativeThreads.delete(nativeThreadId);
           possibleEarlyWakeNativeThreads.delete(nativeThreadId);
           yield* clearPendingBackgroundTasksForNativeThread(nativeThreadId);
           yield* clearNativeThreadTaskIdSet(
@@ -12354,6 +12364,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         ) {
           const queryPolicy = yield* queryPolicyForTurn(turnInput);
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          // CronCreate and /loop jobs live only in the Claude process, and the SDK reports them
+          // only through the Stop hook's session_crons.
+          const onStop: HookCallback = (hookInput) =>
+            runPromise(
+              Effect.gen(function* () {
+                const activeNativeThreadId =
+                  (yield* Ref.get(queryContext))?.nativeThreadId ?? nativeThreadId;
+                if (hookInput.hook_event_name === "Stop" && hookInput.session_crons !== undefined) {
+                  if (hookInput.session_crons.length > 0) {
+                    sessionCronNativeThreads.add(activeNativeThreadId);
+                  } else {
+                    sessionCronNativeThreads.delete(activeNativeThreadId);
+                  }
+                }
+                return {};
+              }),
+            );
           const mcpOverrides = claudeMcpQueryOverrides({
             mcpSession,
             readOnlySandbox:
@@ -12547,6 +12574,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
+            onStop,
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}
@@ -13530,7 +13558,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           backgroundTasksEndWithProcess: true,
           hasPendingBackgroundWork: Effect.gen(function* () {
             // A wakeup can be up to an hour out, past the idle timeout, and dies with the process.
-            if (scheduledWakeupsByNativeThread.size > 0) {
+            if (scheduledWakeupsByNativeThread.size > 0 || sessionCronNativeThreads.size > 0) {
               return true;
             }
             for (const roster of (yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()) {
