@@ -203,6 +203,8 @@ export const DRIVE_METHODS = {
   f18_find: [18],
   f18_accounts: [18],
   f18_point_bot: [18],
+  f18_field: [18],
+  f18_field_text: [18],
   f18_type_name: [18],
   f18_tap_button: [18],
   f18_submit: [18],

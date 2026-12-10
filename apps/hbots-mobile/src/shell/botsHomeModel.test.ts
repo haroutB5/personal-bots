@@ -93,7 +93,13 @@ describe("Bots home view model", () => {
   it("fills the usage bar to the worse window", () => {
     const cells = selectUsageStripCells([card("claudeAgent", 10, 64)]);
     expect(cells).toEqual([
-      { driver: "claudeAgent", title: "Claude", sessionPercent: 10, weeklyPercent: 64 },
+      {
+        driver: "claudeAgent",
+        key: "claudeAgent",
+        title: "Claude",
+        sessionPercent: 10,
+        weeklyPercent: 64,
+      },
     ]);
     expect(stripCellBarPercent(cells[0]!)).toBe(64);
     expect(selectUsageStripCells([card("deepseek", 0, null)])).toEqual([]);

@@ -1690,21 +1690,42 @@ class Run:
         finally:
             con.close()
 
-    def f18_type_name(self, s, name):
-        field = next((x for x in s.find(desc="Account name") if x.cls.endswith("EditText")), None) or \
+    def f18_field(self, s):
+        return next((x for x in s.find(desc="Account name") if x.cls.endswith("EditText")), None) or \
             next((x for x in s.nodes if x.cls.endswith("EditText") and s.drawn(x)), None)
+
+    def f18_field_text(self, s):
+        """The name field's own text; uiautomator reports the placeholder ("Gemini – work") or the label for an empty field."""
+        field = self.f18_field(s)
+        if not field:
+            return None
+        return "" if field.text in ("", field.desc, "Gemini – work", "Account name") else field.text
+
+    def f18_type_name(self, s, name):
+        """Clear the name field one Backspace at a time (a burst of key events was partly dropped: "GeGemini work"), check it is
+        empty, type the name, and check the field holds exactly it before the caller submits."""
+        field = self.f18_field(s)
         if not field:
             raise AssertionError("the account name sheet has no name field")
         self.d.tap(field)
         time.sleep(0.3)
-        # End then Backspace per character: Ctrl+A opened Gboard's tall clipboard panel over the sheet's button.
-        old = field.text if field.text and field.text != field.desc and field.text != "Gemini – work" else ""
-        if old:
-            self.d.key(123)
-            self.d.sh("input keyevent " + " ".join(["67"] * (len(old) + 2)))
+        for attempt in (1, 2):
+            old = self.f18_field_text(self.d.dump()) or ""
+            if not old:
+                break
+            self.d.key(123)  # End
+            for _ in range(len(old) + 4):
+                self.d.key(67)
+                time.sleep(0.06)
             time.sleep(0.3)
+        left = self.f18_field_text(self.d.dump())
+        if left:
+            raise AssertionError(f"could not empty the account name field: {left!r} left")
         self.d.type(name)
         time.sleep(0.5)
+        typed = self.f18_field_text(self.d.dump())
+        if typed != name:
+            raise AssertionError(f"the account name field holds {typed!r}, not {name!r}")
 
     def f18_submit(self):
         """The keyboard's Done key: the name field saves on submit, the way a person finishes typing."""

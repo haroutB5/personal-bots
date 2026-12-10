@@ -461,15 +461,34 @@ describe("buildBotSummaries", () => {
         expect(replied.rateLimited).toBe(true);
       });
 
-      it("matches a custom instance on the limited chat's driver, and an unnamed chat", () => {
+      it("matches a custom instance by its own id, and an unnamed chat", () => {
         const custom = bot("qa", "QA", "codex_work", 0);
+        const providers = [provider("codex_work", { driver: "codex" } as Partial<ServerProvider>)];
+        const ownLimit = qaChat({
+          session: {
+            status: "error",
+            providerName: "codex",
+            providerInstanceId: "codex_work",
+            providerRetry: codexLimit,
+            updatedAt: "2026-10-05T05:26:56.000Z",
+          },
+        });
         const [row] = buildBotSummaries({
           bots: [custom],
           links: [link("qa", "t-qa")],
-          shells: [qaChat()],
-          providers: [provider("codex_work", { driver: "codex" } as Partial<ServerProvider>)],
+          shells: [ownLimit],
+          providers,
         });
         expect(row!.rateLimited).toBe(true);
+        // 1.67.92: two accounts of one driver have separate limits. A limit on the other
+        // instance ("codex") is stale once the bot runs on "codex_work".
+        const [moved] = buildBotSummaries({
+          bots: [custom],
+          links: [link("qa", "t-qa")],
+          shells: [qaChat()],
+          providers,
+        });
+        expect(moved!.rateLimited).toBe(false);
         // A chat that never named its provider says nothing against the limit.
         const unnamed = qaChat({
           session: { status: "error", providerRetry: { kind: "rate_limited" } },

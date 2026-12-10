@@ -13,6 +13,7 @@ import {
 describe("stripShortWindow", () => {
   const cell = (sessionPercent: number | null, weeklyPercent: number | null) => ({
     driver: "claudeAgent" as UsageCardDriver,
+    key: "claudeAgent",
     title: "Claude",
     sessionPercent,
     weeklyPercent,
@@ -72,8 +73,14 @@ describe("selectUsageStripCells", () => {
       card({ driver: "codex", session: row({ id: "primary", usedPercent: 12 }) }),
     ]);
     expect(cells).toEqual([
-      { driver: "claudeAgent", title: "Claude", sessionPercent: 26, weeklyPercent: 8 },
-      { driver: "codex", title: "Codex", sessionPercent: 12, weeklyPercent: null },
+      {
+        driver: "claudeAgent",
+        key: "claudeAgent",
+        title: "Claude",
+        sessionPercent: 26,
+        weeklyPercent: 8,
+      },
+      { driver: "codex", key: "codex", title: "Codex", sessionPercent: 12, weeklyPercent: null },
     ]);
   });
 
@@ -92,7 +99,13 @@ describe("selectUsageStripCells", () => {
       card({ driver: "claudeAgent", weeklies: [row({ id: "seven_day", usedPercent: 3 })] }),
     ]);
     expect(cells).toEqual([
-      { driver: "claudeAgent", title: "Claude", sessionPercent: null, weeklyPercent: 3 },
+      {
+        driver: "claudeAgent",
+        key: "claudeAgent",
+        title: "Claude",
+        sessionPercent: null,
+        weeklyPercent: 3,
+      },
     ]);
   });
 
@@ -133,8 +146,14 @@ describe("formatStripPercent", () => {
 describe("usageStripAriaLabel", () => {
   it("reads every figure the bars only draw", () => {
     const label = usageStripAriaLabel([
-      { driver: "claudeAgent", title: "Claude", sessionPercent: 26, weeklyPercent: 8 },
-      { driver: "codex", title: "Codex", sessionPercent: 12, weeklyPercent: null },
+      {
+        driver: "claudeAgent",
+        key: "claudeAgent",
+        title: "Claude",
+        sessionPercent: 26,
+        weeklyPercent: 8,
+      },
+      { driver: "codex", key: "codex", title: "Codex", sessionPercent: 12, weeklyPercent: null },
     ]);
     expect(label).toBe(
       "Usage: Claude, Session 26 percent used, Weekly 8 percent used; Codex, Session 12 percent used, Weekly not reported. Open details.",
@@ -143,8 +162,14 @@ describe("usageStripAriaLabel", () => {
 
   it("names providers that report nothing", () => {
     const label = usageStripAriaLabel([
-      { driver: "claudeAgent", title: "Claude", sessionPercent: null, weeklyPercent: null },
-      { driver: "codex", title: "Codex", sessionPercent: null, weeklyPercent: 4 },
+      {
+        driver: "claudeAgent",
+        key: "claudeAgent",
+        title: "Claude",
+        sessionPercent: null,
+        weeklyPercent: null,
+      },
+      { driver: "codex", key: "codex", title: "Codex", sessionPercent: null, weeklyPercent: 4 },
     ]);
     expect(label).toBe(
       "Usage: Claude, Session not reported, Weekly not reported; Codex, Session not reported, Weekly 4 percent used. Open details.",
@@ -162,6 +187,7 @@ describe("stripCellBarPercent", () => {
     expect(
       stripCellBarPercent({
         driver: "claudeAgent",
+        key: "claudeAgent",
         title: "Claude",
         sessionPercent: 0,
         weeklyPercent: 100,
@@ -171,7 +197,13 @@ describe("stripCellBarPercent", () => {
 
   it("shows whichever window binds first", () => {
     const cell = (sessionPercent: number | null, weeklyPercent: number | null) =>
-      stripCellBarPercent({ driver: "codex", title: "Codex", sessionPercent, weeklyPercent });
+      stripCellBarPercent({
+        driver: "codex",
+        key: "codex",
+        title: "Codex",
+        sessionPercent,
+        weeklyPercent,
+      });
     expect(cell(88, 12)).toBe(88);
     expect(cell(12, 88)).toBe(88);
     expect(cell(0, 0)).toBe(0);
@@ -187,6 +219,7 @@ describe("stripBindingWindow", () => {
   const cell = (sessionPercent: number | null, weeklyPercent: number | null) =>
     ({
       driver: "claudeAgent" as UsageCardDriver,
+      key: "claudeAgent",
       title: "Claude",
       sessionPercent,
       weeklyPercent,
