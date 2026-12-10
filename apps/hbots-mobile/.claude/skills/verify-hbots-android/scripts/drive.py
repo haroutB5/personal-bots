@@ -1667,9 +1667,12 @@ class Run:
         The throwaway server has no Antigravity runtime, so the new account lists no models and the bot form cannot save a bot onto it;
         the server reads bots from the DB on every check, which is what the remove guard asks. Returns the old JSON."""
         import sqlite3
-        db = f"{self.a.srv}/userdata/statev2.sqlite"
-        if not os.path.realpath(db).startswith(os.path.realpath(self.a.srv) + os.sep) or "/.personal-bots/dev/" in os.path.realpath(db):
-            raise RuntimeError(f"refusing a database outside the throwaway server: {db}")
+        srv = os.path.realpath(self.a.srv)
+        db = f"{srv}/userdata/statev2.sqlite"
+        # Only the throwaway server srv.mjs started (it writes srv.json there), never anything under ~/.personal-bots.
+        if srv.startswith(os.path.realpath(os.path.expanduser("~/.personal-bots")) + os.sep) or "/.personal-bots/" in srv \
+                or not os.path.isfile(f"{srv}/srv.json") or os.path.realpath(db) != db:
+            raise RuntimeError(f"refusing a database that is not the throwaway server's: {db}")
         con = sqlite3.connect(db, timeout=10)
         try:
             row = con.execute("SELECT bot_id, model_selection_json FROM personal_bots WHERE name = ? AND deleted_at IS NULL", (bot,)).fetchone()

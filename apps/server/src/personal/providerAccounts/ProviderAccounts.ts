@@ -22,6 +22,7 @@
 import {
   PersonalBotsError,
   PROVIDER_ACCOUNT_DRIVERS,
+  isAddedProviderAccountId,
   ProviderDriverKind,
   ProviderInstanceId,
   type PersonalBot,
@@ -232,6 +233,9 @@ export const removeAntigravityAccountFiles = Effect.fn("removeAntigravityAccount
   if (isFirstProviderAccount(instanceId, "antigravity")) {
     return yield* refuse("the first account's folder is never deleted.");
   }
+  if (!isAddedProviderAccountId(instanceId, "antigravity")) {
+    return yield* refuse("only accounts added from the phone have their folders deleted.");
+  }
   const own = yield* resolveAntigravityInstanceDirectories(stateDir, instanceId);
   const first = yield* resolveAntigravityInstanceDirectories(
     stateDir,
@@ -379,6 +383,12 @@ export function makeProviderAccounts(deps: ProviderAccountsDeps) {
         message: "The first account can't be removed. Sign out of it instead.",
       });
     }
+    if (!isAddedProviderAccountId(input.instanceId, instance.driver)) {
+      // Made in the desktop settings, maybe with the owner's own sign-in: hbots never deletes it.
+      return yield* new PersonalBotsError({
+        message: "This account was set up on the computer, not here. Remove it there.",
+      });
+    }
     const bots = yield* deps.listBots.pipe(
       Effect.mapError(failWith("Could not check which bots use the account.")),
     );
@@ -403,6 +413,16 @@ export function makeProviderAccounts(deps: ProviderAccountsDeps) {
         {
           instanceId: input.instanceId,
         },
+      );
+      return {};
+    }
+    // A stale full settings write (an older phone or the desktop) can bring the id back while
+    // it stopped; its folders then belong to a live account again.
+    const after = yield* deps.getSettings.pipe(Effect.option);
+    if (after._tag === "None" || Object.hasOwn(after.value.providerInstances, input.instanceId)) {
+      yield* Effect.logWarning(
+        "Removed provider account's folders kept: it is back in settings, or settings could not be read.",
+        { instanceId: input.instanceId },
       );
       return {};
     }

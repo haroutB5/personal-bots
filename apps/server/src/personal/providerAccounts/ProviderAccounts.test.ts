@@ -20,6 +20,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { runMigrations } from "../../persistence/Migrations.ts";
 
 import { resolveAntigravityInstanceDirectories } from "../../provider/antigravityAuthSupport.ts";
+import { isAddedProviderAccountId } from "@t3tools/contracts";
 import {
   makeProviderAccounts,
   providerAccountInstanceId,
@@ -72,7 +73,12 @@ const bot = (
 function harness(
   initial: ServerSettings,
   bots: ReadonlyArray<Bot> = [],
-  options: { readonly stored?: ReadonlyArray<string>; readonly closes?: boolean } = {},
+  options: {
+    readonly stored?: ReadonlyArray<string>;
+    readonly closes?: boolean;
+    /** A stale full settings write brings the id back while it stops. */
+    readonly comesBack?: boolean;
+  } = {},
 ) {
   let settings = initial;
   const mutations: ProviderInstanceMutation[] = [];
@@ -95,6 +101,12 @@ function harness(
     awaitInstanceClosed: (instanceId) =>
       Effect.sync(() => {
         closed.push(instanceId);
+        if (options.comesBack === true) {
+          settings = {
+            ...settings,
+            providerInstances: { ...settings.providerInstances, [instanceId]: account("Back") },
+          };
+        }
         return options.closes ?? true;
       }),
     removeAccountFiles: (instanceId) => Effect.sync(() => void removedFiles.push(instanceId)),
@@ -256,6 +268,44 @@ describe("makeProviderAccounts", () => {
     }),
   );
 
+  it.effect("keeps the folders when the account comes back while it stops", () =>
+    Effect.gen(function* () {
+      const initial = settingsWith({ [FIRST]: account(), [WORK]: account("Gemini work") });
+      const h = harness(initial, [], { comesBack: true });
+      yield* h.accounts.remove({ instanceId: WORK });
+      expect(h.mutations).toEqual([{ operation: "remove", instanceId: WORK }]);
+      expect(h.removedFiles).toEqual([]);
+    }),
+  );
+
+  it.effect("never removes an Antigravity instance made on the computer", () =>
+    Effect.gen(function* () {
+      const desktop = ProviderInstanceId.make("antigravity-desktop");
+      const h = harness(settingsWith({ [FIRST]: account(), [desktop]: account("Desktop") }));
+      expect(yield* failureMessage(h.accounts.remove({ instanceId: desktop }))).toBe(
+        "This account was set up on the computer, not here. Remove it there.",
+      );
+      expect(h.mutations).toEqual([]);
+      expect(h.removedFiles).toEqual([]);
+    }),
+  );
+
+  it("recognises only ids the phone made", () => {
+    expect(isAddedProviderAccountId(WORK, "antigravity")).toBe(true);
+    expect(isAddedProviderAccountId("antigravity-x9ab", "antigravity")).toBe(true);
+    for (const id of [
+      "antigravity",
+      "antigravity-desktop",
+      "antigravity-",
+      "antigravity-Gemini-ab12",
+      "antigravity-work-ab12/..",
+      "codex-work-ab12",
+    ]) {
+      expect(isAddedProviderAccountId(id, "antigravity")).toBe(false);
+    }
+    expect(isAddedProviderAccountId("codex-work-ab12", "codex")).toBe(false);
+  });
+
   it.effect("refuses to remove a provider that is not an account driver", () =>
     Effect.gen(function* () {
       const codex = ProviderInstanceId.make("codex-two");
@@ -331,6 +381,21 @@ describe("removeAntigravityAccountFiles", () => {
 
       expect(yield* fs.exists(work.profile)).toBe(false);
       expect(yield* fs.readFileString(path.join(target, "data"))).toBe("keep");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("refuses folders of an instance the phone did not make", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "hbots-accounts-" });
+      const desktop = ProviderInstanceId.make("antigravity-desktop");
+      const dirs = yield* resolveAntigravityInstanceDirectories(root, desktop);
+      yield* fs.makeDirectory(dirs.profile, { recursive: true });
+      const error = yield* removeAntigravityAccountFiles(root, desktop).pipe(Effect.flip);
+      expect(error.message).toBe(
+        "Account files kept: only accounts added from the phone have their folders deleted.",
+      );
+      expect(yield* fs.exists(dirs.profile)).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

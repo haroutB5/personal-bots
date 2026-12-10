@@ -1,6 +1,7 @@
 import {
   PROVIDER_ACCOUNT_DRIVERS,
   PROVIDER_ACCOUNT_NAME_MAX,
+  isAddedProviderAccountId,
   type PersonalBot,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -24,6 +25,11 @@ export function supportsProviderAccounts(driver: string): boolean {
 /** The first account is the instance named after its driver; it can't be removed. */
 export function isFirstProviderAccount(instanceId: string, driver: string): boolean {
   return instanceId === driver;
+}
+
+/** Only accounts added from the phone can be removed from it (the server refuses the rest). */
+export function isRemovableProviderAccount(instanceId: string, driver: string): boolean {
+  return isAddedProviderAccountId(instanceId, driver);
 }
 
 export interface ProviderAccountRow {

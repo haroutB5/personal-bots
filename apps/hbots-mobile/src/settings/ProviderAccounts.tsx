@@ -8,6 +8,7 @@ import { commandFailureMessage } from "@hbots/personal-client/bots/commandFeedba
 import {
   accountRemovalBlockedText,
   botsBlockingAccountRemoval,
+  isRemovableProviderAccount,
   providerAccountNameProblem,
   providerAccountRows,
   type ProviderAccountRow,
@@ -64,6 +65,7 @@ export function ProviderAccountsSection({
   const rows = providerAccountRows(providers, snapshot.driver, renderNow);
   const current = rows.find((row) => row.instanceId === snapshot.instanceId) ?? null;
   const first = current?.first ?? true;
+  const removable = !first && isRemovableProviderAccount(snapshot.instanceId, snapshot.driver);
 
   const askRemove = () => {
     setError(null);
@@ -126,10 +128,10 @@ export function ProviderAccountsSection({
               setNameSheet("rename");
             }}
             accessibilityLabel="Rename this account"
-            last={first}
+            last={!removable}
           />
         ) : null}
-        {first ? null : (
+        {!removable ? null : (
           <Row
             title="Remove this account"
             hint="Signs it out and deletes its sign-in from your computer. The first account stays."
