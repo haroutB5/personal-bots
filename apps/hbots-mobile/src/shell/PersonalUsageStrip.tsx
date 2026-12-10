@@ -549,7 +549,7 @@ function UsageSheet({
             ) : null}
             {cards.map((card) => (
               <UsageCardView
-                key={card.driver}
+                key={card.instanceId ?? card.driver}
                 native={native}
                 card={card}
                 now={now}
@@ -621,7 +621,7 @@ export function PersonalUsageStrip({
         style={[styles.strip, cells.length === 1 ? styles.stripOne : styles.stripRow]}
       >
         {cells.map((cell: UsageStripCell) => (
-          <View key={cell.driver} style={styles.stripCell}>
+          <View key={cell.key} style={styles.stripCell}>
             <Text style={styles.stripTitle} numberOfLines={1}>
               {cell.title}
             </Text>

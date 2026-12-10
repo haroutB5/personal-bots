@@ -615,6 +615,7 @@ function Shell({ props }: { readonly props: AppShellProps }) {
                 native={props.native}
                 instanceId={route.params.instanceId}
                 onBack={() => navigation.goBack()}
+                onOpenProvider={(instanceId) => navigation.push("Provider", { instanceId })}
               />
             )}
           </Stack.Screen>

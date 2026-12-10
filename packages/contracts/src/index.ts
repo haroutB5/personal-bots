@@ -104,6 +104,7 @@ export * from "./personalLoginRequests.ts";
 export * from "./personalBrowser.ts";
 export * from "./personalDesktop.ts";
 export * from "./personalRoutines.ts";
+export * from "./personalProviderAccounts.ts";
 export * from "./personalMemory.ts";
 export * from "./personalExternalMcp.ts";
 export * from "./personalPush.ts";

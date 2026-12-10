@@ -1,5 +1,6 @@
 import type {
   EnvironmentId,
+  ProviderInstanceConfig,
   ProviderInstanceId,
   ServerSettings,
   ServerSettingsPatch,
@@ -125,6 +126,26 @@ export function createProviderSetupClient<R, ER, P>(
     tag: WS_METHODS.serverUpdateProvider,
   });
 
+  // Extra accounts of one provider (a second Google account for Antigravity). The server
+  // writes the instance list; refresh settings so the accounts list shows the change.
+  const addProviderAccount = createEnvironmentRpcCommand(runtime, {
+    label: "provider:account:add",
+    tag: WS_METHODS.personalProviderAccountsAdd,
+    onSuccess: refreshSettings,
+  });
+
+  const renameProviderAccount = createEnvironmentRpcCommand(runtime, {
+    label: "provider:account:rename",
+    tag: WS_METHODS.personalProviderAccountsRename,
+    onSuccess: refreshSettings,
+  });
+
+  const removeProviderAccount = createEnvironmentRpcCommand(runtime, {
+    label: "provider:account:remove",
+    tag: WS_METHODS.personalProviderAccountsRemove,
+    onSuccess: refreshSettings,
+  });
+
   function useServerSettings(
     environmentId: EnvironmentId | null,
   ): EnvironmentQueryView<ServerSettings> {
@@ -196,6 +217,28 @@ export function createProviderSetupClient<R, ER, P>(
     );
   }
 
+  /**
+   * Saves one provider instance and nothing else. A whole `providerInstances`
+   * patch built from cached settings could drop an account added a moment ago
+   * on another screen; the server applies this upsert to its current list.
+   */
+  function useProviderInstanceWriter(environmentId: EnvironmentId | null) {
+    const write = client.useAtomCommand(updateServerSettings, { reportFailure: false });
+    return useCallback(
+      async (instanceId: ProviderInstanceId, instance: ProviderInstanceConfig) => {
+        if (environmentId === null) return null;
+        return write({
+          environmentId,
+          input: {
+            patch: {},
+            providerInstanceMutation: { operation: "upsert", instanceId, instance },
+          },
+        });
+      },
+      [environmentId, write],
+    );
+  }
+
   return {
     serverSettings,
     providerCatalog,
@@ -213,12 +256,16 @@ export function createProviderSetupClient<R, ER, P>(
     logoutProviderAuth,
     addProviderFromCatalog,
     updateProvider,
+    addProviderAccount,
+    renameProviderAccount,
+    removeProviderAccount,
     useServerSettings,
     useProviderCatalog,
     useProviderInstallFacts,
     useProviderInstallState,
     useProviderAuthState,
     useProviderSettingsWriter,
+    useProviderInstanceWriter,
   };
 }
 

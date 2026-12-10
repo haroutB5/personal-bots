@@ -224,6 +224,18 @@ export function botProviderNames(
 }
 
 function sameProvider(left: EnvironmentThreadShell, right: EnvironmentThreadShell): boolean {
+  // Two accounts of one driver (two Google accounts) share the driver name but not their
+  // limits: when both chats name their instance, that alone decides.
+  const leftInstance = left.session?.providerInstanceId;
+  const rightInstance = right.session?.providerInstanceId;
+  if (
+    typeof leftInstance === "string" &&
+    leftInstance.length > 0 &&
+    typeof rightInstance === "string" &&
+    rightInstance.length > 0
+  ) {
+    return leftInstance === rightInstance;
+  }
   const leftNames = sessionProviderNames(left);
   const rightNames = sessionProviderNames(right);
   // A chat that never named its provider says nothing against it.
@@ -241,9 +253,20 @@ export function isRateLimitStale(
   botShells: ReadonlyArray<EnvironmentThreadShell>,
   endedTaskThreadIds?: ReadonlySet<string>,
   botProviderNames?: ReadonlySet<string>,
+  /** The instance the bot runs on now; a limit on another account of the same driver has passed for it. */
+  botInstanceId?: string,
 ): boolean {
   if (shell.session?.status !== "error") return false;
   if (endedTaskThreadIds?.has(shell.id) === true) return true;
+  const limitedInstance = shell.session.providerInstanceId;
+  if (
+    botInstanceId !== undefined &&
+    typeof limitedInstance === "string" &&
+    limitedInstance.length > 0 &&
+    limitedInstance !== botInstanceId
+  ) {
+    return true;
+  }
   if (botProviderNames !== undefined && botProviderNames.size > 0) {
     const limitedOn = sessionProviderNames(shell);
     // A chat that never named its provider says nothing against it.
@@ -500,7 +523,13 @@ export function buildBotSummaries(input: {
       shells.find(
         (shell) =>
           isThreadRateLimited(shell) &&
-          !isRateLimitStale(shell, busyShells, input.endedTaskThreadIds, providerNames),
+          !isRateLimitStale(
+            shell,
+            busyShells,
+            input.endedTaskThreadIds,
+            providerNames,
+            bot.modelSelection.instanceId,
+          ),
       ) ?? null;
     // Only the newest chat: an old chat whose last reply failed must not pin
     // the bot at "Couldn't reply" after the owner moved on.

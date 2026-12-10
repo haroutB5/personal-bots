@@ -8,9 +8,14 @@ import {
   WS_METHODS,
   WsPersonalRpcGroup,
 } from "@t3tools/contracts";
+import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Random from "effect/Random";
+import * as Schedule from "effect/Schedule";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
@@ -62,6 +67,11 @@ import * as PersonalVoiceCallService from "../voiceCalls/PersonalVoiceCallServic
 import * as PersonalVoiceSampleService from "../voiceCalls/PersonalVoiceSampleService.ts";
 import { listBotThreadIds } from "../personalShellSlim.ts";
 import { makeProviderCatalogAdapter } from "../providerCatalog/ProviderCatalogAdapter.ts";
+import {
+  makeProviderAccounts,
+  removeAntigravityAccountFiles,
+} from "../providerAccounts/ProviderAccounts.ts";
+import * as ServerConfig from "../../config.ts";
 import type { PersonalSessionPrewarmer } from "../sessionPrewarm.ts";
 import { purgePersonalBot } from "../purgePersonalBot.ts";
 import { readThreadFullText } from "../threadTextPreviews.ts";
@@ -133,6 +143,10 @@ export const makePersonalWsHandlers = (deps: PersonalWsHandlerDeps) =>
     const acpRegistry = yield* AcpRegistrySupport.AcpRegistryCatalog;
     const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const serverConfig = yield* ServerConfig.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const pathService = yield* Path.Path;
+    const digest = yield* Digest.Digest;
     const providerCatalog = makeProviderCatalogAdapter({
       searchRegistry: (input) => acpRegistry.search(input),
       prepareRegistryAgent: (input) => acpRegistry.prepare(input),
@@ -146,6 +160,36 @@ export const makePersonalWsHandlers = (deps: PersonalWsHandlerDeps) =>
         }),
       refreshProvider: (instanceId) => providerRegistry.refreshInstance(instanceId),
       testRun: (input) => personalProviderUpdates.testRun(input),
+    });
+    const providerAccounts = makeProviderAccounts({
+      getSettings: serverSettings.getSettings,
+      mutate: (mutation) => serverSettings.updateProviderInstance(mutation),
+      listBots: personalBots.list().pipe(Effect.map((result) => result.bots)),
+      randomSuffix: Effect.gen(function* () {
+        let suffix = "";
+        for (let index = 0; index < 4; index += 1) {
+          suffix += (yield* Random.nextIntBetween(0, 36)).toString(36);
+        }
+        return suffix;
+      }),
+      // The registry closes a removed instance (its sign-in flow, sessions and agy
+      // processes) when it reconciles the settings change; wait for that, at most 15 s.
+      awaitInstanceClosed: (instanceId) =>
+        providerRegistry.getProviders.pipe(
+          Effect.map((providers) =>
+            providers.some((provider) => provider.instanceId === instanceId),
+          ),
+          Effect.flatMap((present) => (present ? Effect.fail("present" as const) : Effect.void)),
+          Effect.retry({ times: 30, schedule: Schedule.spaced(Duration.millis(500)) }),
+          Effect.andThen(Effect.sleep(Duration.seconds(1))),
+          Effect.ignore,
+        ),
+      removeAccountFiles: (instanceId) =>
+        removeAntigravityAccountFiles(serverConfig.stateDir, instanceId).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, pathService),
+          Effect.provideService(Digest.Digest, digest),
+        ),
     });
     return WsPersonalRpcGroup.of({
       [WS_METHODS.personalBotsList]: (input) =>
@@ -452,6 +496,22 @@ export const makePersonalWsHandlers = (deps: PersonalWsHandlerDeps) =>
           {
             "rpc.aggregate": "server",
           },
+        ),
+      [WS_METHODS.personalProviderAccountsAdd]: (input) =>
+        observeRpcEffect(WS_METHODS.personalProviderAccountsAdd, providerAccounts.add(input), {
+          "rpc.aggregate": "provider",
+        }),
+      [WS_METHODS.personalProviderAccountsRename]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.personalProviderAccountsRename,
+          providerAccounts.rename(input),
+          { "rpc.aggregate": "provider" },
+        ),
+      [WS_METHODS.personalProviderAccountsRemove]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.personalProviderAccountsRemove,
+          providerAccounts.remove(input),
+          { "rpc.aggregate": "provider" },
         ),
       [WS_METHODS.providerCatalogList]: (input) =>
         observeRpcEffect(WS_METHODS.providerCatalogList, providerCatalog.list(input), {

@@ -101,6 +101,11 @@ export interface UsageCard {
    * provider; a card with a balance has no session or weekly rows.
    */
   readonly balance: UsageBalanceView | null;
+  /**
+   * The provider instance the card reads. Two Antigravity accounts give two
+   * cards with the same driver, so lists key cards by this, not the driver.
+   */
+  readonly instanceId?: string;
 }
 
 /** The money half of a card: what is left of a prepaid balance. */
@@ -496,87 +501,124 @@ export function selectUsageCards(
 ): readonly UsageCard[] {
   const cards: UsageCard[] = [];
   for (const driver of USAGE_CARD_DRIVERS) {
-    const provider = newestInstance(providers, driver, hidden);
-    if (!provider) continue;
-    const title = USAGE_CARD_TITLES[driver];
-    if (driver === "deepseek") {
-      cards.push(deepSeekCard(provider, title));
-      continue;
-    }
-    const limits = provider.usageLimits;
-    if (limits && limits.unavailable?.reason !== "unsupported" && limits.windows.length > 0) {
-      const failure =
-        limits.refreshFailed !== undefined
-          ? (limits.refreshFailed.message ?? "")
-          : limits.unavailable?.reason === "probeFailed"
-            ? (limits.unavailable.message ?? "")
-            : null;
-      const isAntigravity = driver === "antigravity";
-      const isThirdPartyAntigravity = (w: ServerProviderUsageWindow): boolean => {
-        const id = w.id.toLowerCase();
-        const label = w.label.toLowerCase();
-        return (
-          id.startsWith("3p-") ||
-          id.includes("claude") ||
-          id.includes("gpt") ||
-          label.includes("claude") ||
-          label.includes("gpt")
-        );
-      };
-      const stripWindows = isAntigravity
-        ? limits.windows.filter((w) => !isThirdPartyAntigravity(w))
-        : limits.windows;
-      const weeklies = pickWeeklies(stripWindows, now);
-      const orderedWeeklies = isAntigravity
-        ? [...weeklies].sort((a, b) =>
-            b.usedPercent !== a.usedPercent
-              ? b.usedPercent - a.usedPercent
-              : a.id === "gemini-weekly"
-                ? -1
-                : b.id === "gemini-weekly"
-                  ? 1
-                  : 0,
-          )
-        : weeklies;
+    // Antigravity can have several Google accounts, each with its own limits: one card each.
+    // Other drivers keep one card, from the newest reading.
+    const instances =
+      driver === "antigravity"
+        ? accountInstances(providers, driver, hidden)
+        : [newestInstance(providers, driver, hidden)].filter(
+            (provider): provider is ServerProvider => provider !== null,
+          );
+    for (const provider of instances) {
+      const title =
+        instances.length > 1 && provider.instanceId !== driver
+          ? (provider.displayName ?? provider.instanceId)
+          : USAGE_CARD_TITLES[driver];
+      if (driver === "deepseek") {
+        cards.push(deepSeekCard(provider, title));
+        continue;
+      }
+      const limits = provider.usageLimits;
+      if (limits && limits.unavailable?.reason !== "unsupported" && limits.windows.length > 0) {
+        const failure =
+          limits.refreshFailed !== undefined
+            ? (limits.refreshFailed.message ?? "")
+            : limits.unavailable?.reason === "probeFailed"
+              ? (limits.unavailable.message ?? "")
+              : null;
+        const isAntigravity = driver === "antigravity";
+        const isThirdPartyAntigravity = (w: ServerProviderUsageWindow): boolean => {
+          const id = w.id.toLowerCase();
+          const label = w.label.toLowerCase();
+          return (
+            id.startsWith("3p-") ||
+            id.includes("claude") ||
+            id.includes("gpt") ||
+            label.includes("claude") ||
+            label.includes("gpt")
+          );
+        };
+        const stripWindows = isAntigravity
+          ? limits.windows.filter((w) => !isThirdPartyAntigravity(w))
+          : limits.windows;
+        const weeklies = pickWeeklies(stripWindows, now);
+        const orderedWeeklies = isAntigravity
+          ? [...weeklies].sort((a, b) =>
+              b.usedPercent !== a.usedPercent
+                ? b.usedPercent - a.usedPercent
+                : a.id === "gemini-weekly"
+                  ? -1
+                  : b.id === "gemini-weekly"
+                    ? 1
+                    : 0,
+            )
+          : weeklies;
 
+        cards.push({
+          driver,
+          title,
+          plan: provider.auth.label,
+          status: "ready",
+          notice: null,
+          refreshFailure: failure,
+          resetSinceReading: usageResetSinceReading(limits, now),
+          session: pickSession(stripWindows, now),
+          weeklies: orderedWeeklies,
+          windows: limits.windows.map((w) => toRow(w, now)),
+          checkedAt: parseCheckedAt(limits.checkedAt),
+          resetCredits: limits.resetCredits
+            ? { credits: limits.resetCredits, input: { instanceId: provider.instanceId } }
+            : null,
+          balance: null,
+          instanceId: provider.instanceId,
+        });
+        continue;
+      }
+      const notice = placeholderNotice(provider, title);
+      const final =
+        limits?.unavailable?.reason === "unsupported" || provider.auth.status === "unauthenticated";
       cards.push({
         driver,
         title,
         plan: provider.auth.label,
-        status: "ready",
-        notice: null,
-        refreshFailure: failure,
-        resetSinceReading: usageResetSinceReading(limits, now),
-        session: pickSession(stripWindows, now),
-        weeklies: orderedWeeklies,
-        windows: limits.windows.map((w) => toRow(w, now)),
-        checkedAt: parseCheckedAt(limits.checkedAt),
-        resetCredits: limits.resetCredits
-          ? { credits: limits.resetCredits, input: { instanceId: provider.instanceId } }
-          : null,
+        status: final ? "unavailable" : "not-reported",
+        notice,
+        refreshFailure: null,
+        session: null,
+        weeklies: [],
+        windows: [],
+        checkedAt: parseCheckedAt(limits?.checkedAt),
+        resetCredits: null,
         balance: null,
+        instanceId: provider.instanceId,
       });
-      continue;
     }
-    const notice = placeholderNotice(provider, title);
-    const final =
-      limits?.unavailable?.reason === "unsupported" || provider.auth.status === "unauthenticated";
-    cards.push({
-      driver,
-      title,
-      plan: provider.auth.label,
-      status: final ? "unavailable" : "not-reported",
-      notice,
-      refreshFailure: null,
-      session: null,
-      weeklies: [],
-      windows: [],
-      checkedAt: parseCheckedAt(limits?.checkedAt),
-      resetCredits: null,
-      balance: null,
-    });
   }
   return cards;
+}
+
+/**
+ * Every shown instance of a driver that can have several accounts: the first
+ * account (instance id = driver id) first, then the others by name.
+ */
+function accountInstances(
+  providers: ReadonlyArray<ServerProvider>,
+  driver: UsageCardDriver,
+  hidden: ReadonlySet<string>,
+): ServerProvider[] {
+  return providers
+    .filter(
+      (provider) =>
+        provider.driver === driver &&
+        provider.enabled &&
+        provider.installed &&
+        !hidden.has(provider.instanceId),
+    )
+    .sort((a, b) => {
+      if (a.instanceId === driver) return -1;
+      if (b.instanceId === driver) return 1;
+      return (a.displayName ?? a.instanceId).localeCompare(b.displayName ?? b.instanceId);
+    });
 }
 
 /**

@@ -1,7 +1,7 @@
 import type {
   EnvironmentId,
   ProviderInstanceConfig,
-  ServerSettingsPatch,
+  ProviderInstanceId,
   ServerProvider,
 } from "@t3tools/contracts";
 import { commandFailureMessage } from "@hbots/personal-client/bots/commandFeedback";
@@ -12,6 +12,10 @@ import {
   withProviderApiKey,
   withoutProviderApiKey,
 } from "@hbots/personal-client/settings/providerApiKeys";
+import {
+  isFirstProviderAccount,
+  supportsProviderAccounts,
+} from "@hbots/personal-client/settings/providerAccounts";
 import { botsUsingProvider } from "@hbots/personal-client/settings/providerRows";
 import { useState } from "react";
 import { ActivityIndicator, Linking, StyleSheet, Text, View } from "react-native";
@@ -40,6 +44,7 @@ import {
   providerTestLine,
   versionLine,
 } from "./providerScreenModel";
+import { ProviderAccountsSection, ProviderSignInCard } from "./ProviderAccounts";
 import { InstallConfirmSheet, ProviderConfirmSheet, RemapSheet } from "./ProviderSheets";
 
 type SheetKind = "install" | "remove" | "signOut" | "turnOff" | "remap" | null;
@@ -48,10 +53,13 @@ export function ProviderScreen({
   native,
   instanceId,
   onBack,
+  onOpenProvider,
 }: {
   readonly native: NativePersonal;
   readonly instanceId: string;
   readonly onBack: () => void;
+  /** Opens another provider instance's page (another account of the same provider). */
+  readonly onOpenProvider?: (instanceId: string) => void;
 }) {
   const environmentId = native.environmentId as EnvironmentId;
   const providers = native.useProviders();
@@ -59,7 +67,7 @@ export function ProviderScreen({
   const bots = native.bots.usePersonalBotsList(environmentId);
   const settings = native.providers.useServerSettings(environmentId);
   const install = native.providers.useProviderInstallState(environmentId, instanceId as never);
-  const writeSettings = native.providers.useProviderSettingsWriter(environmentId);
+  const writeProviderInstance = native.providers.useProviderInstanceWriter(environmentId);
   const startInstall = native.client.useAtomCommand(native.providers.startProviderInstall, {
     reportFailure: false,
   });
@@ -111,6 +119,7 @@ export function ProviderScreen({
     );
   }
 
+  const hasAccounts = supportsProviderAccounts(snapshot.driver);
   const model = providerScreenModel({
     snapshot,
     bots: bots.data?.bots ?? [],
@@ -139,13 +148,12 @@ export function ProviderScreen({
   };
 
   const writeInstance = async (next: ProviderInstanceConfig): Promise<string | null> => {
-    const patch: ServerSettingsPatch = {
-      providerInstances: {
-        ...settings.data?.providerInstances,
-        [instanceId]: { ...next, driver: snapshot.driver },
-      },
-    };
-    const result = await writeSettings(patch);
+    // Keep the saved fields this screen doesn't edit (an account's name, for one).
+    const result = await writeProviderInstance(instanceId as ProviderInstanceId, {
+      ...instance,
+      ...next,
+      driver: snapshot.driver,
+    });
     return result === null
       ? "Not connected to your computer."
       : commandFailureMessage(result, "Couldn't save the provider setting.");
@@ -197,9 +205,11 @@ export function ProviderScreen({
             `Couldn't start ${model.label} sign-in.`,
             () =>
               setNotice(
-                model.canTest
-                  ? "Sign-in is open. Finish it on your laptop, then tap Test."
-                  : "Sign-in is open. Finish it on your laptop.",
+                hasAccounts
+                  ? "Sign-in is open. Follow the steps under Google sign-in."
+                  : model.canTest
+                    ? "Sign-in is open. Finish it on your laptop, then tap Test."
+                    : "Sign-in is open. Finish it on your laptop.",
               ),
           ).then((failure) => {
             if (failure !== null) return;
@@ -362,6 +372,15 @@ export function ProviderScreen({
   };
 
   const shownModels = modelsShown(snapshot.models, expanded);
+  // Removing the runtime would stop every account; only the first account's page offers it.
+  const canRemoveRuntime =
+    snapshot.setup?.canRemove === true &&
+    (!hasAccounts || isFirstProviderAccount(instanceId, snapshot.driver));
+  const otherAccounts = hasAccounts
+    ? providers.filter(
+        (candidate) => candidate.driver === snapshot.driver && candidate.instanceId !== instanceId,
+      ).length
+    : 0;
   const users = botsUsingProvider(instanceId, bots.data?.bots ?? []);
 
   return (
@@ -412,6 +431,10 @@ export function ProviderScreen({
         {notice === null ? null : <Notice tone="success">{notice}</Notice>}
         {error === null ? null : <Notice tone="danger">{error}</Notice>}
       </Section>
+
+      {hasAccounts ? (
+        <ProviderSignInCard native={native} instanceId={instanceId} label={model.label} />
+      ) : null}
 
       {model.installed ? null : (
         <Section label="Before installing">
@@ -507,6 +530,16 @@ export function ProviderScreen({
         </Section>
       )}
 
+      {hasAccounts && onOpenProvider !== undefined ? (
+        <ProviderAccountsSection
+          native={native}
+          snapshot={snapshot}
+          hasSavedConfig={instance !== null}
+          onOpenAccount={onOpenProvider}
+          onRemoved={onBack}
+        />
+      ) : null}
+
       {model.installed && model.canTest ? (
         <Section label="Test">
           <Row
@@ -588,11 +621,15 @@ export function ProviderScreen({
         <Row title="Source" value={providerSourceLine(snapshot)} last />
       </Section>
 
-      {snapshot.setup?.canRemove === true ? (
+      {canRemoveRuntime ? (
         <Section label="Remove">
           <Row
             title={`Remove ${model.label}`}
-            hint="Deletes it from your laptop. Bots that use it stop until you pick another model."
+            hint={
+              otherAccounts > 0
+                ? "Deletes it from your laptop. Every account stops, and bots that use them stop until you pick another model."
+                : "Deletes it from your laptop. Bots that use it stop until you pick another model."
+            }
             onPress={() => setSheet("remove")}
             last
           />

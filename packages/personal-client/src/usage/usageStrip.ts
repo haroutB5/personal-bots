@@ -8,6 +8,8 @@ import type { UsageCard, UsageCardDriver } from "./usagePresentation.ts";
  */
 export interface UsageStripCell {
   readonly driver: UsageCardDriver;
+  /** The instance the cell reads; unique where the driver is not (two Google accounts). */
+  readonly key: string;
   readonly title: string;
   readonly sessionPercent: number | null;
   readonly weeklyPercent: number | null;
@@ -23,6 +25,7 @@ export function selectUsageStripCells(cards: ReadonlyArray<UsageCard>): readonly
     .filter((card) => card.driver !== "deepseek")
     .map((card) => ({
       driver: card.driver,
+      key: card.instanceId ?? card.driver,
       title: card.title,
       sessionPercent: card.status === "ready" ? (card.session?.usedPercent ?? null) : null,
       weeklyPercent: card.status === "ready" ? (card.weeklies[0]?.usedPercent ?? null) : null,

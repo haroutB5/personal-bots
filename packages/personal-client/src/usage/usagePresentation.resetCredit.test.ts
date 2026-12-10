@@ -168,7 +168,57 @@ describe("selectUsageCards Antigravity", () => {
     } as never;
     const cards = selectUsageCards([provider], Date.parse("2026-11-20T18:15:00.000Z"));
     expect(selectUsageStripCells(cards)).toEqual([
-      { driver: "antigravity", title: "Antigravity", sessionPercent: 12, weeklyPercent: 4 },
+      {
+        driver: "antigravity",
+        key: "antigravity",
+        title: "Antigravity",
+        sessionPercent: 12,
+        weeklyPercent: 4,
+      },
     ]);
+
+    // A second Google account gets its own card under its own name, after the first;
+    // a hidden or switched-off account gets none.
+    const second = {
+      ...(provider as object),
+      instanceId: ProviderInstanceId.make("antigravity-gemini-work-ab12"),
+      displayName: "Gemini work",
+      usageLimits: {
+        checkedAt: "2026-11-20T18:14:58.000Z",
+        windows: [
+          { id: "gemini-5h", label: "Gemini · 5-hour", kind: "session", usedPercent: 70 },
+          { id: "gemini-weekly", label: "Gemini · Weekly", kind: "weekly", usedPercent: 30 },
+        ],
+      },
+    } as never;
+    const off = {
+      ...(provider as object),
+      instanceId: ProviderInstanceId.make("antigravity-old-cd34"),
+      displayName: "Old",
+      enabled: false,
+    } as never;
+    const both = selectUsageCards([second, off, provider], Date.parse("2026-11-20T18:15:00.000Z"));
+    expect(selectUsageStripCells(both)).toEqual([
+      {
+        driver: "antigravity",
+        key: "antigravity",
+        title: "Antigravity",
+        sessionPercent: 12,
+        weeklyPercent: 4,
+      },
+      {
+        driver: "antigravity",
+        key: "antigravity-gemini-work-ab12",
+        title: "Gemini work",
+        sessionPercent: 70,
+        weeklyPercent: 30,
+      },
+    ]);
+    const hidden = selectUsageCards(
+      [second, provider],
+      Date.parse("2026-11-20T18:15:00.000Z"),
+      new Set(["antigravity-gemini-work-ab12"]),
+    );
+    expect(hidden.map((card) => card.instanceId)).toEqual(["antigravity"]);
   });
 });

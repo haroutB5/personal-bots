@@ -15,6 +15,12 @@ import {
 import { ProviderSetupError, ProviderTestRunInput } from "./providerSetup.ts";
 import { ServerSettings } from "./settings.ts";
 import {
+  PersonalProviderAccountAddInput,
+  PersonalProviderAccountAddResult,
+  PersonalProviderAccountRemoveInput,
+  PersonalProviderAccountRenameInput,
+} from "./personalProviderAccounts.ts";
+import {
   PersonalBotsError,
   PersonalBot,
   PersonalBotArchiveThreadInput,
@@ -415,6 +421,23 @@ const WsPersonalBotsSetProfileRpc = Rpc.make(WS_METHODS.personalBotsSetProfile, 
 // "Check again" on a provider row: refresh it and re-run the bots' test message.
 const WsPersonalBotsRecheckProviderRpc = Rpc.make(WS_METHODS.personalBotsRecheckProvider, {
   payload: Schema.Struct({ instanceId: ProviderInstanceId }),
+  success: Schema.Struct({}),
+  error: PersonalBotsRpcError,
+});
+// Extra provider accounts (a second Google account for Antigravity), owner only.
+const WsPersonalProviderAccountsAddRpc = Rpc.make(WS_METHODS.personalProviderAccountsAdd, {
+  payload: PersonalProviderAccountAddInput,
+  success: PersonalProviderAccountAddResult,
+  error: PersonalBotsRpcError,
+});
+const WsPersonalProviderAccountsRenameRpc = Rpc.make(WS_METHODS.personalProviderAccountsRename, {
+  payload: PersonalProviderAccountRenameInput,
+  success: Schema.Struct({}),
+  error: PersonalBotsRpcError,
+});
+// Refused while any bot or setting uses the account, and always for the first account.
+const WsPersonalProviderAccountsRemoveRpc = Rpc.make(WS_METHODS.personalProviderAccountsRemove, {
+  payload: PersonalProviderAccountRemoveInput,
   success: Schema.Struct({}),
   error: PersonalBotsRpcError,
 });
@@ -1207,6 +1230,9 @@ export const WsPersonalRpcGroup = RpcGroup.make(
   WsPersonalBotsSetProfileRpc,
   WsPersonalBotsListFilesRpc,
   WsPersonalBotsRecheckProviderRpc,
+  WsPersonalProviderAccountsAddRpc,
+  WsPersonalProviderAccountsRenameRpc,
+  WsPersonalProviderAccountsRemoveRpc,
   WsPersonalBotsListRemovedRpc,
   WsPersonalBotsRestoreRpc,
   WsPersonalVoiceCallsStartRpc,

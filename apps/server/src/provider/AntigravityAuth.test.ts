@@ -60,6 +60,7 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
     readonly supportsLogout?: boolean;
     readonly beforeInitialize?: Effect.Effect<void>;
     readonly forwardCallback?: Effect.Effect<void, ProviderSetupError>;
+    readonly instanceId?: ProviderInstanceId;
   } = {},
 ) {
   const authenticated = yield* Deferred.make<void, AcpErrors.AcpError>();
@@ -73,7 +74,7 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
   let forwarded = 0;
   let catalog = ["previous-account-model"];
   const auth = yield* makeAntigravityAuth({
-    instanceId,
+    instanceId: options.instanceId ?? instanceId,
     makeRuntime: (input) =>
       Effect.gen(function* () {
         receiveAuthorizationUrl = input.onAuthorizationUrl;
@@ -416,6 +417,45 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
       assert.equal(harness.forwarded(), 0);
       assert.equal((yield* phase(harness.auth, "waiting")).authorizationUrl, authorizationUrl);
       yield* harness.auth.controller.cancel(owner, state.flowId!);
+    }),
+  );
+
+  it.effect("keeps two accounts' concurrent sign-ins apart", () =>
+    Effect.gen(function* () {
+      const secondUrl = authorizationUrl
+        .replace("51234", "51299")
+        .replace("test-state", "second-state");
+      const secondCallback = "http://127.0.0.1:51299/?state=second-state&code=second-code";
+      const first = yield* makeHarness();
+      const second = yield* makeHarness({
+        instanceId: ProviderInstanceId.make("antigravity-gemini-work-ab12"),
+        authorizationUrls: [secondUrl],
+      });
+      const firstState = yield* first.auth.controller.start(owner);
+      const secondState = yield* second.auth.controller.start(owner);
+      assert.equal((yield* phase(first.auth, "waiting")).authorizationUrl, authorizationUrl);
+      assert.equal((yield* phase(second.auth, "waiting")).authorizationUrl, secondUrl);
+
+      // Each account's sign-in only takes the redirect its own Google page produced.
+      const crossed = yield* first.auth.controller
+        .complete(owner, { flowId: firstState.flowId!, callbackUrl: secondCallback })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(crossed));
+      const crossedBack = yield* second.auth.controller
+        .complete(owner, { flowId: secondState.flowId!, callbackUrl })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(crossedBack));
+      assert.equal(first.forwarded() + second.forwarded(), 0);
+
+      yield* second.auth.controller.complete(owner, {
+        flowId: secondState.flowId!,
+        callbackUrl: secondCallback,
+      });
+      assert.equal(second.forwarded(), 1);
+      assert.equal(first.forwarded(), 0);
+      assert.equal((yield* phase(first.auth, "waiting")).authorizationUrl, authorizationUrl);
+      yield* first.auth.controller.cancel(owner, firstState.flowId!);
+      yield* second.auth.controller.cancel(owner, secondState.flowId!);
     }),
   );
 

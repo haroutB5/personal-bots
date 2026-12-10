@@ -473,6 +473,10 @@
       "types": "./src/lists/bulkSelection.ts",
       "import": "./src/lists/bulkSelection.ts"
     },
+    "./settings/providerAccounts": {
+      "types": "./src/settings/providerAccounts.ts",
+      "import": "./src/settings/providerAccounts.ts"
+    },
     "./settings/providerRows": {
       "types": "./src/settings/providerRows.ts",
       "import": "./src/settings/providerRows.ts"
