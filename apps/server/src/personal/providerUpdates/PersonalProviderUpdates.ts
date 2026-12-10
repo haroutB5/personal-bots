@@ -967,19 +967,26 @@ export const makeWith = (
      * have, so this update reached its bots too). Null when no bot uses the
      * runtime at all. The provider's default model is never used: a
      * just-added account no bot uses yet was tested on it before it was
-     * signed in, and rolled back for that.
+     * signed in, and rolled back for that. "held" when the accounts bots use
+     * are signed out or off: the test waits for one of them.
      */
     const testTargetFor = (provider: ServerProvider, bots: ReadonlyArray<PersonalBot>) =>
       Effect.gen(function* () {
         const own = botModelsFor(bots, provider.instanceId);
         if (own.length > 0) return { target: provider, models: own };
+        let held = false;
         for (const sibling of yield* deps.getProviders) {
           if (sibling.instanceId === provider.instanceId) continue;
           if (sibling.driver !== provider.driver || sibling.version !== provider.version) continue;
           const models = botModelsFor(bots, sibling.instanceId);
-          if (models.length > 0) return { target: sibling, models };
+          if (models.length === 0) continue;
+          if (!sibling.enabled || !sibling.installed || sibling.auth.status === "unauthenticated") {
+            held = true;
+            continue;
+          }
+          return { target: sibling, models };
         }
-        return null;
+        return held ? ("held" as const) : null;
       });
 
     /**
@@ -1000,6 +1007,10 @@ export const makeWith = (
         }
         const chosen = yield* testTargetFor(provider, bots);
         if (chosen === null) return UNTESTED;
+        // A signed-out account's test can only fail with "sign in": it waits instead.
+        if (chosen === "held" || chosen.target.auth.status === "unauthenticated") {
+          return SIGN_IN_DEFERRED;
+        }
         const { target, models } = chosen;
         const instanceId = target.instanceId;
         // A snapshot change may already have queued the same test; wait for
@@ -1362,6 +1373,17 @@ export const makeWith = (
           provider.auth.status !== "unauthenticated"
         ) {
           yield* finishInterruptedUpdate(provider, record, bots);
+          return;
+        }
+        // Signed out with an update installed: hold it as it is. Neither "did not
+        // finish" nor a test that can only fail with "sign in" would be true.
+        if (
+          provider.auth.status === "unauthenticated" &&
+          provider.version !== null &&
+          ((record?.status === "updating" && provider.version !== record.fromVersion) ||
+            (record?.status === "failed" && provider.version === record.toVersion))
+        ) {
+          yield* project(autoUpdateBlockReason(provider));
           return;
         }
         const blockReason = autoUpdateBlockReason(provider);

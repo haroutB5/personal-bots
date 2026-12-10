@@ -16,7 +16,12 @@ import {
   applyAntigravityAcpModelSelection,
 } from "../provider/acp/AntigravityAcpSupport.ts";
 import { removeAntigravitySessionFiles } from "../provider/acp/AntigravitySessionFiles.ts";
-import { antigravityLimitInText } from "../provider/acp/AntigravityTurnOutcome.ts";
+import {
+  ANTIGRAVITY_NO_PLAN_MESSAGE,
+  ANTIGRAVITY_VERIFY_MESSAGE,
+  antigravityAccountIssueInText,
+  antigravityLimitInText,
+} from "../provider/acp/AntigravityTurnOutcome.ts";
 import {
   ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
   isAntigravitySignInRequiredError,
@@ -71,6 +76,10 @@ export interface AntigravityTextGenerationOptions {
     stop: Effect.Effect<void>,
     task: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E | ProviderSetupError, R | Scope.Scope>;
+  /** Shares what the session advertised (models, sign-in) with the provider, as a bot turn does. */
+  readonly onSessionStarted?: (
+    started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+  ) => Effect.Effect<void>;
 }
 
 /** Global hooks and MCP servers can run before a helper can deny a tool request. */
@@ -251,6 +260,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
           return yield* Effect.gen(function* () {
             const started = yield* runtime.start();
             sessionId = started.sessionId;
+            if (options.onSessionStarted !== undefined) yield* options.onSessionStarted(started);
             if (!isNativeSessionId(sessionId)) {
               return yield* new TextGenerationError({
                 operation,
@@ -353,11 +363,21 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
           // test after an update waits for the reset instead of calling it broken.
           Effect.mapError((error) => {
             const limit = antigravityLimitInText(rawResult);
-            return limit === null
+            if (limit !== null) {
+              return new TextGenerationError({
+                operation,
+                detail: limit === "quota" ? QUOTA_DETAIL : RATE_LIMIT_DETAIL,
+              });
+            }
+            const account = antigravityAccountIssueInText(rawResult);
+            return account === null
               ? error
               : new TextGenerationError({
                   operation,
-                  detail: limit === "quota" ? QUOTA_DETAIL : RATE_LIMIT_DETAIL,
+                  detail:
+                    account === "no_plan"
+                      ? ANTIGRAVITY_NO_PLAN_MESSAGE
+                      : ANTIGRAVITY_VERIFY_MESSAGE,
                 });
           }),
         );

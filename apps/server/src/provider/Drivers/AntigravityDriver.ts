@@ -22,6 +22,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { HttpClient } from "effect/http";
 import * as AcpErrors from "effect-acp/errors";
@@ -32,6 +33,7 @@ import {
   makeAntigravityTextGeneration,
 } from "../../textGeneration/AntigravityTextGeneration.ts";
 import { makeAntigravityAuth, type AntigravityAuth } from "../AntigravityAuth.ts";
+import type { AntigravityLoginProcess } from "../antigravityLogin.ts";
 import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import * as AntigravityUsage from "./AntigravityUsage.ts";
 import {
@@ -39,6 +41,7 @@ import {
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
+  buildAntigravityLoginSpawnInput,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
@@ -212,13 +215,8 @@ export const AntigravityDriver: ProviderDriver<
         Effect.map((catalog) => stampIdentity(ModelCatalog.applyModelCatalog(draft, catalog))),
       );
 
-    const makeRuntime = Effect.fn("AntigravityDriver.makeRuntime")(function* (
-      input: AntigravityAdapterV2RuntimeInput,
-    ): Effect.fn.Return<
-      AcpSessionRuntime.AcpSessionRuntime["Service"],
-      AcpErrors.AcpError | ProviderSetupError,
-      Scope.Scope
-    > {
+    // The binary, the profile and a temp directory of its own, for any child of this account.
+    const prepareLaunch = Effect.fn("AntigravityDriver.prepareLaunch")(function* () {
       if (authConfigIssue !== null) {
         return yield* new ProviderSetupError({
           instanceId,
@@ -282,6 +280,17 @@ export const AntigravityDriver: ProviderDriver<
               ),
             ),
       );
+      return { executable, profile, runtimeTempDirectory };
+    });
+
+    const makeRuntime = Effect.fn("AntigravityDriver.makeRuntime")(function* (
+      input: AntigravityAdapterV2RuntimeInput,
+    ): Effect.fn.Return<
+      AcpSessionRuntime.AcpSessionRuntime["Service"],
+      AcpErrors.AcpError | ProviderSetupError,
+      Scope.Scope
+    > {
+      const { executable, profile, runtimeTempDirectory } = yield* prepareLaunch();
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
       const { processEnvironment: threadEnvironment, ...runtimeInput } = input;
@@ -400,6 +409,50 @@ export const AntigravityDriver: ProviderDriver<
       yield* runtime.drainEvents;
     }, Effect.scoped);
 
+    // The agy CLI takes Google sign-in only through `acp --login` while it believes it runs over SSH.
+    const startLogin = Effect.fn("AntigravityDriver.startLogin")(function* () {
+      const { executable, profile, runtimeTempDirectory } = yield* prepareLaunch();
+      if (executable.harnessPath !== null) return null;
+      const spawn = buildAntigravityLoginSpawnInput({
+        executablePath: executable.executablePath,
+        profile,
+        cwd: runtimeTempDirectory,
+        baseEnv: processEnvironment,
+        auth,
+        runtimeTempDirectory,
+      });
+      const child = yield* spawner
+        .spawn(
+          ChildProcess.make(spawn.command, [...spawn.args], {
+            cwd: spawn.cwd,
+            env: spawn.env,
+            extendEnv: false,
+            shell: false,
+            forceKillAfter: "2 seconds",
+          }),
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderSetupError({
+                instanceId,
+                operation: "start",
+                detail: "Could not start Antigravity sign-in.",
+                cause,
+              }),
+          ),
+        );
+      return {
+        output: Stream.merge(
+          child.stdout.pipe(Stream.decodeText),
+          child.stderr.pipe(Stream.decodeText),
+        ),
+        answer: (text: string) =>
+          Stream.run(Stream.encodeText(Stream.make(`${text}\n`)), child.stdin),
+        exitCode: child.exitCode.pipe(Effect.map(Number)),
+      } satisfies AntigravityLoginProcess;
+    });
+
     const authFlow: AntigravityAuth = yield* makeAntigravityAuth({
       instanceId,
       makeRuntime: makeDisposableRuntime,
@@ -410,6 +463,7 @@ export const AntigravityDriver: ProviderDriver<
         ),
       onSignedOut: Effect.suspend(() => provider.onSignedOut),
       usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
+      ...(auth.authMethod === "oauth-personal" ? { startLogin: startLogin() } : {}),
     });
 
     // The probe must not spawn. The agent is a PyInstaller one-file bundle
@@ -647,6 +701,9 @@ export const AntigravityDriver: ProviderDriver<
           cwd,
           mcpServers: [],
         }),
+      // A test message's session sees a model list a plan change has grown, like a bot turn.
+      onSessionStarted: (started) =>
+        provider.onSessionStarted(started).pipe(Effect.andThen(authFlow.onSignedInElsewhere)),
     });
 
     const refreshModels = Effect.fn("AntigravityDriver.refreshModels")(

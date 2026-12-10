@@ -13,7 +13,7 @@ import {
   providerAccountRows,
   type ProviderAccountRow,
 } from "@hbots/personal-client/settings/providerAccounts";
-import { checkPastedAddress } from "@hbots/personal-client/settings/signInAddress";
+import { checkPastedAddress, landingOf } from "@hbots/personal-client/settings/signInAddress";
 import * as Clipboard from "expo-clipboard";
 import { useEffect, useState } from "react";
 import { Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
@@ -320,10 +320,9 @@ function AccountNameSheet({
 }
 
 /**
- * Finishing a Google sign-in from the phone. Google sends the browser back to
- * the laptop's own address (http://127.0.0.1:…), which a phone can't open, so
- * the owner copies that address from the browser's address bar and pastes it
- * here; the server hands it to this account's own sign-in only.
+ * Finishing a Google sign-in from the phone. Google lands either on the laptop's
+ * own address (http://127.0.0.1:…), which a phone can't open, or on a page that
+ * shows a code (Antigravity); the owner pastes that address or code here.
  */
 export function ProviderSignInCard({
   native,
@@ -371,6 +370,7 @@ export function ProviderSignInCard({
   }
   const flowId = state.flowId;
   const authorizationUrl = state.authorizationUrl;
+  const landsOnPage = landingOf(authorizationUrl)?.kind === "page";
 
   const finish = async () => {
     const check = checkPastedAddress(pasted, authorizationUrl);
@@ -396,7 +396,9 @@ export function ProviderSignInCard({
   return (
     <Section label="Google sign-in">
       <SectionNote>
-        {`1. Open the sign-in page and choose the Google account for ${label}.\n2. When the browser says the page can't be reached, copy the whole address from its address bar.\n3. Paste it here and tap Finish.`}
+        {landsOnPage
+          ? `1. Open the sign-in page and choose the Google account for ${label}.\n2. Copy the code the next page shows (or the whole address from its address bar).\n3. Paste it here and tap Finish.`
+          : `1. Open the sign-in page and choose the Google account for ${label}.\n2. When the browser says the page can't be reached, copy the whole address from its address bar.\n3. Paste it here and tap Finish.`}
       </SectionNote>
       <View style={styles.signInButtons}>
         <PrimaryButton
@@ -411,14 +413,14 @@ export function ProviderSignInCard({
         />
       </View>
       <Field
-        label="Address after sign-in"
+        label={landsOnPage ? "Code or address after sign-in" : "Address after sign-in"}
         value={pasted}
         onChangeText={(next) => {
           setPasted(next);
           setError(null);
         }}
-        placeholder="http://127.0.0.1:…"
-        keyboardType="url"
+        placeholder={landsOnPage ? "4/0A… or https://…" : "http://127.0.0.1:…"}
+        keyboardType={landsOnPage ? "default" : "url"}
         autoCapitalize="none"
         autoComplete="off"
         error={error}

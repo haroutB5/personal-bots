@@ -24,19 +24,79 @@ export function redirectPortOf(authorizationUrl: string | null): string | null {
   }
 }
 
+/**
+ * Where Google lands after sign-in: this laptop's loopback (the browser shows "can't be
+ * reached"), or a web page (Antigravity's `acp --login` lands on antigravity.google and
+ * shows the code). Null when the link says neither.
+ */
+export function landingOf(
+  authorizationUrl: string | null,
+): { readonly kind: "loopback" } | { readonly kind: "page"; readonly url: URL } | null {
+  if (authorizationUrl === null) return null;
+  try {
+    const redirect = new URL(authorizationUrl).searchParams.get("redirect_uri");
+    if (redirect === null) return null;
+    const url = new URL(redirect);
+    if (LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) return { kind: "loopback" };
+    return url.protocol === "https:" ? { kind: "page", url } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A Google authorization code as the landing page shows it, e.g. `4/0Ab…`. */
+const BARE_CODE = /^[A-Za-z0-9/_.~+-]{10,2048}$/;
+
+const PASTE_CODE_MESSAGE =
+  "Paste the code the page shows after Google, or the whole address from the browser's address bar.";
+
+function checkLandingPage(text: string, landing: URL): PastedAddressCheck {
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(text)) {
+    return BARE_CODE.test(text)
+      ? { ok: true, address: text }
+      : { ok: false, kind: "notAnAddress", message: PASTE_CODE_MESSAGE };
+  }
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return { ok: false, kind: "notAnAddress", message: PASTE_CODE_MESSAGE };
+  }
+  if (url.origin !== landing.origin || url.pathname !== landing.pathname) {
+    return {
+      ok: false,
+      kind: "signInPage",
+      message: `That's not the page Google lands on. Paste the code it shows, or its address (it starts with ${landing.origin}${landing.pathname}).`,
+    };
+  }
+  if (url.searchParams.get("error") === "access_denied") {
+    return {
+      ok: false,
+      kind: "denied",
+      message: "Google says you said no. Start again to try once more.",
+    };
+  }
+  if (!url.searchParams.has("code") && !url.searchParams.has("error")) {
+    return { ok: false, kind: "notAnAddress", message: PASTE_CODE_MESSAGE };
+  }
+  return { ok: true, address: text };
+}
+
 const SIGN_IN_PAGE_MESSAGE =
   "That's the sign-in page, not the address Safari shows after it. That one starts with http://127.0.0.1";
 
 /**
- * Before anything is sent: it must parse as a URL, point at this laptop's
- * loopback on the port of this flow, and carry a `code` or an `error`. The
- * value is never logged or echoed anywhere but the field it was pasted into.
+ * Before anything is sent: a loopback flow needs this flow's port and a `code` or
+ * `error`; a landing-page flow takes the bare code or that page's address. The value
+ * is never logged or echoed anywhere but the field it was pasted into.
  */
 export function checkPastedAddress(
   pasted: string,
   authorizationUrl: string | null,
 ): PastedAddressCheck {
   const text = pasted.trim();
+  const landing = landingOf(authorizationUrl);
+  if (landing?.kind === "page") return checkLandingPage(text, landing.url);
   let url: URL;
   try {
     url = new URL(text);

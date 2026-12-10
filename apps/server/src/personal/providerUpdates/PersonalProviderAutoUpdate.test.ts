@@ -824,3 +824,71 @@ it.effect("a shared runtime that fails through the used account goes back for bo
     assert.equal(state.updates.length, 2);
   }).pipe(Effect.scoped),
 );
+
+it.effect("a signed-out account holds an installed update: no test, no alert, no going back", () =>
+  Effect.gen(function* () {
+    const updating = JSON.stringify({
+      status: "updating",
+      fromVersion: "2.1.310",
+      toVersion: "2.1.317",
+      message: "Updating to 2.1.317.",
+      attemptedAt: NOW,
+      finishedAt: null,
+    });
+    const { state, deps } = makeHarness(new Map([[autoUpdateMetaKey(CLAUDE), updating]]));
+    const service = yield* makeWith(deps);
+    // A sign-out ended while the update waited: on the new version, not behind.
+    state.providers = [
+      {
+        ...claude("2.1.317", "2.1.317"),
+        auth: { status: "unauthenticated" },
+        setup: SIGN_IN_SETUP,
+      },
+    ];
+
+    yield* service.autoUpdatePass;
+    yield* service.autoUpdatePass;
+
+    assert.deepEqual(state.smokeModels, []);
+    assert.deepEqual(state.pushes, []);
+    assert.deepEqual(state.updates, []);
+    assert.equal(state.meta.get(autoUpdateMetaKey(CLAUDE)), updating);
+    assert.notEqual(state.providers[0]?.autoUpdate?.status, "failed");
+
+    state.providers = [claude("2.1.317", "2.1.317")];
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+    assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updated"');
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a shared runtime whose used account is signed out waits to test through it", () =>
+  Effect.gen(function* () {
+    const { state, deps } = makeHarness();
+    const updateProvider = sharedRuntime(state);
+    state.providers = state.providers.map((provider) =>
+      provider.instanceId === SECOND
+        ? { ...provider, auth: { status: "unauthenticated" as const } }
+        : provider,
+    );
+    const service = yield* makeWith({ ...deps, updateProvider });
+
+    yield* service.autoUpdatePass;
+
+    assert.deepEqual(state.updates, [{ rollback: false }]);
+    assert.deepEqual(state.smokeInstances, []);
+    assert.deepEqual(state.pushes, []);
+    assert.include(state.meta.get(autoUpdateMetaKey(UNUSED)) ?? "", '"status":"updating"');
+
+    // Once that account is signed in again, the update is tested through it.
+    state.providers = state.providers.map((provider) =>
+      provider.instanceId === SECOND
+        ? { ...provider, auth: { status: "authenticated" as const } }
+        : provider,
+    );
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.smokeInstances, [SECOND]);
+    assert.include(state.meta.get(autoUpdateMetaKey(UNUSED)) ?? "", '"status":"updated"');
+    assert.equal(state.updates.length, 1);
+  }).pipe(Effect.scoped),
+);

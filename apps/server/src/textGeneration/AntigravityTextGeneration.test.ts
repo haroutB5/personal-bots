@@ -64,6 +64,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     readonly startupSkills?: boolean;
     readonly initialModel?: string;
     readonly rejectThinkingUpdate?: boolean;
+    readonly onSessionStarted?: AntigravityTextGenerationOptions["onSessionStarted"];
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -294,6 +295,9 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     profileDirectory,
     makeRuntime,
     withProcess,
+    ...(options.onSessionStarted === undefined
+      ? {}
+      : { onSessionStarted: options.onSessionStarted }),
   });
   const titleInput = { cwd: projectDirectory, message: "Repair Google login", modelSelection };
   const assertCleaned = Effect.gen(function* () {
@@ -503,6 +507,43 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
         .pipe(Effect.flip);
       expect(error.detail).toContain(detail);
       expect(error.detail).not.toContain("invalid structured output");
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "no plan yet",
+      output:
+        "PERMISSION_DENIED (code 403): You do not have a valid license of this product. Please contact your administrator to request a license. (#3501)",
+      detail:
+        "This Google account has no Antigravity plan yet. New subscriptions can take a few minutes.",
+    },
+    {
+      name: "verification",
+      output:
+        "transport error (PermissionDenied, HTTP 403): Verify your account to continue.: PERMISSION_DENIED (code 403): Verify your account to continue.",
+      detail: "Google wants this account verified. Open the verify link, then test again.",
+    },
+  ])("names Google's 403 for $name in plain words, not invalid output", ({ output, detail }) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({ outputs: [output] });
+      const error = yield* fixture.textGeneration
+        .generateThreadTitle(fixture.titleInput)
+        .pipe(Effect.flip);
+      expect(error.detail).toBe(detail);
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("hands the session it started to the provider, so its model list updates", () =>
+    Effect.gen(function* () {
+      const seen: Array<string> = [];
+      const fixture = yield* makeFixture({
+        onSessionStarted: (started) => Effect.sync(() => void seen.push(started.sessionId)),
+      });
+      yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput);
+      expect(seen).toEqual([SESSION_ID]);
       yield* fixture.assertCleaned;
     }),
   );

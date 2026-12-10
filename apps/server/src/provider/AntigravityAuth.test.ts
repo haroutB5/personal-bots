@@ -23,6 +23,7 @@ import {
   type AntigravityAuth,
   type AntigravityAuthRuntime,
 } from "./AntigravityAuth.ts";
+import type { AntigravityLoginProcess } from "./antigravityLogin.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 
 const instanceId = ProviderInstanceId.make("antigravity-auth-test");
@@ -50,6 +51,45 @@ const started: AcpSessionRuntime.AcpSessionRuntimeStartResult = {
   modelConfigId: "model",
 };
 
+const loginState = "login-state";
+const loginLink = `https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=agy&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=${loginState}`;
+const loginCode = "4/0AbCdEfGhIjKlMnOpQrStUv";
+const landingUrl = `https://antigravity.google/oauth-callback?state=${loginState}&code=${encodeURIComponent(loginCode)}&scope=openid`;
+const loginPrompt = [
+  `Open this link in a browser to log in with Google:\n\n  ${loginLink.slice(0, 60)}`,
+  `${loginLink.slice(60)}\n\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\n`,
+];
+
+interface FakeLogin {
+  readonly process: AntigravityLoginProcess;
+  readonly answers: Array<string>;
+  /** Ends the child: its last words, then its exit code. */
+  readonly exit: (code: number, lastWords?: string) => Effect.Effect<void>;
+}
+
+/** A stand-in for `acp --login`: prints the prompt in two pieces, then waits for `exit`. */
+const makeFakeLogin = Effect.fn("makeFakeLogin")(function* () {
+  const lastWords = yield* Deferred.make<string>();
+  const exitCode = yield* Deferred.make<number>();
+  const answers: Array<string> = [];
+  return {
+    answers,
+    exit: (code, words = "") =>
+      Deferred.succeed(lastWords, words).pipe(
+        Effect.andThen(Deferred.succeed(exitCode, code)),
+        Effect.asVoid,
+      ),
+    process: {
+      output: Stream.concat(
+        Stream.fromIterable(loginPrompt),
+        Stream.fromEffect(Deferred.await(lastWords)),
+      ),
+      answer: (text) => Effect.sync(() => void answers.push(text)),
+      exitCode: Deferred.await(exitCode),
+    },
+  } satisfies FakeLogin;
+});
+
 const phase = (auth: AntigravityAuth, value: ProviderAuthState["phase"], sessionId = owner) =>
   auth.controller.subscribe(sessionId).pipe(
     Stream.filter((state) => state.phase === value),
@@ -65,6 +105,7 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
     readonly beforeInitialize?: Effect.Effect<void>;
     readonly forwardCallback?: Effect.Effect<void, ProviderSetupError>;
     readonly instanceId?: ProviderInstanceId;
+    readonly login?: FakeLogin | null;
   } = {},
 ) {
   const authenticated = yield* Deferred.make<void, AcpErrors.AcpError>();
@@ -137,6 +178,17 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
       Effect.sync(() => {
         forwarded += 1;
       }),
+    ...(options.login === undefined
+      ? {}
+      : {
+          startLogin: Effect.gen(function* () {
+            const login = options.login;
+            if (login === null || login === undefined) return null;
+            events.push("login-open");
+            yield* Effect.addFinalizer(() => Effect.sync(() => events.push("login-close")));
+            return login.process;
+          }),
+        }),
   });
   return {
     auth,
@@ -723,6 +775,160 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
       assert.isTrue(Exit.isFailure(result));
       assert.deepEqual(harness.events, ["process-open", "initialize", "process-close"]);
       assert.deepEqual(harness.catalog(), ["previous-account-model"]);
+    }),
+  );
+  it.effect(
+    "signs in through the CLI's own login: its link shows, the code reaches its stdin, then models load",
+    () =>
+      Effect.gen(function* () {
+        const login = yield* makeFakeLogin();
+        const harness = yield* makeHarness({ login });
+        const state = yield* harness.auth.controller.start(owner);
+        const waiting = yield* phase(harness.auth, "waiting");
+        assert.equal(waiting.authorizationUrl, loginLink);
+        assert.include(waiting.message ?? "", "paste the code");
+        assert.isTrue(yield* harness.auth.controller.signInOpen!);
+
+        const verifying = yield* harness.auth.controller.complete(owner, {
+          flowId: state.flowId!,
+          callbackUrl: `  ${loginCode}\n`,
+        });
+        assert.equal(verifying.phase, "verifying");
+        assert.deepEqual(login.answers, [loginCode]);
+        assert.equal(harness.forwarded(), 0);
+        assert.notInclude(harness.events, "process-open");
+
+        yield* login.exit(0, "Logged in as owner@example.com.\n");
+        yield* Deferred.succeed(harness.authenticated, undefined);
+        yield* Deferred.succeed(harness.discovered, undefined);
+        const succeeded = yield* phase(harness.auth, "succeeded");
+        assert.equal(succeeded.message, "Signed in with Google.");
+        assert.deepEqual(harness.catalog(), ["gemini-test"]);
+        assert.deepEqual(harness.events.slice(0, 2), ["login-open", "process-open"]);
+        assert.include(harness.events, "login-close");
+        assert.isFalse(yield* harness.auth.controller.signInOpen!);
+      }),
+  );
+
+  it.effect("sends the landing address, and refuses one from another sign-in", () =>
+    Effect.gen(function* () {
+      const login = yield* makeFakeLogin();
+      const harness = yield* makeHarness({ login });
+      const state = yield* harness.auth.controller.start(owner);
+      yield* phase(harness.auth, "waiting");
+      for (const wrong of [
+        landingUrl.replace(loginState, "other-state"),
+        landingUrl.replace("antigravity.google", "evil.example"),
+        "http://127.0.0.1:51234/?state=login-state&code=x",
+        "not a code",
+      ]) {
+        const refused = yield* harness.auth.controller
+          .complete(owner, { flowId: state.flowId!, callbackUrl: wrong })
+          .pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(refused), wrong);
+      }
+      assert.deepEqual(login.answers, []);
+      yield* harness.auth.controller.complete(owner, {
+        flowId: state.flowId!,
+        callbackUrl: landingUrl,
+      });
+      assert.deepEqual(login.answers, [landingUrl]);
+    }),
+  );
+
+  it.effect(
+    "a login that stops says why and logs a fixed word, never the link, code or email",
+    () => {
+      const lines: Array<string> = [];
+      const sink = Logger.make<unknown, void>((options) => {
+        lines.push(
+          [...(Array.isArray(options.message) ? options.message : [options.message])]
+            .map((part) => (typeof part === "string" ? part : JSON.stringify(part)))
+            .join(" "),
+        );
+      });
+      return Effect.gen(function* () {
+        const login = yield* makeFakeLogin();
+        const harness = yield* makeHarness({ login });
+        const state = yield* harness.auth.controller.start(owner);
+        yield* phase(harness.auth, "waiting");
+        yield* harness.auth.controller.complete(owner, {
+          flowId: state.flowId!,
+          callbackUrl: landingUrl,
+        });
+        yield* login.exit(1, `owner@example.com Error: Invalid state parameter ${landingUrl}\n`);
+        const failed = yield* phase(harness.auth, "failed");
+        assert.equal(
+          failed.message,
+          "That address belongs to another sign-in. Start sign-in again.",
+        );
+        assert.notInclude(harness.events, "process-open");
+        const line = lines.find((entry) => entry.includes("Antigravity login stopped"));
+        assert.isDefined(line);
+        assert.include(line ?? "", "invalid_state");
+        assert.include(line ?? "", "antigravity-auth-test");
+        for (const secret of [
+          "accounts.google.com",
+          "antigravity.google",
+          loginCode,
+          "example.com",
+        ]) {
+          assert.isFalse(
+            lines.some((entry) => entry.includes(secret)),
+            secret,
+          );
+        }
+      }).pipe(Effect.provide(Logger.layer([sink], { mergeWithExisting: false })));
+    },
+  );
+
+  it.effect("cancel stops the login child before anything is sent", () =>
+    Effect.gen(function* () {
+      const login = yield* makeFakeLogin();
+      const harness = yield* makeHarness({ login });
+      const state = yield* harness.auth.controller.start(owner);
+      yield* phase(harness.auth, "waiting");
+      const cancelled = yield* harness.auth.controller.cancel(owner, state.flowId!);
+      assert.equal(cancelled.phase, "cancelled");
+      assert.include(harness.events, "login-close");
+      assert.deepEqual(login.answers, []);
+      assert.notInclude(harness.events, "process-open");
+      assert.isFalse(yield* harness.auth.controller.signInOpen!);
+    }),
+  );
+
+  it.effect("signs in over ACP when the runtime has no login of its own", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ login: null });
+      yield* harness.auth.controller.start(owner);
+      const waiting = yield* phase(harness.auth, "waiting");
+      assert.equal(waiting.authorizationUrl, authorizationUrl);
+      assert.notInclude(harness.events, "login-open");
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "no plan yet",
+      errorMessage: "PERMISSION_DENIED (code 403): reason SUBSCRIPTION_REQUIRED",
+      message: "This Google account has no Antigravity plan yet.",
+    },
+    {
+      name: "account not verified",
+      errorMessage: "PERMISSION_DENIED (code 403): Verify your account to continue.",
+      message: "Google wants this account verified.",
+    },
+  ])("names Google's 403 for $name in plain words", ({ errorMessage, message }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ interactive: false });
+      yield* harness.auth.controller.start(owner);
+      yield* Deferred.await(harness.authenticateCalled);
+      yield* Deferred.fail(
+        harness.authenticated,
+        new AcpErrors.AcpRequestError({ code: -32603, errorMessage, method: "session/new" }),
+      );
+      const failed = yield* phase(harness.auth, "failed");
+      assert.include(failed.message ?? "", message);
     }),
   );
 });

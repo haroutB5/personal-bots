@@ -580,6 +580,36 @@ export function buildAntigravityAcpSpawnInput(input: {
   };
 }
 
+/** The CLI's own Google sign-in for one profile, in the same environment as its ACP server. */
+export function buildAntigravityLoginSpawnInput(input: {
+  readonly executablePath: string;
+  readonly profile: AntigravityProfile;
+  readonly cwd: string;
+  readonly baseEnv: NodeJS.ProcessEnv;
+  readonly auth: AntigravityAuthConfig;
+  readonly runtimeTempDirectory: string;
+}): AcpSessionRuntime.AcpSpawnInput {
+  return {
+    command: input.executablePath,
+    args: [
+      "acp",
+      "--login",
+      "--gemini-dir",
+      input.profile.geminiHome,
+      "--app-data-dir",
+      "antigravity-acp",
+    ],
+    cwd: input.cwd,
+    env: antigravityEnvironment(
+      input.profile,
+      input.baseEnv,
+      input.auth,
+      input.runtimeTempDirectory,
+    ),
+    extendEnv: false,
+  };
+}
+
 export const parseAntigravityAuthorizationUrl = Effect.fn("parseAntigravityAuthorizationUrl")(
   function* (
     authorizationUrl: string,

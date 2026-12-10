@@ -134,6 +134,18 @@ export function antigravityLimitInText(text: string): "quota" | "rate_limit" | n
   return /\bquota\b/i.test(apiError[2] ?? "") ? "quota" : "rate_limit";
 }
 
+export const ANTIGRAVITY_NO_PLAN_MESSAGE =
+  "This Google account has no Antigravity plan yet. New subscriptions can take a few minutes.";
+export const ANTIGRAVITY_VERIFY_MESSAGE =
+  "Google wants this account verified. Open the verify link, then test again.";
+
+/** A 403 about the Google account itself, not the runtime: no plan yet, or Google wants it verified. */
+export function antigravityAccountIssueInText(text: string): "no_plan" | "verify" | null {
+  if (/\bSUBSCRIPTION_REQUIRED\b|valid license of this product/i.test(text)) return "no_plan";
+  if (/\bVALIDATION_REQUIRED\b|Verify your account to continue/i.test(text)) return "verify";
+  return null;
+}
+
 function turnFailure(
   stopReason: EffectAcpSchema.StopReason,
   step: LastStep | undefined,
