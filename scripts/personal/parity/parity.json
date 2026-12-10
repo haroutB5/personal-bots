@@ -8,7 +8,7 @@
     "registry": "apps/hbots-mobile/src/parity.ts"
   },
   "totals": {
-    "items": 452,
+    "items": 455,
     "byKind": {
       "screen": 75,
       "sheet": 25,
@@ -16,19 +16,19 @@
       "card": 24,
       "setting": 105,
       "pref": 14,
-      "rpc": 145
+      "rpc": 148
     },
     "byStatus": {
-      "done": 398,
+      "done": 401,
       "planned": 0,
       "n/a": 54,
       "unassigned": 0
     },
-    "userActions": 166,
+    "userActions": 169,
     "byPr": {
       "A2": 18,
       "A4": 13,
-      "A9": 37,
+      "A9": 40,
       "A10": 30,
       "A14": 45,
       "A15": 63,
@@ -12719,6 +12719,48 @@
       "pr": "A18",
       "status": "done",
       "check": "Android calls personalDevicesRevoke (command) from its screen with the same input as web. A contract test in packages/personal-client pins the input shape."
+    },
+    {
+      "id": "rpc:personalProviderAccountsAdd",
+      "kind": "rpc",
+      "title": "personalProviderAccountsAdd (command)",
+      "web": "packages/personal-client/src/settings/providerSetup.ts:133",
+      "rpcKind": "command",
+      "wire": null,
+      "contract": null,
+      "views": [],
+      "userAction": true,
+      "pr": "A9",
+      "status": "done",
+      "check": "Android calls personalProviderAccountsAdd (command) from its screen with the same input as web. A contract test in packages/personal-client pins the input shape."
+    },
+    {
+      "id": "rpc:personalProviderAccountsRename",
+      "kind": "rpc",
+      "title": "personalProviderAccountsRename (command)",
+      "web": "packages/personal-client/src/settings/providerSetup.ts:139",
+      "rpcKind": "command",
+      "wire": null,
+      "contract": null,
+      "views": [],
+      "userAction": true,
+      "pr": "A9",
+      "status": "done",
+      "check": "Android calls personalProviderAccountsRename (command) from its screen with the same input as web. A contract test in packages/personal-client pins the input shape."
+    },
+    {
+      "id": "rpc:personalProviderAccountsRemove",
+      "kind": "rpc",
+      "title": "personalProviderAccountsRemove (command)",
+      "web": "packages/personal-client/src/settings/providerSetup.ts:145",
+      "rpcKind": "command",
+      "wire": null,
+      "contract": null,
+      "views": [],
+      "userAction": true,
+      "pr": "A9",
+      "status": "done",
+      "check": "Android calls personalProviderAccountsRemove (command) from its screen with the same input as web. A contract test in packages/personal-client pins the input shape."
     }
   ]
 }
