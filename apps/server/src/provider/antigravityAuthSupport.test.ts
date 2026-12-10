@@ -27,6 +27,7 @@ import {
   type AntigravityAuthConfig,
   type AntigravityProfile,
   buildAntigravityAcpSpawnInput,
+  buildAntigravityLoginSpawnInput,
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
@@ -128,6 +129,35 @@ describe("Antigravity process environment", () => {
     ]);
     expect(spawn.env).not.toHaveProperty("ANTIGRAVITY_HARNESS_PATH");
     expect(spawn.env).toMatchObject({ GEMINI_HOME: profile.geminiHome, PATH: "/usr/bin" });
+  });
+
+  it("starts the CLI's own `acp --login` in the same isolated account the sessions use", () => {
+    const spawn = buildAntigravityLoginSpawnInput({
+      executablePath: "/usr/bin/agy",
+      profile,
+      cwd: "/project",
+      baseEnv: { PATH: "/usr/bin" },
+      auth: { authMethod: "oauth-personal", apiKey: "", gcpProject: "", gcpLocation: "" },
+      runtimeTempDirectory: "/runtime-tmp",
+    });
+
+    expect(spawn.command).toBe("/usr/bin/agy");
+    expect(spawn.args).toEqual([
+      "acp",
+      "--login",
+      "--gemini-dir",
+      profile.geminiHome,
+      "--app-data-dir",
+      "antigravity-acp",
+    ]);
+    expect(spawn.extendEnv).toBe(false);
+    expect(spawn.env).toMatchObject({
+      GEMINI_HOME: profile.geminiHome,
+      AGY_ACP_FORCE_FILE_STORAGE: "1",
+      SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
+      TMPDIR: "/runtime-tmp",
+      PATH: "/usr/bin",
+    });
   });
 
   it("passes only the configured method's credential and keeps the GCP pair out of the environment", () => {

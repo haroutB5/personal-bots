@@ -141,6 +141,7 @@ export const ANTIGRAVITY_VERIFY_MESSAGE =
 
 /** A 403 about the Google account itself, not the runtime: no plan yet, or Google wants it verified. */
 export function antigravityAccountIssueInText(text: string): "no_plan" | "verify" | null {
+  if (!/\bPERMISSION_DENIED\b|\b403\b/.test(text)) return null;
   if (/\bSUBSCRIPTION_REQUIRED\b|valid license of this product/i.test(text)) return "no_plan";
   if (/\bVALIDATION_REQUIRED\b|Verify your account to continue/i.test(text)) return "verify";
   return null;

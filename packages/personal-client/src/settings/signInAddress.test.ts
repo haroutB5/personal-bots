@@ -36,6 +36,13 @@ describe("checkPastedAddress", () => {
       ok: false,
       kind: "notAnAddress",
     });
+    // A URL parser drops tabs and line breaks, so the server would get other text than was checked.
+    expect(
+      checkPastedAddress(
+        "https://antigravity.google/oauth-callback?state=s1&co\nde=4%2F0Ab",
+        pageLink,
+      ),
+    ).toMatchObject({ ok: false, kind: "notAnAddress" });
   });
 
   it("keeps the loopback rules for a loopback sign-in", () => {

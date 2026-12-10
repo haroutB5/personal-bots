@@ -51,6 +51,10 @@ const PASTE_CODE_MESSAGE =
   "Paste the code the page shows after Google, or the whole address from the browser's address bar.";
 
 function checkLandingPage(text: string, landing: URL): PastedAddressCheck {
+  // The server gets the text as typed; a URL parser would hide a line break or tab in it.
+  if (/\p{Cc}/u.test(text)) {
+    return { ok: false, kind: "notAnAddress", message: PASTE_CODE_MESSAGE };
+  }
   if (!/^[a-z][a-z0-9+.-]*:/i.test(text)) {
     return BARE_CODE.test(text)
       ? { ok: true, address: text }

@@ -15,6 +15,10 @@
 import type { ModelSelection, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
 
 import { FALLBACK_MAX_RESET_MS, resetTimeOf, usageRoom } from "../personalModelFallbackPolicy.ts";
+import {
+  ANTIGRAVITY_NO_PLAN_MESSAGE,
+  ANTIGRAVITY_VERIFY_MESSAGE,
+} from "../../provider/acp/AntigravityTurnOutcome.ts";
 
 /** The retry runs this long after the reset: a window reported as reset can still refuse the first minute. */
 export const SMOKE_LIMIT_RETRY_GRACE_MS = 60_000;
@@ -196,4 +200,14 @@ export function smokeLimitRetryAtMs(resetMs: number | null, nowMs: number): numb
 /** When the test runs again for a stored retry time. */
 export function smokeLimitDueAtMs(retryAtMs: number): number {
   return retryAtMs + SMOKE_LIMIT_RETRY_GRACE_MS;
+}
+
+/**
+ * Google says the account itself needs something (a plan, a verification), so
+ * the test can't pass on any version: no "Update broke", no going back.
+ */
+export function needsAccountAction(detail: string): boolean {
+  return (
+    detail.includes(ANTIGRAVITY_NO_PLAN_MESSAGE) || detail.includes(ANTIGRAVITY_VERIFY_MESSAGE)
+  );
 }

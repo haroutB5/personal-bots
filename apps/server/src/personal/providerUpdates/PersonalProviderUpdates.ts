@@ -78,6 +78,7 @@ import {
 } from "./providerAutoUpdate.ts";
 import {
   isUsageLimitFailure,
+  needsAccountAction,
   smokeLimitDueAtMs,
   smokeLimitResetMs,
   smokeLimitRetryAtMs,
@@ -100,6 +101,18 @@ const UNTESTED = "untested" as const;
  * the test runs again once the sign-in is over.
  */
 const SIGN_IN_DEFERRED = "sign-in-deferred" as const;
+/** The account the test would run as is signed out: the installed update waits for a sign-in. */
+const WAITS_FOR_SIGN_IN = "waits-for-sign-in" as const;
+/** Google wants something of the account (a plan, a verification): the update waits for it. */
+const WAITS_FOR_ACCOUNT = "waits-for-account" as const;
+const isAccountFailure = (verdict: unknown): boolean =>
+  typeof verdict === "object" &&
+  verdict !== null &&
+  "status" in verdict &&
+  verdict.status === "failed" &&
+  "message" in verdict &&
+  typeof verdict.message === "string" &&
+  needsAccountAction(verdict.message);
 const UNTESTED_RESULT = {
   status: "updated",
   message: "Updated automatically. Not tested: no bot uses it.",
@@ -633,7 +646,14 @@ export const makeWith = (
         const alreadyAlerted =
           request.previous?.version === version &&
           (request.previous.status === "failed" || request.previous.alerted === true);
-        const alerts = !passed && retryAtMs === null && request.manual !== true && !alreadyAlerted;
+        const accountAction =
+          !passed && failures.length > 0 && failures.every((f) => needsAccountAction(f.detail));
+        const alerts =
+          !passed &&
+          retryAtMs === null &&
+          request.manual !== true &&
+          !alreadyAlerted &&
+          !accountAction;
         const common = {
           ...(alreadyAlerted || alerts ? { alerted: true } : {}),
           ...(request.manual === true ? { manual: true } : {}),
@@ -891,6 +911,29 @@ export const makeWith = (
         yield* deps.setAutoUpdate(provider.instanceId, next ?? null);
       });
 
+    /**
+     * Shown, not stored: the record keeps its state until the test can run.
+     * Set directly, since the usual projection hides a signed-out or failing provider.
+     */
+    const projectWaitingForSignIn = (
+      provider: ServerProvider,
+      record: PersistedAutoUpdate,
+      waitsFor = "until the account is signed in",
+    ) =>
+      Effect.gen(function* () {
+        const next: ServerProviderAutoUpdate = {
+          status: "updating",
+          message: `Updated to ${record.toVersion}. Its test waits ${waitsFor}.`,
+          fromVersion: record.fromVersion,
+          toVersion: record.toVersion,
+          finishedAt: null,
+          nextAttemptAt: null,
+        };
+        if (sameAutoUpdate(provider.autoUpdate, next)) return;
+        yield* deps.setAutoUpdate(provider.instanceId, next);
+      });
+    const ACCOUNT_WAIT = "for the account: see the test message";
+
     const completeAutoUpdate = (provider: ServerProvider, record: PersistedAutoUpdate) =>
       Effect.gen(function* () {
         const finishedAt = DateTime.formatIso(yield* DateTime.now);
@@ -968,7 +1011,8 @@ export const makeWith = (
      * runtime at all. The provider's default model is never used: a
      * just-added account no bot uses yet was tested on it before it was
      * signed in, and rolled back for that. "held" when the accounts bots use
-     * are signed out or off: the test waits for one of them.
+     * are signed out: the test waits for one of them. Accounts that are off
+     * are skipped, since no bot of theirs can run.
      */
     const testTargetFor = (provider: ServerProvider, bots: ReadonlyArray<PersonalBot>) =>
       Effect.gen(function* () {
@@ -979,8 +1023,8 @@ export const makeWith = (
           if (sibling.instanceId === provider.instanceId) continue;
           if (sibling.driver !== provider.driver || sibling.version !== provider.version) continue;
           const models = botModelsFor(bots, sibling.instanceId);
-          if (models.length === 0) continue;
-          if (!sibling.enabled || !sibling.installed || sibling.auth.status === "unauthenticated") {
+          if (models.length === 0 || !sibling.enabled || !sibling.installed) continue;
+          if (sibling.auth.status === "unauthenticated") {
             held = true;
             continue;
           }
@@ -998,7 +1042,14 @@ export const makeWith = (
     const autoUpdateCheck = (
       provider: ServerProvider,
       bots: ReadonlyArray<PersonalBot>,
-    ): Effect.Effect<PersistedSmokeCheck | null | typeof UNTESTED | typeof SIGN_IN_DEFERRED> =>
+    ): Effect.Effect<
+      | PersistedSmokeCheck
+      | null
+      | typeof UNTESTED
+      | typeof SIGN_IN_DEFERRED
+      | typeof WAITS_FOR_SIGN_IN
+      | typeof WAITS_FOR_ACCOUNT
+    > =>
       Effect.gen(function* () {
         const version = provider.version;
         if (version === null) return null;
@@ -1009,7 +1060,7 @@ export const makeWith = (
         if (chosen === null) return UNTESTED;
         // A signed-out account's test can only fail with "sign in": it waits instead.
         if (chosen === "held" || chosen.target.auth.status === "unauthenticated") {
-          return SIGN_IN_DEFERRED;
+          return WAITS_FOR_SIGN_IN;
         }
         const { target, models } = chosen;
         const instanceId = target.instanceId;
@@ -1022,19 +1073,23 @@ export const makeWith = (
             return yield* readVerdict(target, nowMs);
           }),
         );
+        const forAccount = <A>(verdict: A) =>
+          isAccountFailure(verdict) ? WAITS_FOR_ACCOUNT : verdict;
         if (existing !== null && existing.version === version && existing.status !== "baseline") {
-          return existing;
+          return forAccount(existing);
         }
         const test = yield* deps.smokeTestFor(instanceId);
         if (Option.isNone(test)) return null;
         checking.add(instanceId);
-        return yield* runCheckNow({
-          provider: target,
-          version,
-          models,
-          test: test.value,
-          previous: existing,
-        }).pipe(Effect.ensuring(Effect.sync(() => checking.delete(instanceId))));
+        return forAccount(
+          yield* runCheckNow({
+            provider: target,
+            version,
+            models,
+            test: test.value,
+            previous: existing,
+          }).pipe(Effect.ensuring(Effect.sync(() => checking.delete(instanceId)))),
+        );
       });
 
     const rollbackWaitsForSignIn = (instanceId: ProviderInstanceId, record: PersistedAutoUpdate) =>
@@ -1241,6 +1296,14 @@ export const makeWith = (
         const verdict = yield* autoUpdateCheck(refreshed, bots);
         // The record stays "updating": the next pass after the sign-in tests it.
         if (verdict === SIGN_IN_DEFERRED) return;
+        if (verdict === WAITS_FOR_SIGN_IN) {
+          yield* projectWaitingForSignIn(refreshed, updating);
+          return;
+        }
+        if (verdict === WAITS_FOR_ACCOUNT) {
+          yield* projectWaitingForSignIn(refreshed, updating, ACCOUNT_WAIT);
+          return;
+        }
         if (verdict === UNTESTED) {
           yield* completeAutoUpdate(refreshed, { ...updating, ...UNTESTED_RESULT });
           return;
@@ -1282,6 +1345,14 @@ export const makeWith = (
         const delivered = provider.version;
         const verdict = yield* autoUpdateCheck(provider, bots);
         if (verdict === SIGN_IN_DEFERRED) return;
+        if (verdict === WAITS_FOR_SIGN_IN) {
+          yield* projectWaitingForSignIn(provider, record);
+          return;
+        }
+        if (verdict === WAITS_FOR_ACCOUNT) {
+          yield* projectWaitingForSignIn(provider, record, ACCOUNT_WAIT);
+          return;
+        }
         const testNote =
           verdict === null
             ? " The test could not run."
@@ -1311,6 +1382,14 @@ export const makeWith = (
         }
         const verdict = yield* autoUpdateCheck(provider, bots);
         if (verdict === SIGN_IN_DEFERRED) return;
+        if (verdict === WAITS_FOR_SIGN_IN) {
+          yield* projectWaitingForSignIn(provider, record);
+          return;
+        }
+        if (verdict === WAITS_FOR_ACCOUNT) {
+          yield* projectWaitingForSignIn(provider, record, ACCOUNT_WAIT);
+          return;
+        }
         if (verdict === UNTESTED) {
           yield* completeAutoUpdate(provider, { ...record, ...UNTESTED_RESULT });
           return;
@@ -1383,7 +1462,7 @@ export const makeWith = (
           ((record?.status === "updating" && provider.version !== record.fromVersion) ||
             (record?.status === "failed" && provider.version === record.toVersion))
         ) {
-          yield* project(autoUpdateBlockReason(provider));
+          yield* projectWaitingForSignIn(provider, record);
           return;
         }
         const blockReason = autoUpdateBlockReason(provider);

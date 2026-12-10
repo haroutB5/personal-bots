@@ -100,6 +100,12 @@ export const validateAntigravityLoginAnswer = Effect.fn("validateAntigravityLogi
     if (text.length > MAX_ANSWER_LENGTH) {
       return yield* invalid("The sign-in response is too long.");
     }
+    // One line reaches the CLI as checked: a URL parser drops tabs and line breaks silently.
+    if (/\p{Cc}/u.test(text)) {
+      return yield* invalid(
+        "Paste the code Google shows, or the whole address of the page you land on.",
+      );
+    }
     if (!/^[a-z][a-z0-9+.-]*:/i.test(text)) {
       if (!BARE_CODE.test(text)) {
         return yield* invalid(
@@ -154,6 +160,7 @@ export type AntigravityLoginFailure =
   | "invalid_state"
   | "no_code"
   | "superseded"
+  | "no_link"
   | "unknown";
 
 export function classifyAntigravityLoginFailure(output: string): AntigravityLoginFailure {
@@ -186,5 +193,7 @@ export function antigravityLoginFailureMessage(failure: AntigravityLoginFailure)
     case "callback_error":
     case "unknown":
       return "Google did not accept that sign-in. Start sign-in again.";
+    case "no_link":
+      return "Antigravity's sign-in stopped before it showed a Google link. Update Antigravity, then start sign-in again.";
   }
 }

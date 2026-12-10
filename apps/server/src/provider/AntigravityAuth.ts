@@ -79,6 +79,7 @@ interface AuthFlow {
   callbackSent: boolean;
   /** Set while the CLI's own `acp --login` child runs this flow. */
   login: AntigravityLoginProcess | undefined;
+  loginExited: boolean;
   fiber: Fiber.Fiber<void> | undefined;
   forwarding: Fiber.Fiber<void, ProviderSetupError> | undefined;
 }
@@ -401,12 +402,13 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
     const exitCode = yield* login.exitCode.pipe(
       Effect.mapError(() => setupError("start", "Google sign-in failed. Start sign-in again.")),
     );
+    flow.loginExited = true;
     // Its last words can arrive after the exit; they say why it stopped.
     yield* Fiber.await(reader).pipe(Effect.timeoutOption("2 seconds"));
     yield* Fiber.interrupt(startupHint);
     flow.login = undefined;
     if (exitCode === 0) return;
-    const reason = classifyAntigravityLoginFailure(output);
+    const reason = flow.pending ? classifyAntigravityLoginFailure(output) : "no_link";
     // A fixed word only: the output holds the link, the code and the account's email.
     yield* Effect.logWarning("Antigravity login stopped", {
       instanceId: options.instanceId,
@@ -577,6 +579,7 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
               initialized: false,
               callbackSent: false,
               login: undefined,
+              loginExited: false,
               fiber: undefined,
               forwarding: undefined,
             };
@@ -604,6 +607,9 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
             );
           }
           const login = flow.login;
+          if (flow.loginExited) {
+            return yield* setupError("complete", "This sign-in has ended. Start sign-in again.");
+          }
           const deliver =
             login === undefined
               ? yield* validateAntigravityCallbackUrl(

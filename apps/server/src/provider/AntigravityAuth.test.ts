@@ -65,10 +65,14 @@ interface FakeLogin {
   readonly answers: Array<string>;
   /** Ends the child: its last words, then its exit code. */
   readonly exit: (code: number, lastWords?: string) => Effect.Effect<void>;
+  /** Ends the child while its output stays open, like a pipe that is slow to close. */
+  readonly exitOnly: (code: number) => Effect.Effect<void>;
 }
 
 /** A stand-in for `acp --login`: prints the prompt in two pieces, then waits for `exit`. */
-const makeFakeLogin = Effect.fn("makeFakeLogin")(function* () {
+const makeFakeLogin = Effect.fn("makeFakeLogin")(function* (
+  prompt: ReadonlyArray<string> = loginPrompt,
+) {
   const lastWords = yield* Deferred.make<string>();
   const exitCode = yield* Deferred.make<number>();
   const answers: Array<string> = [];
@@ -79,9 +83,10 @@ const makeFakeLogin = Effect.fn("makeFakeLogin")(function* () {
         Effect.andThen(Deferred.succeed(exitCode, code)),
         Effect.asVoid,
       ),
+    exitOnly: (code) => Deferred.succeed(exitCode, code).pipe(Effect.asVoid),
     process: {
       output: Stream.concat(
-        Stream.fromIterable(loginPrompt),
+        Stream.fromIterable(prompt),
         Stream.fromEffect(Deferred.await(lastWords)),
       ),
       answer: (text) => Effect.sync(() => void answers.push(text)),
@@ -880,6 +885,38 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
         }
       }).pipe(Effect.provide(Logger.layer([sink], { mergeWithExisting: false })));
     },
+  );
+
+  it.effect("a login that stops before showing a link says so, not that Google refused", () =>
+    Effect.gen(function* () {
+      const login = yield* makeFakeLogin(["Some newer prompt we do not know\n"]);
+      const harness = yield* makeHarness({ login });
+      yield* harness.auth.controller.start(owner);
+      yield* login.exit(1, "panic: something broke\n");
+      const failed = yield* phase(harness.auth, "failed");
+      assert.equal(
+        failed.message,
+        "Antigravity's sign-in stopped before it showed a Google link. Update Antigravity, then start sign-in again.",
+      );
+    }),
+  );
+
+  it.effect("a paste after the login child exits is refused, so it cannot hide why", () =>
+    Effect.gen(function* () {
+      const login = yield* makeFakeLogin();
+      const harness = yield* makeHarness({ login });
+      const state = yield* harness.auth.controller.start(owner);
+      yield* phase(harness.auth, "waiting");
+      yield* login.exitOnly(1);
+      for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow;
+      const late = yield* harness.auth.controller
+        .complete(owner, { flowId: state.flowId!, callbackUrl: loginCode })
+        .pipe(Effect.flip);
+      assert.equal(late.message, "This sign-in has ended. Start sign-in again.");
+      assert.deepEqual(login.answers, []);
+      yield* TestClock.adjust("2 seconds");
+      yield* phase(harness.auth, "failed");
+    }),
   );
 
   it.effect("cancel stops the login child before anything is sent", () =>

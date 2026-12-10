@@ -260,12 +260,14 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
           return yield* Effect.gen(function* () {
             const started = yield* runtime.start();
             sessionId = started.sessionId;
-            if (options.onSessionStarted !== undefined) yield* options.onSessionStarted(started);
             if (!isNativeSessionId(sessionId)) {
               return yield* new TextGenerationError({
                 operation,
                 detail: "Antigravity returned an invalid text helper session ID.",
               });
+            }
+            if (options.onSessionStarted !== undefined) {
+              yield* options.onSessionStarted(started).pipe(Effect.ignoreCause({ log: true }));
             }
             yield* runtime.setMode("default");
             yield* applyAntigravityAcpModelSelection({

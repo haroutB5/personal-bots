@@ -6,6 +6,7 @@ import {
   settingsSecretLiteral,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
   NodeRuntimeUnavailableError,
@@ -421,13 +422,18 @@ export const AntigravityDriver: ProviderDriver<
         auth,
         runtimeTempDirectory,
       });
+      // Like the ACP launch: on Windows a .cmd/.bat CLI needs its shell.
+      const command = yield* resolveSpawnCommand(spawn.command, spawn.args, {
+        ...(spawn.env ? { env: spawn.env } : {}),
+        extendEnv: false,
+      });
       const child = yield* spawner
         .spawn(
-          ChildProcess.make(spawn.command, [...spawn.args], {
+          ChildProcess.make(command.command, command.args, {
             cwd: spawn.cwd,
             env: spawn.env,
             extendEnv: false,
-            shell: false,
+            shell: command.shell,
             forceKillAfter: "2 seconds",
           }),
         )

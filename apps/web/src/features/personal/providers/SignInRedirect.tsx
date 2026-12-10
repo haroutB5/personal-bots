@@ -9,7 +9,7 @@ import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import { commandFailureMessage } from "../commandFeedback";
-import { checkPastedAddress, minutesLeft } from "./signInAddress";
+import { checkPastedAddress, landingOf, minutesLeft } from "./signInAddress";
 import {
   BUTTON_OUTLINE,
   BUTTON_PRIMARY,
@@ -98,9 +98,9 @@ export function SignInRedirect({
   const flowId = auth?.flowId ?? null;
   const phase = auth?.phase ?? "idle";
   const url = phase === "waiting" ? (auth?.authorizationUrl ?? null) : null;
+  const landsOnPage = landingOf(url)?.kind === "page";
   const value = draft.flowId === flowId ? draft.value : "";
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer refreshes the minutes-left line while the link is live
   useEffect(() => {
     if (url === null) return;
     const timer = setInterval(() => setNowMs(Date.now()), 15_000);
@@ -109,7 +109,6 @@ export function SignInRedirect({
 
   // Back from Safari: focus the field and ring Paste. The clipboard is never
   // read until the Paste button is tapped.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a visibilitychange listener focuses the field on return from Safari
   useEffect(() => {
     if (url === null) return;
     const onVisible = () => {
@@ -122,7 +121,6 @@ export function SignInRedirect({
   }, [url]);
 
   const autoStarted = useRef(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the server sign-in flow once the screen opens with autoStart
   useEffect(() => {
     if (!autoStart || autoStarted.current || auth === null) return;
     // Waiting, verifying or done: a flow is already under way (or finished).
@@ -334,17 +332,28 @@ export function SignInRedirect({
             </p>
           ) : null}
         </Mini>
-        <Mini n={2}>
-          Safari then says it{" "}
-          <span className="font-medium text-[var(--personal-text)]">can't connect</span>. That's
-          expected: the page is meant for your laptop.{" "}
-          <span className="font-medium text-[var(--personal-text)]">
-            Tap the address bar and copy the address.
-          </span>
-          <SafariBar />
-        </Mini>
+        {landsOnPage ? (
+          <Mini n={2}>
+            Google then shows a code.{" "}
+            <span className="font-medium text-[var(--personal-text)]">
+              Copy the code, or the page's address.
+            </span>
+          </Mini>
+        ) : (
+          <Mini n={2}>
+            Safari then says it{" "}
+            <span className="font-medium text-[var(--personal-text)]">can't connect</span>. That's
+            expected: the page is meant for your laptop.{" "}
+            <span className="font-medium text-[var(--personal-text)]">
+              Tap the address bar and copy the address.
+            </span>
+            <SafariBar />
+          </Mini>
+        )}
         <Mini n={3}>
-          <span className="font-medium text-[var(--personal-text)]">Paste the address</span>
+          <span className="font-medium text-[var(--personal-text)]">
+            {landsOnPage ? "Paste the code or address" : "Paste the address"}
+          </span>
           <div className="mt-2 flex gap-2">
             <input
               ref={fieldRef}
@@ -355,16 +364,18 @@ export function SignInRedirect({
                 setDenied(false);
               }}
               type="text"
-              inputMode="url"
+              inputMode={landsOnPage ? "text" : "url"}
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
               maxLength={16_384}
-              aria-label="The address from Safari"
+              aria-label={
+                landsOnPage ? "The code or address from Google" : "The address from Safari"
+              }
               aria-invalid={fieldError !== null}
               aria-describedby={fieldError !== null ? "signin-address-error" : undefined}
-              placeholder="http://127.0.0.1…"
+              placeholder={landsOnPage ? "4/0A… or https://…" : "http://127.0.0.1…"}
               className={`${FIELD} flex-1 font-mono text-[14px]`}
             />
             <button

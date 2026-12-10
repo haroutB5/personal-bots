@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { ANTIGRAVITY_VERIFY_MESSAGE } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import { autoUpdateMetaKey } from "./providerAutoUpdate.ts";
 import { makeWith, type PersonalProviderUpdatesDeps } from "./PersonalProviderUpdates.ts";
 
@@ -853,7 +854,12 @@ it.effect("a signed-out account holds an installed update: no test, no alert, no
     assert.deepEqual(state.pushes, []);
     assert.deepEqual(state.updates, []);
     assert.equal(state.meta.get(autoUpdateMetaKey(CLAUDE)), updating);
-    assert.notEqual(state.providers[0]?.autoUpdate?.status, "failed");
+    // Shown, not "Updating" forever: the owner sees what the test waits for.
+    assert.equal(state.providers[0]?.autoUpdate?.status, "updating");
+    assert.include(
+      state.providers[0]?.autoUpdate?.message ?? "",
+      "waits until the account is signed in",
+    );
 
     state.providers = [claude("2.1.317", "2.1.317")];
     yield* service.autoUpdatePass;
@@ -891,4 +897,44 @@ it.effect("a shared runtime whose used account is signed out waits to test throu
     assert.include(state.meta.get(autoUpdateMetaKey(UNUSED)) ?? "", '"status":"updated"');
     assert.equal(state.updates.length, 1);
   }).pipe(Effect.scoped),
+);
+
+it.effect("a turned-off account on a shared runtime does not hold its update", () =>
+  Effect.gen(function* () {
+    const { state, deps } = makeHarness();
+    const updateProvider = sharedRuntime(state);
+    state.providers = state.providers.map((provider) =>
+      provider.instanceId === SECOND
+        ? { ...provider, enabled: false, auth: { status: "unauthenticated" as const } }
+        : provider,
+    );
+    const service = yield* makeWith({ ...deps, updateProvider });
+
+    yield* service.autoUpdatePass;
+
+    // No bot can run on it, so nothing waits for it: the update stays, untested.
+    assert.deepEqual(state.updates, [{ rollback: false }]);
+    assert.deepEqual(state.smokeInstances, []);
+    assert.deepEqual(state.pushes, []);
+    assert.include(state.meta.get(autoUpdateMetaKey(UNUSED)) ?? "", '"status":"updated"');
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "a test Google refuses for the account (plan, verify) waits: no alert, no going back",
+  () =>
+    Effect.gen(function* () {
+      const { state, deps } = makeHarness();
+      const service = yield* makeWith(deps);
+      state.smokeFailure = ANTIGRAVITY_VERIFY_MESSAGE;
+
+      yield* service.autoUpdatePass;
+      yield* service.autoUpdatePass;
+
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.equal(state.providers[0]?.version, "2.1.317");
+      assert.deepEqual(state.pushes, []);
+      assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updating"');
+      assert.include(state.providers[0]?.autoUpdate?.message ?? "", "waits for the account");
+    }).pipe(Effect.scoped),
 );

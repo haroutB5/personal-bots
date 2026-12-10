@@ -63,6 +63,8 @@ describe("antigravityLogin", () => {
         "http://127.0.0.1:1234/?state=s1&code=x",
         "short",
         "two words here",
+        "https://antigravity.google/oauth-callback?state=s1&co\nde=4%2F0Ab",
+        "4/0AbCd\tEfGhIjKl",
         link,
       ]) {
         const result = yield* validateAntigravityLoginAnswer(instanceId, found, wrong).pipe(
