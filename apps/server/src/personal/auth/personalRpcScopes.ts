@@ -4,6 +4,7 @@ import {
   AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthProvidersManageScope,
   WS_METHODS,
   WsPersonalRpcGroup,
 } from "@t3tools/contracts";
@@ -43,9 +44,9 @@ export const PERSONAL_RPC_REQUIRED_SCOPES = {
   [WS_METHODS.personalBotsSetProfile]: AuthOrchestrationOperateScope,
   [WS_METHODS.personalBotsListFiles]: AuthOrchestrationReadScope,
   [WS_METHODS.personalBotsRecheckProvider]: AuthOrchestrationOperateScope,
-  [WS_METHODS.personalProviderAccountsAdd]: AuthOrchestrationOperateScope,
-  [WS_METHODS.personalProviderAccountsRename]: AuthOrchestrationOperateScope,
-  [WS_METHODS.personalProviderAccountsRemove]: AuthOrchestrationOperateScope,
+  [WS_METHODS.personalProviderAccountsAdd]: AuthProvidersManageScope,
+  [WS_METHODS.personalProviderAccountsRename]: AuthProvidersManageScope,
+  [WS_METHODS.personalProviderAccountsRemove]: AuthProvidersManageScope,
   // Provider setup over the phone: reading the catalogue and the settings is a
   // read; preparing an agent and running a test turn operate.
   [WS_METHODS.providerCatalogList]: AuthOrchestrationReadScope,

@@ -14,6 +14,10 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+
+import { runMigrations } from "../../persistence/Migrations.ts";
 
 import { resolveAntigravityInstanceDirectories } from "../../provider/antigravityAuthSupport.ts";
 import {
@@ -24,6 +28,7 @@ import {
   providerAccountUsers,
   removeAntigravityAccountFiles,
   removeBlockedMessage,
+  storedProviderAccountUsers,
 } from "./ProviderAccounts.ts";
 
 const antigravity = ProviderDriverKind.make("antigravity");
@@ -64,7 +69,11 @@ const bot = (
         : { modelSelection: { instanceId: refs.active, model: "m" } },
   }) as unknown as Bot;
 
-function harness(initial: ServerSettings, bots: ReadonlyArray<Bot> = []) {
+function harness(
+  initial: ServerSettings,
+  bots: ReadonlyArray<Bot> = [],
+  options: { readonly stored?: ReadonlyArray<string>; readonly closes?: boolean } = {},
+) {
   let settings = initial;
   const mutations: ProviderInstanceMutation[] = [];
   const removedFiles: string[] = [];
@@ -81,8 +90,13 @@ function harness(initial: ServerSettings, bots: ReadonlyArray<Bot> = []) {
         settings = { ...settings, providerInstances: next };
       }),
     listBots: Effect.succeed(bots),
+    storedUsers: () => Effect.succeed(options.stored ?? []),
     randomSuffix: Effect.sync(() => suffixes.shift() ?? "zz99"),
-    awaitInstanceClosed: (instanceId) => Effect.sync(() => void closed.push(instanceId)),
+    awaitInstanceClosed: (instanceId) =>
+      Effect.sync(() => {
+        closed.push(instanceId);
+        return options.closes ?? true;
+      }),
     removeAccountFiles: (instanceId) => Effect.sync(() => void removedFiles.push(instanceId)),
   });
   return { accounts, mutations, removedFiles, closed, settings: () => settings };
@@ -226,6 +240,22 @@ describe("makeProviderAccounts", () => {
     }),
   );
 
+  it.effect("blocks remove on stored users, and keeps files when the instance won't stop", () =>
+    Effect.gen(function* () {
+      const initial = settingsWith({ [FIRST]: account(), [WORK]: account("Gemini work") });
+      const stored = harness(initial, [], { stored: ["the scheduled task Nightly"] });
+      expect(yield* failureMessage(stored.accounts.remove({ instanceId: WORK }))).toBe(
+        "the scheduled task Nightly uses Gemini work. Move it to another account first, then remove it.",
+      );
+      expect(stored.mutations).toEqual([]);
+
+      const stuck = harness(initial, [], { closes: false });
+      yield* stuck.accounts.remove({ instanceId: WORK });
+      expect(stuck.mutations).toEqual([{ operation: "remove", instanceId: WORK }]);
+      expect(stuck.removedFiles).toEqual([]);
+    }),
+  );
+
   it.effect("refuses to remove a provider that is not an account driver", () =>
     Effect.gen(function* () {
       const codex = ProviderInstanceId.make("codex-two");
@@ -302,5 +332,86 @@ describe("removeAntigravityAccountFiles", () => {
       expect(yield* fs.exists(work.profile)).toBe(false);
       expect(yield* fs.readFileString(path.join(target, "data"))).toBe("keep");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+});
+
+it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("storedProviderAccountUsers", (it) => {
+  it.effect("finds restorable removed bots, scheduled tasks and project defaults only", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      const at = "2026-12-01T00:00:00.000Z";
+      const work = '{"instanceId":"antigravity-gemini-work-ab12","model":"gemini-test"}';
+      const prefix = '{"instanceId":"antigravity-gemini-work-ab1","model":"gemini-test"}';
+      const bot = (botId: string, name: string, model: string, deletedAt: string | null) => sql`
+        INSERT INTO personal_bots (
+          bot_id, name, description, instructions, avatar_shape, avatar_color,
+          model_selection_json, enabled, sort_order, created_at, updated_at, deleted_at
+        ) VALUES (${botId}, ${name}, '', '', 'blob', '#1A73E8', ${model}, 1, 0, ${at}, ${at}, ${deletedAt})
+      `;
+      const leadRemove = (actionId: string, botId: string, createdAt: string) => sql`
+        INSERT INTO personal_lead_bot_actions (
+          action_id, lead_bot_id, lead_name, team, action, target_bot_id, target_name,
+          changed_fields_json, summary, thread_id, created_at
+        ) VALUES (${actionId}, 'lead', 'Lead', 'Team', 'remove', ${botId}, 'x', '[]', 's', 't', ${createdAt})
+      `;
+      // Live bots are the live list's job, not this query's.
+      yield* bot("live", "Live", work, null);
+      // Removed by a lead and not restored since: can come back, so it counts.
+      yield* bot("lead-removed", "BabyNeon", work, at);
+      yield* leadRemove("a1", "lead-removed", at);
+      // Deleted by the owner: can't come back.
+      yield* bot("owner-deleted", "Gone", work, at);
+      // Removed, then restored, then removed again by the owner: no live lead removal.
+      yield* bot("restored", "Restored", work, at);
+      yield* leadRemove("a2", "restored", "2026-11-01T00:00:00.000Z");
+      yield* sql`
+        INSERT INTO personal_bot_restores (restore_id, bot_id, bot_name, restored_name, restored_at)
+        VALUES ('r1', 'restored', 'Restored', 'Restored', '2026-11-02T00:00:00.000Z')
+      `;
+      // A longer id that merely starts with this one's text.
+      yield* bot("prefix", "Prefix", prefix, at);
+      yield* leadRemove("a3", "prefix", at);
+      yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+        task_id: "task-1",
+        title: "Nightly",
+        prompt: "Run",
+        enabled: 0,
+        schedule_json: '{"type":"interval","everyMs":60000}',
+        project_id: "project:test",
+        thread_id: null,
+        workspace_strategy_json: '{"type":"root"}',
+        model_selection_json: work,
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        created_by: "user",
+        creation_source: "web",
+        created_at: at,
+        updated_at: at,
+        next_run_at: null,
+        last_run_at: null,
+        last_run_status: "idle",
+        last_run_error: null,
+        run_count: 0,
+      })}`;
+      for (const [projectId, title, deletedAt] of [
+        ["p1", "Matchday", null],
+        ["p2", "Old project", at],
+      ] as const) {
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id, title, workspace_root, default_model_selection_json, scripts_json,
+            created_at, updated_at, deleted_at
+          ) VALUES (${projectId}, ${title}, ${`/tmp/${projectId}`}, ${work}, '[]', ${at}, ${at}, ${deletedAt})
+        `;
+      }
+
+      expect(yield* storedProviderAccountUsers(WORK)).toEqual([
+        "BabyNeon (removed, can be restored)",
+        "the scheduled task Nightly",
+        "the project Matchday",
+      ]);
+      expect(yield* storedProviderAccountUsers(FIRST)).toEqual([]);
+    }),
   );
 });

@@ -70,6 +70,7 @@ import { makeProviderCatalogAdapter } from "../providerCatalog/ProviderCatalogAd
 import {
   makeProviderAccounts,
   removeAntigravityAccountFiles,
+  storedProviderAccountUsers,
 } from "../providerAccounts/ProviderAccounts.ts";
 import * as ServerConfig from "../../config.ts";
 import type { PersonalSessionPrewarmer } from "../sessionPrewarm.ts";
@@ -165,6 +166,10 @@ export const makePersonalWsHandlers = (deps: PersonalWsHandlerDeps) =>
       getSettings: serverSettings.getSettings,
       mutate: (mutation) => serverSettings.updateProviderInstance(mutation),
       listBots: personalBots.list().pipe(Effect.map((result) => result.bots)),
+      storedUsers: (instanceId) =>
+        storedProviderAccountUsers(instanceId).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+        ),
       randomSuffix: Effect.gen(function* () {
         let suffix = "";
         for (let index = 0; index < 4; index += 1) {
@@ -181,8 +186,10 @@ export const makePersonalWsHandlers = (deps: PersonalWsHandlerDeps) =>
           ),
           Effect.flatMap((present) => (present ? Effect.fail("present" as const) : Effect.void)),
           Effect.retry({ times: 30, schedule: Schedule.spaced(Duration.millis(500)) }),
+          // Gone from the list: give its scope's finalizers (sessions, sign-in, agy) a moment.
           Effect.andThen(Effect.sleep(Duration.seconds(1))),
-          Effect.ignore,
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
         ),
       removeAccountFiles: (instanceId) =>
         removeAntigravityAccountFiles(serverConfig.stateDir, instanceId).pipe(

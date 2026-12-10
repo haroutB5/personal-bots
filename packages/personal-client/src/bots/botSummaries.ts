@@ -528,7 +528,8 @@ export function buildBotSummaries(input: {
             busyShells,
             input.endedTaskThreadIds,
             providerNames,
-            bot.modelSelection.instanceId,
+            // The instance it runs on now: its fallback's while the fallback is on.
+            bot.fallbackActive?.modelSelection.instanceId ?? bot.modelSelection.instanceId,
           ),
       ) ?? null;
     // Only the newest chat: an old chat whose last reply failed must not pin

@@ -1,4 +1,9 @@
-import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+import {
+  PROVIDER_ACCOUNT_NAME_MAX,
+  type EnvironmentId,
+  type ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { commandFailureMessage } from "@hbots/personal-client/bots/commandFeedback";
 import {
   accountRemovalBlockedText,
@@ -280,7 +285,7 @@ function AccountNameSheet({
           placeholderTextColor={tokens.textTertiary}
           accessibilityLabel="Account name"
           autoFocus
-          maxLength={60}
+          maxLength={PROVIDER_ACCOUNT_NAME_MAX}
           returnKeyType="done"
           onSubmitEditing={() => void save()}
           style={styles.input}

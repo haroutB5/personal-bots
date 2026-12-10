@@ -12,7 +12,8 @@
  * - The first account (instance id = driver id, "antigravity") is never
  *   removed and its folders are never deleted.
  * - Remove is refused while any bot (own model, fallback, schedule, or the
- *   model it runs on right now) or any server setting names the account.
+ *   model it runs on right now, removed bots included), scheduled task,
+ *   project default or server setting names the account.
  * - Files are deleted only under `<stateDir>/providers/antigravity/<sha256>`
  *   and `<stateDir>/antigravity-tmp/<12 hex>` for that instance id, never
  *   through a symlink.
@@ -36,6 +37,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { resolveAntigravityInstanceDirectories } from "../../provider/antigravityAuthSupport.ts";
 
@@ -151,8 +153,9 @@ function settingsNameInstance(settings: ServerSettings, instanceId: string): boo
     if (record.instanceId === instanceId) return true;
     return Object.values(record).some((entry) => visit(entry, depth + 1));
   };
-  // The instance list itself is the account; project overrides of it are left with it.
-  const { providerInstances: _instances, projectSettingsOverrides: _overrides, ...rest } = settings;
+  // The instance list itself is the account. Project overrides are checked: a project
+  // override's text-generation pick can name the account too.
+  const { providerInstances: _instances, ...rest } = settings;
   return visit(rest, 0);
 }
 
@@ -166,6 +169,51 @@ export function removeBlockedMessage(label: string, users: ReadonlyArray<string>
   const verb = users.length === 1 ? "uses" : "use";
   return `${joinNames(users)} ${verb} ${label}. Move ${users.length === 1 ? "it" : "them"} to another account first, then remove it.`;
 }
+
+/**
+ * Stored rows outside the live bot list that name the instance, one readable name
+ * each: bots a team lead removed (restorable, the Restore list's rule; bots the owner
+ * deleted can't come back and don't count), scheduled tasks, and project defaults.
+ * Model selections are stored as JSON.stringify output, so the quoted
+ * `"instanceId":"<id>"` match is exact.
+ */
+export const storedProviderAccountUsers = Effect.fn("storedProviderAccountUsers")(function* (
+  instanceId: ProviderInstanceId,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const needle = `"instanceId":${JSON.stringify(instanceId)}`;
+  const removedBots = yield* sql<{ readonly name: string }>`
+    SELECT b.name AS name FROM personal_bots b
+    WHERE b.deleted_at IS NOT NULL
+      AND (instr(b.model_selection_json, ${needle}) > 0
+        OR instr(coalesce(b.fallback_model_json, ''), ${needle}) > 0
+        OR instr(coalesce(b.schedule_json, ''), ${needle}) > 0)
+      AND EXISTS (
+        SELECT 1 FROM personal_lead_bot_actions a
+        WHERE a.target_bot_id = b.bot_id AND a.action = 'remove'
+          AND NOT EXISTS (
+            SELECT 1 FROM personal_bot_restores r
+            WHERE r.bot_id = b.bot_id AND r.restored_at > a.created_at
+          )
+      )
+    ORDER BY b.name
+  `;
+  const scheduled = yield* sql<{ readonly title: string }>`
+    SELECT title FROM scheduled_tasks WHERE instr(model_selection_json, ${needle}) > 0
+    ORDER BY title
+  `;
+  const projects = yield* sql<{ readonly title: string }>`
+    SELECT title FROM projection_projects
+    WHERE deleted_at IS NULL
+      AND instr(coalesce(default_model_selection_json, ''), ${needle}) > 0
+    ORDER BY title
+  `;
+  return [
+    ...removedBots.map((row) => `${row.name} (removed, can be restored)`),
+    ...scheduled.map((row) => `the scheduled task ${row.title}`),
+    ...projects.map((row) => `the project ${row.title}`),
+  ] as ReadonlyArray<string>;
+});
 
 /**
  * Deletes one added Antigravity account's profile and runtime temp folders.
@@ -219,10 +267,20 @@ export interface ProviderAccountsDeps {
   readonly getSettings: Effect.Effect<ServerSettings, unknown>;
   readonly mutate: (mutation: ProviderInstanceMutation) => Effect.Effect<unknown, unknown>;
   readonly listBots: Effect.Effect<ReadonlyArray<BotModelRefs>, unknown>;
+  /**
+   * Stored rows outside the live bot list that name the instance: removed (restorable)
+   * bots, scheduled tasks, project default models. One readable name each.
+   */
+  readonly storedUsers: (
+    instanceId: ProviderInstanceId,
+  ) => Effect.Effect<ReadonlyArray<string>, unknown>;
   /** A few random [a-z0-9] characters. */
   readonly randomSuffix: Effect.Effect<string>;
-  /** Waits (bounded) until the registry has closed the removed instance. */
-  readonly awaitInstanceClosed: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
+  /**
+   * Waits (bounded) until the registry has closed the removed instance. False when it
+   * did not in time: its folders are then kept, since a live process could still write.
+   */
+  readonly awaitInstanceClosed: (instanceId: ProviderInstanceId) => Effect.Effect<boolean>;
   /** Deletes the removed account's own folders. */
   readonly removeAccountFiles: (instanceId: ProviderInstanceId) => Effect.Effect<void, unknown>;
 }
@@ -324,7 +382,10 @@ export function makeProviderAccounts(deps: ProviderAccountsDeps) {
     const bots = yield* deps.listBots.pipe(
       Effect.mapError(failWith("Could not check which bots use the account.")),
     );
-    const users = providerAccountUsers(input.instanceId, bots, settings);
+    const stored = yield* deps
+      .storedUsers(input.instanceId)
+      .pipe(Effect.mapError(failWith("Could not check what uses the account.")));
+    const users = [...providerAccountUsers(input.instanceId, bots, settings), ...stored];
     if (users.length > 0) {
       return yield* new PersonalBotsError({
         message: removeBlockedMessage(providerAccountLabel(input.instanceId, instance), users),
@@ -335,7 +396,16 @@ export function makeProviderAccounts(deps: ProviderAccountsDeps) {
       .pipe(Effect.mapError(failWith("Could not remove the account.")));
     // The account is gone from settings; its folders go once its processes have stopped.
     // A failure here leaves only files no instance id can reach again (ids are never reused).
-    yield* deps.awaitInstanceClosed(input.instanceId);
+    const closed = yield* deps.awaitInstanceClosed(input.instanceId);
+    if (!closed) {
+      yield* Effect.logWarning(
+        "Removed provider account's folders kept: it did not stop in time.",
+        {
+          instanceId: input.instanceId,
+        },
+      );
+      return {};
+    }
     yield* deps.removeAccountFiles(input.instanceId).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("Removed provider account's folders were not deleted.", {

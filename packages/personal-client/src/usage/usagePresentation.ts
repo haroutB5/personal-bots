@@ -511,8 +511,8 @@ export function selectUsageCards(
           );
     for (const provider of instances) {
       const title =
-        instances.length > 1 && provider.instanceId !== driver
-          ? (provider.displayName ?? provider.instanceId)
+        instances.length > 1
+          ? (provider.displayName ?? USAGE_CARD_TITLES[driver])
           : USAGE_CARD_TITLES[driver];
       if (driver === "deepseek") {
         cards.push(deepSeekCard(provider, title));
