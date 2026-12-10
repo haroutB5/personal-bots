@@ -321,7 +321,8 @@ export function makeProviderAccounts(deps: ProviderAccountsDeps) {
         yield* deps.randomSuffix,
       );
       if (
-        instanceId === input.driver ||
+        // Only ids the phone can remove again (a bad suffix would leave an account stuck).
+        !isAddedProviderAccountId(instanceId, input.driver) ||
         Object.hasOwn(settings.providerInstances, instanceId) ||
         Object.hasOwn(settings.textGenerators ?? {}, instanceId)
       ) {

@@ -173,7 +173,8 @@ export const makePersonalWsHandlers = (deps: PersonalWsHandlerDeps) =>
       randomSuffix: Effect.gen(function* () {
         let suffix = "";
         for (let index = 0; index < 4; index += 1) {
-          suffix += (yield* Random.nextIntBetween(0, 36)).toString(36);
+          // nextIntBetween includes its upper bound: 0..35 is one base-36 digit.
+          suffix += (yield* Random.nextIntBetween(0, 35)).toString(36);
         }
         return suffix;
       }),

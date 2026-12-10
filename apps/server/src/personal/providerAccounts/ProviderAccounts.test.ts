@@ -78,13 +78,14 @@ function harness(
     readonly closes?: boolean;
     /** A stale full settings write brings the id back while it stops. */
     readonly comesBack?: boolean;
+    readonly suffixes?: ReadonlyArray<string>;
   } = {},
 ) {
   let settings = initial;
   const mutations: ProviderInstanceMutation[] = [];
   const removedFiles: string[] = [];
   const closed: string[] = [];
-  const suffixes = ["ab12", "cd34", "ef56"];
+  const suffixes = [...(options.suffixes ?? ["ab12", "cd34", "ef56"])];
   const accounts = makeProviderAccounts({
     getSettings: Effect.sync(() => settings),
     mutate: (mutation) =>
@@ -203,6 +204,15 @@ describe("makeProviderAccounts", () => {
       expect(
         yield* failureMessage(h.accounts.add({ driver: "antigravity", displayName: "old" })),
       ).toBe("Another account is already called old. Pick another name.");
+    }),
+  );
+
+  it.effect("never makes an id the phone could not remove again", () =>
+    Effect.gen(function* () {
+      // A five-character suffix ("xch10", seen on the emulator) is skipped for the next one.
+      const h = harness(settingsWith({}), [], { suffixes: ["xch10", "ab12"] });
+      const result = yield* h.accounts.add({ driver: "antigravity", displayName: "Gemini test" });
+      expect(result.instanceId).toBe("antigravity-gemini-test-ab12");
     }),
   );
 
