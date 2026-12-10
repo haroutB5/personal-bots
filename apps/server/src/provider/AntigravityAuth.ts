@@ -169,6 +169,15 @@ export function authFailureTag(cause: Cause.Cause<unknown>): string {
   return "Defect";
 }
 
+/**
+ * The setup step a ProviderSetupError names ("start", "complete", "logout"):
+ * a fixed word, unlike its detail. Undefined for any other failure.
+ */
+export function authFailureStep(cause: Cause.Cause<unknown>): string | undefined {
+  const error = Cause.findErrorOption(cause);
+  return Option.isSome(error) && isSetupError(error.value) ? error.value.operation : undefined;
+}
+
 const OPEN_SIGN_IN_PHASES: ReadonlySet<ProviderAuthState["phase"]> = new Set([
   "starting",
   "waiting",
@@ -276,6 +285,9 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
           yield* Effect.logWarning("Antigravity sign-in failed", {
             instanceId: options.instanceId,
             cause: authFailureTag(result.cause),
+            ...(authFailureStep(result.cause) !== undefined
+              ? { step: authFailureStep(result.cause) }
+              : {}),
             initialized: flow.initialized,
             callbackSent: flow.callbackSent,
           });
@@ -635,8 +647,13 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
         Stream.interruptWhen(Deferred.await(closed)),
       ),
     isLogoutPrompt: (text, hasAttachments) => !hasAttachments && text.trim() === "/logout",
+    // A sign-out, or a sign-in being cancelled, also stops the runtime and
+    // swaps the account's files, so it counts as open until it is done.
     signInOpen: Effect.sync(
-      () => activeFlow !== undefined && OPEN_SIGN_IN_PHASES.has(activeFlow.state.phase),
+      () =>
+        operation === "logout" ||
+        operation === "cancel" ||
+        (activeFlow !== undefined && OPEN_SIGN_IN_PHASES.has(activeFlow.state.phase)),
     ),
   };
 

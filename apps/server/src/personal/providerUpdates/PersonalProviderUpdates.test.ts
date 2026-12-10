@@ -1096,3 +1096,125 @@ it.effect("a stored failure on a model whose usage readings are spent reads as w
     assert.include(state.meta.get(smokeCheckMetaKey(AGY)) ?? "", '"status":"waiting_for_limit"');
   }).pipe(Effect.scoped),
 );
+
+it.effect("a test a sign-in cut short is not saved or alerted, and runs again after it", () =>
+  Effect.gen(function* () {
+    const { state, deps, setVersion } = makeHarness();
+    // The real runtime: opening a sign-in stops the test's process and
+    // refuses new turns until the sign-in ends.
+    let cutShort = true;
+    const service = yield* makeWith({
+      ...deps,
+      smokeTestFor: () =>
+        Effect.succeed(
+          Option.some((model: string) =>
+            Effect.suspend(() => {
+              state.smokeModels.push(model);
+              if (!cutShort) return Effect.void;
+              state.signingIn.add(CLAUDE);
+              return Effect.fail({
+                detail: "Antigravity sign-in or sign-out is in progress.",
+              });
+            }),
+          ),
+        ),
+    });
+    yield* service.handleProviders(state.providers);
+
+    setVersion("2.1.264");
+    yield* service.handleProviders(state.providers);
+    yield* service.drainChecks;
+    assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+    assert.notEqual(state.providers[0]?.smokeCheck?.status, "failed");
+    assert.notInclude(state.meta.get(smokeCheckMetaKey(CLAUDE)) ?? "", '"status":"failed"');
+    assert.deepEqual(state.pushes, []);
+
+    cutShort = false;
+    state.signingIn.clear();
+    yield* service.handleProviders(state.providers);
+    yield* service.drainChecks;
+    assert.deepEqual(state.smokeModels, ["claude-opus-5", "claude-opus-5"]);
+    assert.equal(state.providers[0]?.smokeCheck?.status, "passed");
+    assert.deepEqual(state.pushes, []);
+  }),
+);
+
+it.effect.each([
+  { name: "a missing binary", detail: "spawn antigravity ENOENT" },
+  { name: "a sign-in error", detail: "Antigravity sign-in or sign-out is in progress." },
+  { name: "a timeout", detail: "Antigravity text generation timed out." },
+])("$name on an account whose weekly limit is used up is still a failed update", ({ detail }) =>
+  Effect.gen(function* () {
+    const { state, deps, setVersion } = makeHarness();
+    yield* TestClock.setTime(Date.parse(NOW));
+    state.providers = [antigravity("1.5.25", 100)];
+    state.bots = [{ modelSelection: { instanceId: AGY, model: "gemini-4-neon" }, sortOrder: 0 }];
+    state.smokeFailure = detail;
+    const service = yield* makeWith(deps);
+    yield* service.handleProviders(state.providers);
+
+    setVersion("1.5.28");
+    yield* service.handleProviders(state.providers);
+    yield* service.drainChecks;
+
+    assert.equal(state.providers[0]?.smokeCheck?.status, "failed");
+    assert.equal(state.pushes.length, 1);
+  }),
+);
+
+it.effect("a spent window with no reset time does not turn a failure into a wait", () =>
+  Effect.gen(function* () {
+    const { state, deps, setVersion } = makeHarness();
+    yield* TestClock.setTime(Date.parse(NOW));
+    const spent = antigravity("1.5.25", 100);
+    const { resetsAt: _resetsAt, ...window } = spent.usageLimits!.windows[0]!;
+    state.providers = [{ ...spent, usageLimits: { ...spent.usageLimits!, windows: [window] } }];
+    state.bots = [{ modelSelection: { instanceId: AGY, model: "gemini-4-neon" }, sortOrder: 0 }];
+    state.smokeFailure = INVALID_OUTPUT;
+    const service = yield* makeWith(deps);
+    yield* service.handleProviders(state.providers);
+
+    setVersion("1.5.28");
+    yield* service.handleProviders(state.providers);
+    yield* service.drainChecks;
+
+    assert.equal(state.providers[0]?.smokeCheck?.status, "failed");
+    assert.equal(state.pushes.length, 1);
+  }),
+);
+
+it.effect("a stored failure read as waiting does not push a second alert when it fails again", () =>
+  Effect.gen(function* () {
+    const meta = new Map([
+      [
+        smokeCheckMetaKey(AGY),
+        JSON.stringify({
+          version: "1.5.25",
+          status: "failed",
+          checkedAt: "2026-09-15T09:00:00.000Z",
+          message: `gemini-4-neon: ${INVALID_OUTPUT}`,
+          model: "gemini-4-neon",
+          previousVersion: "1.5.28",
+        }),
+      ],
+    ]);
+    const { state, deps } = makeHarness(meta);
+    yield* TestClock.setTime(Date.parse(NOW));
+    state.providers = [antigravity("1.5.25", 100)];
+    state.bots = [{ modelSelection: { instanceId: AGY, model: "gemini-4-neon" }, sortOrder: 0 }];
+    state.smokeFailure = INVALID_OUTPUT;
+    const service = yield* makeWith(deps);
+    yield* service.handleProviders(state.providers);
+    yield* service.drainChecks;
+    assert.equal(state.providers[0]?.smokeCheck?.status, "waiting_for_limit");
+
+    // After the reset the test runs again and still fails: the alert for
+    // this version already went out when the failure was first stored.
+    yield* TestClock.setTime(Date.parse(WEEK_RESETS_AT) + 2 * 60 * 60_000);
+    yield* service.handleProviders(state.providers);
+    yield* service.drainChecks;
+    assert.deepEqual(state.smokeModels, ["gemini-4-neon"]);
+    assert.equal(state.providers[0]?.smokeCheck?.status, "failed");
+    assert.deepEqual(state.pushes, []);
+  }).pipe(Effect.scoped),
+);

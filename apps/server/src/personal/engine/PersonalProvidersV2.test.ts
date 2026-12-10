@@ -185,3 +185,28 @@ describe("PersonalProvidersV2 smoke test and usage", () => {
     );
   });
 });
+
+// Fork wiring (hbots 1.67.93): provider updates wait while an instance's
+// sign-in is open. An upstream merge that drops `signInOpen` from the auth
+// controller would make every update stop waiting without an error.
+describe("PersonalProvidersV2 sign-in state", () => {
+  it.effect("reads the instance's own auth controller, and false when it has none", () =>
+    Effect.gen(function* () {
+      const open = yield* withProviders(
+        () => Effect.succeed({ instanceId, auth: { signInOpen: Effect.succeed(true) } } as never),
+        (providers) => providers.signInOpen!(instanceId),
+      );
+      expect(open).toBe(true);
+      const none = yield* withProviders(
+        () => Effect.succeed({ instanceId } as never),
+        (providers) => providers.signInOpen!(instanceId),
+      );
+      expect(none).toBe(false);
+      const missing = yield* withProviders(
+        () => Effect.succeed(undefined),
+        (providers) => providers.signInOpen!(instanceId),
+      );
+      expect(missing).toBe(false);
+    }),
+  );
+});

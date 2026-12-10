@@ -51,17 +51,29 @@ const currentSmokeBlocks = (provider: ServerProvider): boolean => {
 };
 
 /**
- * The account is not known to be signed in. "unknown" counts only for a
- * provider that has a sign-in of its own (Antigravity, managed Codex): there it
- * means "not checked yet" or "never signed in", as for a just-added account.
- * Providers with no auth signal at all (Muse) always say "unknown" and would
- * otherwise never update.
+ * The account answered a usage read: it holds working credentials. Antigravity
+ * reports "unknown" after every server start until a bot session starts, so a
+ * signed-in account is told apart from a never-signed-in one by this reading.
+ */
+const accountAnsweredUsageRead = (provider: ServerProvider): boolean => {
+  const usage = provider.usageLimits;
+  return usage !== undefined && usage.unavailable === undefined && usage.windows.length > 0;
+};
+
+/**
+ * The account has not been seen signed in. "unknown" counts only for a
+ * provider that has a sign-in of its own (Antigravity, managed Codex) and only
+ * while nothing shows the account works: a just-added account that never
+ * signed in. Providers with no auth signal at all (Muse) always say "unknown"
+ * and would otherwise never update.
  */
 export function signInMissing(provider: ServerProvider): boolean {
   const status = provider.auth.status;
   return (
     status === "unauthenticated" ||
-    (status === "unknown" && provider.setup?.canAuthenticate === true)
+    (status === "unknown" &&
+      provider.setup?.canAuthenticate === true &&
+      !accountAnsweredUsageRead(provider))
   );
 }
 
@@ -106,7 +118,9 @@ export function autoUpdateBlockReason(provider: ServerProvider): string | null {
     return "This updater can't go back to an older version, so updates stay manual.";
   }
   if (signInMissing(provider)) {
-    return "Sign in before updates can run.";
+    return provider.auth.status === "unauthenticated"
+      ? "Sign in before updates can run."
+      : "The sign-in isn't confirmed yet. Updates run once the account has been used.";
   }
   if (advisory.latestVersion === null) {
     return "The latest version isn't known yet.";

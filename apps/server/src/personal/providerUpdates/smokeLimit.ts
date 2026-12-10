@@ -34,7 +34,8 @@ const LIMIT_PATTERNS: ReadonlyArray<RegExp> = [
   /\bcredit balance is too low\b/i,
   /\binsufficient[ _](?:balance|credits?|quota|funds)\b/i,
   /\bexceeded your (?:current )?quota\b/i,
-  /\bquota (?:exceeded|exhausted)\b/i,
+  // Antigravity's own pause reason: "Individual quota reached. Please upgrade ...".
+  /\bquota (?:exceeded|exhausted|reached)\b/i,
 ];
 
 /** The provider's error reads like a usage limit or an empty balance rather than a broken CLI. */
@@ -43,9 +44,20 @@ export function isUsageLimitFailure(detail: string): boolean {
 }
 
 /**
+ * The failure is the kind a quota sent as a chat message produces: the reply
+ * came back, but it was not the JSON asked for (or was empty). Only this kind
+ * can be explained by the usage readings; a crash, a missing binary, a timeout
+ * or a sign-in error says nothing about the account's usage.
+ */
+export function replyShapedFailure(detail: string): boolean {
+  return /\breturned (?:invalid structured output|empty text generation output)\b/i.test(detail);
+}
+
+/**
  * The provider's own usage readings say this model has no room left: a window
- * that applies to it is spent and its reset is still ahead (the same reading
- * the bots' usage-limit fallback trusts). Some providers do not say "limit" in
+ * that applies to it is spent and names a reset still ahead (the same reading
+ * the bots' usage-limit fallback trusts). A spent window with no reset time is
+ * not enough: the wait would have no end. Some providers do not say "limit" in
  * the failure itself: Antigravity sends its quota error as a chat message, so a
  * test that asked for JSON reads it as "invalid structured output".
  */
@@ -55,7 +67,20 @@ export function modelOutOfUsage(
   nowMs: number,
 ): boolean {
   const room = usageRoom(provider.usageLimits, model, nowMs);
-  return room.known && !room.room;
+  return room.known && !room.room && room.resetsAtMs !== null && room.resetsAtMs > nowMs;
+}
+
+/** A reply-shaped failure on a model whose usage readings are spent: the quota, not the update. */
+export function spentByReadings(
+  provider: Pick<ServerProvider, "usageLimits">,
+  failure: SmokeLimitFailure,
+  nowMs: number,
+): boolean {
+  return (
+    !isUsageLimitFailure(failure.detail) &&
+    replyShapedFailure(failure.detail) &&
+    modelOutOfUsage(provider, failure.model, nowMs)
+  );
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];

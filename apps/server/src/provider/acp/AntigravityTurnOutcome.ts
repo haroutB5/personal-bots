@@ -121,6 +121,19 @@ function statusError(text: string) {
   return match === null ? null : ([match[0], match[2], match[3], match[1]] as const);
 }
 
+/**
+ * The limit an Antigravity error text names, by the shapes turnFailure trusts, plus
+ * the agent's own "Individual quota reached." pause reason. A 429/RESOURCE_EXHAUSTED
+ * is a quota only when its message says so. Text that merely mentions a status is null.
+ */
+export function antigravityLimitInText(text: string): "quota" | "rate_limit" | null {
+  if (QUOTA_EXHAUSTED.test(text) || /^\s*Individual quota reached\b/i.test(text)) return "quota";
+  const apiError = API_ERROR.exec(text) ?? statusError(text);
+  if (apiError === null) return null;
+  if (apiError[1] !== "429" && apiError[3] !== "RESOURCE_EXHAUSTED") return null;
+  return /\bquota\b/i.test(apiError[2] ?? "") ? "quota" : "rate_limit";
+}
+
 function turnFailure(
   stopReason: EffectAcpSchema.StopReason,
   step: LastStep | undefined,

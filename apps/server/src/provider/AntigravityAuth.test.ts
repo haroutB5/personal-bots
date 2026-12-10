@@ -17,6 +17,7 @@ import * as AcpErrors from "effect-acp/errors";
 import type * as AcpSchema from "effect-acp/compat";
 
 import {
+  authFailureStep,
   authFailureTag,
   makeAntigravityAuth,
   type AntigravityAuth,
@@ -325,6 +326,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
     );
     assert.equal(authFailureTag(Cause.fail("https://accounts.google.com/x")), "UntaggedError");
     assert.equal(authFailureTag(Cause.die(new Error("boom"))), "Defect");
+    // A setup failure also names its step, a fixed word; never its detail.
+    const setup = new ProviderSetupError({
+      instanceId: ProviderInstanceId.make("antigravity-auth-test"),
+      operation: "complete",
+      detail: "callback https://accounts.google.com/x failed",
+    });
+    assert.equal(authFailureTag(Cause.fail(setup)), "ProviderSetupError");
+    assert.equal(authFailureStep(Cause.fail(setup)), "complete");
+    assert.isUndefined(
+      authFailureStep(Cause.fail(new AcpErrors.AcpProcessExitedError({ code: 1 }))),
+    );
   });
 
   it.effect("says Antigravity exited when its process dies during sign-in", () =>
@@ -597,6 +609,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
       yield* harness.auth.withProcess(stop, Effect.void).pipe(Scope.provide(processScope));
       const stopSessions = Effect.gen(function* () {
         harness.events.push("sessions-stop");
+        // A sign-out stops the runtime too, so updates wait for it.
+        assert.isTrue(yield* harness.auth.controller.signInOpen!);
         const denied = yield* harness.auth
           .withProcess(
             Effect.void,
@@ -618,6 +632,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
       ]);
       assert.deepEqual(harness.catalog(), []);
       yield* harness.auth.withProcess(Effect.void, Effect.void).pipe(Effect.scoped);
+      assert.isFalse(yield* harness.auth.controller.signInOpen!);
     }),
   );
 

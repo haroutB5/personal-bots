@@ -24,10 +24,9 @@ export interface ProviderAuthController {
   ) => Effect.Effect<ProviderAuthState, ProviderSetupError>;
   readonly isChangingCredentials?: Effect.Effect<boolean>;
   /**
-   * A sign-in flow is open (starting, waiting for the browser, or verifying).
-   * Background work that would restart or replace the provider runtime, such
-   * as an automatic update, waits for it. Unlike `isChangingCredentials` it
-   * does not block sessions.
+   * A sign-in is open or a sign-out is running: runtime updates wait; sessions don't.
+   * hbots fork line: PersonalProvidersV2Live reads it for provider updates; keep it
+   * across upstream merges (PersonalProvidersV2.test.ts "sign-in state").
    */
   readonly signInOpen?: Effect.Effect<boolean>;
   readonly invalidate?: Effect.Effect<void>;

@@ -73,16 +73,15 @@ import {
   canManageAutoUpdate,
   decodePersistedAutoUpdate,
   SIGN_IN_OPEN_REASON,
-  signInMissing,
   encodePersistedAutoUpdate,
   type PersistedAutoUpdate,
 } from "./providerAutoUpdate.ts";
 import {
   isUsageLimitFailure,
-  modelOutOfUsage,
   smokeLimitDueAtMs,
   smokeLimitResetMs,
   smokeLimitRetryAtMs,
+  spentByReadings,
   type SmokeLimitFailure,
 } from "./smokeLimit.ts";
 
@@ -95,6 +94,12 @@ const MESSAGE_MAX_LENGTH = 500;
 const SPENT_BY_READINGS_NOTE = "Its usage limit is used up, so the test waits for the reset.";
 /** The verdict of a provider no bot uses: nothing to test it with, so the update stays. */
 const UNTESTED = "untested" as const;
+/**
+ * The test did not count: a sign-in opened on the provider, which stops its
+ * runtime and refuses new turns until it ends. Nothing is saved or alerted;
+ * the test runs again once the sign-in is over.
+ */
+const SIGN_IN_DEFERRED = "sign-in-deferred" as const;
 const UNTESTED_RESULT = {
   status: "updated",
   message: "Updated automatically. Not tested: no bot uses it.",
@@ -117,6 +122,9 @@ const PersistedSmokeCheck = Schema.Struct({
   missingModels: Schema.optional(Schema.Array(Schema.String)),
   // The owner pressed Test: not about an update, so no alert and no "Update broke".
   manual: Schema.optional(Schema.Boolean),
+  // An "Update broke" push already went out for this version, so a later
+  // failure of the same version stays quiet even after a wait for a limit.
+  alerted: Schema.optional(Schema.Boolean),
 });
 export type PersistedSmokeCheck = typeof PersistedSmokeCheck.Type;
 const decodePersisted = Schema.decodeUnknownEffect(Schema.fromJsonString(PersistedSmokeCheck));
@@ -505,10 +513,31 @@ export const makeWith = (
           ),
         );
 
-    const runCheckNow = (request: CheckRequest): Effect.Effect<PersistedSmokeCheck | null> =>
+    /** Puts back what the row showed before a test that did not count. */
+    const deferForSignIn = (request: CheckRequest) =>
+      Effect.gen(function* () {
+        const previous = request.previous;
+        yield* deps.setSmokeCheck(
+          request.provider.instanceId,
+          previous !== null && previous.version === request.version ? projectionOf(previous) : null,
+        );
+        yield* Effect.logInfo("personal provider test message waits for a sign-in", {
+          instanceId: request.provider.instanceId,
+          version: request.version,
+        });
+        return SIGN_IN_DEFERRED;
+      });
+
+    const runCheckNow = (
+      request: CheckRequest,
+    ): Effect.Effect<PersistedSmokeCheck | null | typeof SIGN_IN_DEFERRED> =>
       Effect.gen(function* () {
         const { provider, version } = request;
         const instanceId = provider.instanceId;
+        // Queued before a sign-in opened: the runtime is not there to test.
+        if (yield* signInOpenOn(yield* deps.getProviders, instanceId)) {
+          return yield* deferForSignIn(request);
+        }
         yield* deps.setSmokeCheck(instanceId, {
           status: "checking",
           version,
@@ -558,6 +587,11 @@ export const makeWith = (
           }
         }
         const lastFailure = failures.at(-1) ?? null;
+        // A sign-in that opened during the test stops the runtime and refuses
+        // new turns, so the failure says nothing about the update.
+        if (!passed && (yield* signInOpenOn(yield* deps.getProviders, instanceId))) {
+          return yield* deferForSignIn(request);
+        }
         const nowMs = yield* Clock.currentTimeMillis;
         const checkedAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
         // The newest usage readings: the snapshot the test was queued with can
@@ -567,21 +601,18 @@ export const makeWith = (
           provider;
         // Out of usage is not a broken update: wait for the reset instead. The
         // error may say so itself, or the provider's own usage readings do.
-        const spentByReadings = (failure: SmokeLimitFailure) =>
-          !isUsageLimitFailure(failure.detail) && modelOutOfUsage(readings, failure.model, nowMs);
+        const spent = (failure: SmokeLimitFailure) => spentByReadings(readings, failure, nowMs);
         const limited =
           !passed &&
           failures.length > 0 &&
-          failures.every(
-            (failure) => isUsageLimitFailure(failure.detail) || spentByReadings(failure),
-          );
+          failures.every((failure) => isUsageLimitFailure(failure.detail) || spent(failure));
         // Named, because "it failed" alone sends someone hunting an outage when
         // one bot simply points at a model that is gone.
         const message =
           lastFailure === null
             ? "No model could be tested."
             : `${lastFailure.model}: ${lastFailure.detail}${
-                limited && spentByReadings(lastFailure) ? ` ${SPENT_BY_READINGS_NOTE}` : ""
+                limited && spent(lastFailure) ? ` ${SPENT_BY_READINGS_NOTE}` : ""
               }`;
         const retryAtMs = limited
           ? smokeLimitRetryAtMs(
@@ -597,7 +628,14 @@ export const makeWith = (
             )
           : null;
         const previousVersion = previousWorkingVersion(request.previous, version);
+        // One alert per version: a re-check that fails again stays quiet, also
+        // after a wait for a usage limit that followed the alert.
+        const alreadyAlerted =
+          request.previous?.version === version &&
+          (request.previous.status === "failed" || request.previous.alerted === true);
+        const alerts = !passed && retryAtMs === null && request.manual !== true && !alreadyAlerted;
         const common = {
+          ...(alreadyAlerted || alerts ? { alerted: true } : {}),
           ...(request.manual === true ? { manual: true } : {}),
           ...(previousVersion !== undefined && request.manual !== true ? { previousVersion } : {}),
         };
@@ -653,10 +691,7 @@ export const makeWith = (
           version,
           message: next.message,
         });
-        // One alert per version: a re-check that fails again stays quiet.
-        const alreadyAlerted =
-          request.previous?.status === "failed" && request.previous.version === version;
-        if (!alreadyAlerted && request.manual !== true) {
+        if (alerts) {
           yield* deps.notifyBroken({ instanceId, label: providerProductName(provider), version });
         }
         return next;
@@ -728,9 +763,8 @@ export const makeWith = (
         const storedModel =
           stored.model ?? (separator > 0 ? stored.message.slice(0, separator) : "");
         const spent =
-          !isUsageLimitFailure(stored.message) &&
           storedModel.length > 0 &&
-          modelOutOfUsage(provider, storedModel, nowMs);
+          spentByReadings(provider, { model: storedModel, detail: stored.message }, nowMs);
         if (!isUsageLimitFailure(stored.message) && !spent) return stored;
         const checkedMs = stored.checkedAt === null ? Number.NaN : Date.parse(stored.checkedAt);
         const resetMs = smokeLimitResetMs({
@@ -744,6 +778,8 @@ export const makeWith = (
         const converted: PersistedSmokeCheck = {
           ...stored,
           ...(spent ? { message: `${stored.message} ${SPENT_BY_READINGS_NOTE}` } : {}),
+          // Its "Update broke" push already went out when it was stored.
+          ...(stored.manual !== true ? { alerted: true } : {}),
           status: "waiting_for_limit",
           retryAt: DateTime.formatIso(DateTime.makeUnsafe(smokeLimitRetryAtMs(resetMs, nowMs))),
         };
@@ -798,9 +834,9 @@ export const makeWith = (
               return;
             }
           }
-          // Signed out (or not signed in yet) is not a broken update; the check
-          // runs once the account is back. A sign-in in progress wins too.
-          if (signInMissing(provider)) return;
+          // Signed out is not a broken update; the check runs once the account
+          // is back. A sign-in in progress wins too.
+          if (provider.auth.status === "unauthenticated") return;
           if (yield* signInOpenOn(yield* deps.getProviders, instanceId)) return;
         }
         const models = botModelsFor(bots, instanceId);
@@ -925,29 +961,54 @@ export const makeWith = (
       });
 
     /**
-     * The smoke result for the version just installed, on this instance's own
-     * account. Null means "could not run"; `UNTESTED` means no bot uses the
-     * instance, so there is nothing a broken update could break and the update
-     * stays. (A just-added account no bot uses yet was tested on the provider's
-     * default model, before it was signed in, and rolled back for that.)
+     * Who the after-update test runs as: this instance with its bots' models,
+     * else another account of the same provider that bots use and that now
+     * reports the same version (one shared runtime, as Antigravity's accounts
+     * have, so this update reached its bots too). Null when no bot uses the
+     * runtime at all. The provider's default model is never used: a
+     * just-added account no bot uses yet was tested on it before it was
+     * signed in, and rolled back for that.
+     */
+    const testTargetFor = (provider: ServerProvider, bots: ReadonlyArray<PersonalBot>) =>
+      Effect.gen(function* () {
+        const own = botModelsFor(bots, provider.instanceId);
+        if (own.length > 0) return { target: provider, models: own };
+        for (const sibling of yield* deps.getProviders) {
+          if (sibling.instanceId === provider.instanceId) continue;
+          if (sibling.driver !== provider.driver || sibling.version !== provider.version) continue;
+          const models = botModelsFor(bots, sibling.instanceId);
+          if (models.length > 0) return { target: sibling, models };
+        }
+        return null;
+      });
+
+    /**
+     * The smoke result for the version just installed. Null means "could not
+     * run"; `UNTESTED` means no bot uses the runtime, so there is nothing a
+     * broken update could break and the update stays; `SIGN_IN_DEFERRED`
+     * means a sign-in is open, so the test waits for it.
      */
     const autoUpdateCheck = (
       provider: ServerProvider,
       bots: ReadonlyArray<PersonalBot>,
-    ): Effect.Effect<PersistedSmokeCheck | null | typeof UNTESTED> =>
+    ): Effect.Effect<PersistedSmokeCheck | null | typeof UNTESTED | typeof SIGN_IN_DEFERRED> =>
       Effect.gen(function* () {
-        const instanceId = provider.instanceId;
         const version = provider.version;
         if (version === null) return null;
-        const models = botModelsFor(bots, instanceId);
-        if (models.length === 0) return UNTESTED;
+        if (yield* signInOpenOn(yield* deps.getProviders, provider.instanceId)) {
+          return SIGN_IN_DEFERRED;
+        }
+        const chosen = yield* testTargetFor(provider, bots);
+        if (chosen === null) return UNTESTED;
+        const { target, models } = chosen;
+        const instanceId = target.instanceId;
         // A snapshot change may already have queued the same test; wait for
         // whatever is running and reuse its verdict.
         yield* worker.drain;
         const existing = yield* checkLock.withPermits(1)(
           Effect.gen(function* () {
             const nowMs = yield* Clock.currentTimeMillis;
-            return yield* readVerdict(provider, nowMs);
+            return yield* readVerdict(target, nowMs);
           }),
         );
         if (existing !== null && existing.version === version && existing.status !== "baseline") {
@@ -957,12 +1018,48 @@ export const makeWith = (
         if (Option.isNone(test)) return null;
         checking.add(instanceId);
         return yield* runCheckNow({
-          provider,
+          provider: target,
           version,
           models,
           test: test.value,
           previous: existing,
         }).pipe(Effect.ensuring(Effect.sync(() => checking.delete(instanceId))));
+      });
+
+    const rollbackWaitsForSignIn = (instanceId: ProviderInstanceId, record: PersistedAutoUpdate) =>
+      Effect.gen(function* () {
+        if (!(yield* signInOpenOn(yield* deps.getProviders, instanceId))) return false;
+        yield* Effect.logInfo("personal provider auto-update rollback waits for a sign-in", {
+          instanceId,
+          from: record.toVersion,
+          to: record.fromVersion,
+        });
+        return true;
+      });
+
+    /**
+     * Going back moved every account that shares this runtime back too. Each
+     * of them gets the same result, so none of them tries the same bad
+     * release again tomorrow (only a newer release is tried).
+     */
+    const recordSharedRollback = (
+      provider: ServerProvider,
+      result: PersistedAutoUpdate,
+      providers: ReadonlyArray<ServerProvider>,
+    ) =>
+      Effect.gen(function* () {
+        for (const sibling of providers) {
+          if (sibling.instanceId === provider.instanceId) continue;
+          if (sibling.driver !== provider.driver || sibling.version !== provider.version) continue;
+          if (autoUpdating.has(sibling.instanceId)) continue;
+          const current = yield* readAutoUpdate(sibling.instanceId);
+          if (current?.status === "updating") continue;
+          yield* completeAutoUpdate(sibling, {
+            ...result,
+            message:
+              `${result.message ?? ""} Its accounts share one runtime, so this one went back too.`.trim(),
+          });
+        }
       });
 
     const rollBackAutoUpdate = (
@@ -978,6 +1075,10 @@ export const makeWith = (
         const instanceId = provider.instanceId;
         const fromVersion = record.fromVersion;
         const failureSummary = options.summary ?? `${record.toVersion} failed the test: ${reason}`;
+        // A sign-in that opened since the test wins: going back replaces the
+        // runtime under it. Nothing is written, so the record stays "updating"
+        // and a later pass (once the sign-in is over) finishes this update.
+        if (yield* rollbackWaitsForSignIn(instanceId, record)) return;
         if (fromVersion === null) {
           yield* completeAutoUpdate(provider, {
             ...record,
@@ -1038,17 +1139,8 @@ export const makeWith = (
           return;
         }
 
-        // A sign-in that opened during the test wins: going back replaces the
-        // runtime under it. The record stays "updating", so a later pass (once
-        // the sign-in is over) finishes this update and goes back then.
-        if (yield* signInOpenOn(yield* deps.getProviders, instanceId)) {
-          yield* Effect.logInfo("personal provider auto-update rollback waits for a sign-in", {
-            instanceId,
-            from: record.toVersion,
-            to: fromVersion,
-          });
-          return;
-        }
+        // Checked again right before the runtime is replaced.
+        if (yield* rollbackWaitsForSignIn(instanceId, record)) return;
         // If the process dies during the rollback, this record stops the same
         // bad release from being tried again tomorrow.
         const goingBack: PersistedAutoUpdate = {
@@ -1075,11 +1167,13 @@ export const makeWith = (
             message: null,
           });
           yield* deps.setSmokeCheck(instanceId, null);
-          yield* completeAutoUpdate(after, {
+          const wentBack: PersistedAutoUpdate = {
             ...goingBack,
             status: options.status ?? "rolled_back",
             message: `${failureSummary} Went back to ${fromVersion}.`,
-          });
+          };
+          yield* completeAutoUpdate(after, wentBack);
+          yield* recordSharedRollback(after, wentBack, afterProviders);
           return;
         }
         const rollbackReason = Exit.isFailure(outcome)
@@ -1134,6 +1228,8 @@ export const makeWith = (
         }
 
         const verdict = yield* autoUpdateCheck(refreshed, bots);
+        // The record stays "updating": the next pass after the sign-in tests it.
+        if (verdict === SIGN_IN_DEFERRED) return;
         if (verdict === UNTESTED) {
           yield* completeAutoUpdate(refreshed, { ...updating, ...UNTESTED_RESULT });
           return;
@@ -1174,6 +1270,7 @@ export const makeWith = (
       Effect.gen(function* () {
         const delivered = provider.version;
         const verdict = yield* autoUpdateCheck(provider, bots);
+        if (verdict === SIGN_IN_DEFERRED) return;
         const testNote =
           verdict === null
             ? " The test could not run."
@@ -1202,6 +1299,7 @@ export const makeWith = (
           return;
         }
         const verdict = yield* autoUpdateCheck(provider, bots);
+        if (verdict === SIGN_IN_DEFERRED) return;
         if (verdict === UNTESTED) {
           yield* completeAutoUpdate(provider, { ...record, ...UNTESTED_RESULT });
           return;
@@ -1239,28 +1337,40 @@ export const makeWith = (
         const instanceId = provider.instanceId;
         if (autoUpdating.has(instanceId)) return;
         const record = yield* readAutoUpdate(instanceId);
-        const blockReason =
-          autoUpdateBlockReason(provider) ??
-          ((yield* signInOpenOn(providers, instanceId)) ? SIGN_IN_OPEN_REASON : null);
-        if (blockReason !== null) {
-          yield* projectAutoUpdate(
+        const project = (blockReason: string | null) =>
+          projectAutoUpdate(
             provider,
             blockReason,
             record,
             record === null ? null : autoUpdateRetryAtMs(record),
           );
+        // A sign-in on this account or another of the same provider wins over
+        // everything here, finishing or undoing an update included.
+        if (yield* signInOpenOn(providers, instanceId)) {
+          yield* project(SIGN_IN_OPEN_REASON);
+          return;
+        }
+        // An update already installed is finished (tested, or undone) before
+        // anything else, behind or not: a newer release must not leave a
+        // version that failed its test in place. Going back needs no sign-in,
+        // and "not checked since the server started" must not hold it up;
+        // only a signed-out account waits, because its test cannot run.
+        if (
+          record?.status === "updating" &&
+          provider.version !== null &&
+          provider.version !== record.fromVersion &&
+          provider.auth.status !== "unauthenticated"
+        ) {
+          yield* finishInterruptedUpdate(provider, record, bots);
+          return;
+        }
+        const blockReason = autoUpdateBlockReason(provider);
+        if (blockReason !== null) {
+          yield* project(blockReason);
           return;
         }
         const behind = provider.versionAdvisory?.status === "behind_latest";
         if (!behind) {
-          if (
-            record?.status === "updating" &&
-            provider.version !== null &&
-            provider.version !== record.fromVersion
-          ) {
-            yield* finishInterruptedUpdate(provider, record, bots);
-            return;
-          }
           // A crash after the command landed leaves "failed"; the version is
           // now the target, so finish with the smoke test.
           if (record?.status === "failed" && provider.version === record.toVersion) {
@@ -1335,6 +1445,12 @@ export const makeWith = (
           yield* projectAutoUpdate(provider, autoUpdateBlockReason(provider), record, null);
           return;
         }
+        // Checked again right before the install: the turn and session reads
+        // above take time, and a sign-in that opened meanwhile still wins.
+        if (yield* signInOpenOn(yield* deps.getProviders, instanceId)) {
+          yield* project(SIGN_IN_OPEN_REASON);
+          return;
+        }
         yield* ensureSmokeBaseline(provider);
         autoUpdating.add(instanceId);
         yield* runAutoUpdate(provider, bots).pipe(
@@ -1350,10 +1466,14 @@ export const makeWith = (
 
     const autoUpdatePass: Effect.Effect<void> = autoUpdateLock.withPermits(1)(
       Effect.gen(function* () {
-        const providers = yield* deps.getProviders;
         const bots = yield* deps.listBots;
         const nowMs = yield* Clock.currentTimeMillis;
-        for (const provider of providers) {
+        for (const { instanceId } of yield* deps.getProviders) {
+          // Read again for each one: an update on one account of a shared
+          // runtime changes the version of its other accounts mid-pass.
+          const providers = yield* deps.getProviders;
+          const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+          if (provider === undefined) continue;
           yield* considerAutoUpdate(provider, providers, bots, nowMs);
         }
       }).pipe(Effect.catchCause(logFailure("personal provider auto-update pass failed"))),
@@ -1412,6 +1532,9 @@ export const makeWith = (
         }
         if (!provider.enabled) return yield* refuse("Turn it on before testing it.");
         if (checking.has(provider.instanceId)) return;
+        if (yield* signInOpenOn(yield* deps.getProviders, provider.instanceId)) {
+          return yield* refuse("A sign-in is in progress. Test it when the sign-in is done.");
+        }
         const test = yield* deps.smokeTestFor(provider.instanceId);
         if (Option.isNone(test)) return yield* refuse("This provider has no test message.");
         const model =

@@ -478,16 +478,44 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
     {
       name: "a quota error sent as the reply",
       output: "RESOURCE_EXHAUSTED (code 429): Individual quota reached.",
+      detail: "usage limit",
     },
-    { name: "a QUOTA_EXHAUSTED reply", output: "Error: reason:QUOTA_EXHAUSTED" },
-  ])("names $name as a usage limit, not invalid output", ({ output }) =>
+    {
+      name: "a QUOTA_EXHAUSTED reply",
+      output: "Error: reason:QUOTA_EXHAUSTED",
+      detail: "usage limit",
+    },
+    {
+      name: "the agent's own pause reason",
+      output: "Individual quota reached. Please upgrade your subscription. Resets in 3h53m7s.",
+      detail: "usage limit",
+    },
+    {
+      name: "a per-minute rate limit",
+      output: "RESOURCE_EXHAUSTED (code 429): Too many requests, retry later.",
+      detail: "rate limit",
+    },
+  ])("names $name as a limit, not invalid output", ({ output, detail }) =>
     Effect.gen(function* () {
       const fixture = yield* makeFixture({ outputs: [output] });
       const error = yield* fixture.textGeneration
         .generateThreadTitle(fixture.titleInput)
         .pipe(Effect.flip);
-      expect(error.detail).toContain("usage limit");
+      expect(error.detail).toContain(detail);
       expect(error.detail).not.toContain("invalid structured output");
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("prose that only mentions a quota status stays invalid output", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({
+        outputs: ["Fix the RESOURCE_EXHAUSTED and QUOTA_EXHAUSTED handling"],
+      });
+      const error = yield* fixture.textGeneration
+        .generateThreadTitle(fixture.titleInput)
+        .pipe(Effect.flip);
+      expect(error.detail).toContain("invalid structured output");
       yield* fixture.assertCleaned;
     }),
   );

@@ -16,6 +16,7 @@ import {
   applyAntigravityAcpModelSelection,
 } from "../provider/acp/AntigravityAcpSupport.ts";
 import { removeAntigravitySessionFiles } from "../provider/acp/AntigravitySessionFiles.ts";
+import { antigravityLimitInText } from "../provider/acp/AntigravityTurnOutcome.ts";
 import {
   ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
   isAntigravitySignInRequiredError,
@@ -24,9 +25,10 @@ import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSession
 import { collectSessionConfigOptionValues } from "@t3tools/provider-acp/server/runtimeModel";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
-// The Google API status names AntigravityTurnOutcome trusts for a spent quota.
-const QUOTA_REPLY = /\b(?:QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED)\b/;
+// A limit the reply names (see antigravityLimitInText), worded so the test after
+// an update reads it as a usage limit and waits instead of calling it broken.
 const QUOTA_DETAIL = "Antigravity hit its usage limit: the account's quota is used up.";
+const RATE_LIMIT_DETAIL = "Antigravity hit a rate limit (too many requests).";
 const ANTIGRAVITY_TIMEOUT_MS = 180_000;
 const MAX_OUTPUT_CHARS = 128_000;
 const isTextGenerationError = Schema.is(TextGenerationError);
@@ -315,8 +317,8 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
                 detail: "Antigravity text generation was cancelled.",
               });
             }
-            // The agent maps only the SDK's QUOTA_EXHAUSTED stop reason to `refusal`
-            // (see AntigravityTurnOutcome), so this is the account's quota.
+            // The agent maps only the SDK's QUOTA_EXHAUSTED stop reason to `refusal`;
+            // AntigravityTurnOutcome reads a bot turn's `refusal` as the quota too.
             if (result.stopReason === "refusal") {
               return yield* new TextGenerationError({ operation, detail: QUOTA_DETAIL });
             }
@@ -349,11 +351,15 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
           // Antigravity reports an upstream API failure as a chat message, so a
           // spent quota arrives here as a reply that is not JSON. Name it, so a
           // test after an update waits for the reset instead of calling it broken.
-          Effect.mapError((error) =>
-            QUOTA_REPLY.test(rawResult)
-              ? new TextGenerationError({ operation, detail: QUOTA_DETAIL })
-              : error,
-          ),
+          Effect.mapError((error) => {
+            const limit = antigravityLimitInText(rawResult);
+            return limit === null
+              ? error
+              : new TextGenerationError({
+                  operation,
+                  detail: limit === "quota" ? QUOTA_DETAIL : RATE_LIMIT_DETAIL,
+                });
+          }),
         );
       }).pipe(
         Effect.scoped,

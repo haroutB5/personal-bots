@@ -480,11 +480,27 @@ it.effect("does not auto-update an account that is not signed in yet or signed o
     yield* service.autoUpdatePass;
     assert.deepEqual(state.updates, []);
     assert.equal(state.providers[0]?.autoUpdate?.status, "blocked");
-    assert.equal(state.providers[0]?.autoUpdate?.message, "Sign in before updates can run.");
+    assert.equal(
+      state.providers[0]?.autoUpdate?.message,
+      "The sign-in isn't confirmed yet. Updates run once the account has been used.",
+    );
+
+    // A failed usage read is no proof of a working account either.
+    state.providers = [
+      {
+        ...behind,
+        auth: { status: "unknown" },
+        setup: SIGN_IN_SETUP,
+        usageLimits: { checkedAt: NOW, windows: [], unavailable: { reason: "probeFailed" } },
+      },
+    ];
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, []);
 
     state.providers = [{ ...behind, auth: { status: "unauthenticated" }, setup: SIGN_IN_SETUP }];
     yield* service.autoUpdatePass;
     assert.deepEqual(state.updates, []);
+    assert.equal(state.providers[0]?.autoUpdate?.message, "Sign in before updates can run.");
 
     state.providers = [{ ...behind, setup: SIGN_IN_SETUP }];
     yield* service.autoUpdatePass;
@@ -534,24 +550,63 @@ it.effect("waits while a sign-in is open on this account or another of the same 
   }).pipe(Effect.scoped),
 );
 
-it.effect("a sign-in that opens during the test wins: going back waits for it to end", () =>
+it.effect(
+  "a sign-in that cuts the test short wins: no alert, no going back, a fresh test after",
+  () =>
+    Effect.gen(function* () {
+      const { state, deps } = makeHarness();
+      const service = yield* makeWith(deps);
+      // As the real runtime does: the sign-in stops the test's turn.
+      state.smokeFailure = "Antigravity sign-in or sign-out is in progress.";
+      state.duringSmoke = () => void state.signingIn.add(CLAUDE);
+
+      yield* service.autoUpdatePass;
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.equal(state.providers[0]?.version, "2.1.317");
+      // The record still says "updating" and no verdict was saved.
+      assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updating"');
+      assert.notEqual(state.providers[0]?.smokeCheck?.status, "failed");
+      assert.deepEqual(state.pushes, []);
+
+      // Still signing in: nothing moves and nothing is tested.
+      yield* service.autoUpdatePass;
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+
+      state.duringSmoke = undefined;
+      state.smokeFailure = null;
+      state.signingIn.clear();
+      yield* service.autoUpdatePass;
+      assert.deepEqual(state.smokeModels, ["claude-opus-5", "claude-opus-5"]);
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.equal(state.providers[0]?.version, "2.1.317");
+      assert.equal(state.providers[0]?.autoUpdate?.status, "updated");
+      assert.deepEqual(state.pushes, []);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("a sign-in that opens after a real failure: going back waits for it to end", () =>
   Effect.gen(function* () {
     const { state, deps } = makeHarness();
-    const service = yield* makeWith(deps);
+    const service = yield* makeWith({
+      ...deps,
+      // The sign-in opens between the verdict and going back.
+      notifyBroken: (input) =>
+        Effect.sync(() => {
+          state.pushes.push(input);
+          state.signingIn.add(CLAUDE);
+        }),
+    });
     state.smokeFailure = "API Error: 500";
-    state.duringSmoke = () => void state.signingIn.add(CLAUDE);
 
     yield* service.autoUpdatePass;
     assert.deepEqual(state.updates, [{ rollback: false }]);
-    assert.equal(state.providers[0]?.version, "2.1.317");
-    // The record still says "updating": a later pass finishes it.
+    assert.equal(state.pushes.length, 1);
     assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updating"');
 
-    // Still signing in: nothing moves.
     yield* service.autoUpdatePass;
     assert.deepEqual(state.updates, [{ rollback: false }]);
 
-    state.duringSmoke = undefined;
     state.signingIn.clear();
     yield* service.autoUpdatePass;
     assert.deepEqual(state.updates, [
@@ -560,8 +615,81 @@ it.effect("a sign-in that opens during the test wins: going back waits for it to
     ]);
     assert.equal(state.providers[0]?.version, "2.1.310");
     assert.equal(state.providers[0]?.autoUpdate?.status, "rolled_back");
-    // The test ran once; the later pass reused its verdict.
+    // The test ran once; the later pass reused its verdict, and one alert went out.
     assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+    assert.equal(state.pushes.length, 1);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a sign-in that opens while the update waits for its turn check stops the install", () =>
+  Effect.gen(function* () {
+    const { state, deps } = makeHarness();
+    const service = yield* makeWith({
+      ...deps,
+      // Read between the first sign-in check and the install.
+      listSessions: Effect.sync(() => {
+        state.signingIn.add(CLAUDE);
+        return state.sessions;
+      }),
+    });
+
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, []);
+    assert.equal(
+      state.providers[0]?.autoUpdate?.message,
+      "Sign-in is in progress. Updates wait until it finishes.",
+    );
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a signed-in account the server has not checked since it started still updates", () =>
+  Effect.gen(function* () {
+    const { state, deps } = makeHarness();
+    const service = yield* makeWith(deps);
+    // Antigravity says "unknown" after every restart until a bot session
+    // starts; its usage read shows the account works.
+    state.providers = [
+      {
+        ...claude("2.1.310", "2.1.317"),
+        auth: { status: "unknown" },
+        setup: SIGN_IN_SETUP,
+        usageLimits: {
+          checkedAt: NOW,
+          windows: [{ id: "gemini-weekly", kind: "weekly", label: "Weekly", usedPercent: 10 }],
+        },
+      } as ServerProvider,
+    ];
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, [{ rollback: false }]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("an update a restart interrupted is finished while auth is not checked yet", () =>
+  Effect.gen(function* () {
+    const meta = new Map([
+      [
+        autoUpdateMetaKey(CLAUDE),
+        JSON.stringify({
+          status: "updating",
+          fromVersion: "2.1.310",
+          toVersion: "2.1.317",
+          message: "Updating to 2.1.317.",
+          attemptedAt: NOW,
+          finishedAt: null,
+        }),
+      ],
+    ]);
+    const { state, deps } = makeHarness(meta);
+    const service = yield* makeWith(deps);
+    // A newer release is out by now, and the account is not checked since the restart.
+    state.providers = [
+      { ...claude("2.1.317", "2.1.320"), auth: { status: "unknown" }, setup: SIGN_IN_SETUP },
+    ];
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+    assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updated"');
+    // The next release still waits until the account is seen signed in.
+    assert.deepEqual(state.updates, []);
   }).pipe(Effect.scoped),
 );
 
@@ -623,4 +751,76 @@ it.effect(
       const second = state.providers.find((provider) => provider.instanceId === SECOND);
       assert.equal(second?.autoUpdate?.status, "updated");
     }).pipe(Effect.scoped),
+);
+
+/**
+ * Two accounts on one shared runtime, as Antigravity's are: updating either
+ * moves both. The first listed (UNUSED) has no bots; SECOND does.
+ */
+const UNUSED = ProviderInstanceId.make("claudeAgent-unused");
+const sharedRuntime = (state: ReturnType<typeof makeHarness>["state"]) => {
+  state.providers = [
+    { ...claude("2.1.310", "2.1.317"), instanceId: UNUSED },
+    { ...claude("2.1.310", "2.1.317"), instanceId: SECOND },
+  ];
+  state.bots = [
+    {
+      modelSelection: { instanceId: SECOND, model: "claude-opus-5" },
+      sortOrder: 0,
+    } as unknown as PersonalBot,
+  ];
+  return (input: Parameters<PersonalProviderUpdatesDeps["updateProvider"]>[0]) =>
+    Effect.sync(() => {
+      const target = input.targetVersion ?? input.provider.versionAdvisory?.latestVersion ?? "";
+      state.updates.push({
+        ...(input.targetVersion === undefined ? {} : { targetVersion: input.targetVersion }),
+        rollback: input.rollback === true,
+      });
+      state.providers = state.providers.map((provider) => ({
+        ...provider,
+        version: target,
+        versionAdvisory: advisory(target, "2.1.317"),
+      }));
+      return state.providers;
+    });
+};
+
+it.effect("an unused account on a shared runtime is tested through the account bots use", () =>
+  Effect.gen(function* () {
+    const { state, deps } = makeHarness();
+    const updateProvider = sharedRuntime(state);
+    const service = yield* makeWith({ ...deps, updateProvider });
+
+    yield* service.autoUpdatePass;
+
+    // One install moved both accounts; the other account is not updated again.
+    assert.deepEqual(state.updates, [{ rollback: false }]);
+    assert.deepEqual(state.smokeInstances, [SECOND]);
+    const unused = state.providers.find((provider) => provider.instanceId === UNUSED);
+    assert.equal(unused?.autoUpdate?.status, "updated");
+    assert.notInclude(unused?.autoUpdate?.message ?? "", "Not tested");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a shared runtime that fails through the used account goes back for both accounts", () =>
+  Effect.gen(function* () {
+    const { state, deps } = makeHarness();
+    const updateProvider = sharedRuntime(state);
+    const service = yield* makeWith({ ...deps, updateProvider });
+    state.smokeFailure = "API Error: 500";
+
+    yield* service.autoUpdatePass;
+
+    assert.deepEqual(state.updates, [
+      { rollback: false },
+      { targetVersion: "2.1.310", rollback: true },
+    ]);
+    assert.deepEqual(state.smokeInstances, [SECOND]);
+    for (const instanceId of [UNUSED, SECOND]) {
+      assert.include(state.meta.get(autoUpdateMetaKey(instanceId)) ?? "", '"status":"rolled_back"');
+    }
+    // Neither account tries the same release again.
+    yield* service.autoUpdatePass;
+    assert.equal(state.updates.length, 2);
+  }).pipe(Effect.scoped),
 );
