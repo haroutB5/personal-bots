@@ -1725,19 +1725,16 @@ class Run:
             return "FAIL", "no Settings button on Chats"
         self.d.tap(gear)
         time.sleep(1.2)
-        s, row = self.f13_scroll_to(r"(?s)Providers.*", up_first=True)
-        if not row:
-            return "FAIL", "Settings has no Providers row"
-        self.d.tap(row)
-        s, ok = self.d.wait(lambda s: self.f18_find(s, "Add provider"), 10)
+        # Settings shows its PROVIDERS section in place: one row per installed provider, then Add provider.
+        s, add = self.f13_scroll_to(r"Add provider", up_first=True)
         self.shot("f18-providers")
-        if not ok:
-            return "FAIL", f"Providers did not open; on screen: {s.texts()[:8]}"
+        if not add:
+            return "FAIL", f"Settings has no Providers section (no Add provider); on screen: {s.texts()[:8]}"
         # On Harout's laptop Antigravity is installed and has its own row here. The throwaway server has no Antigravity runtime, and
         # Add provider would open its install page, so the flow opens the first account's page by its link instead and says so.
-        s, ag = self.f13_scroll_to(r"(?s)Antigravity.*", tries=3)
-        route = "Providers row"
-        if ag and ag.clickable:
+        ag = next((x for x in s.find(desc=r"(?s)Antigravity.*") if x.clickable), None)
+        route = "the Settings Providers row"
+        if ag:
             self.d.tap(ag)
         else:
             route = "hbots://settings/providers/antigravity (not installed on the throwaway server)"
