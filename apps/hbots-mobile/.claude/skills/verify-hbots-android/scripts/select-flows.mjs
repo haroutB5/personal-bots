@@ -205,6 +205,7 @@ export const DRIVE_METHODS = {
   f18_point_bot: [18],
   f18_type_name: [18],
   f18_tap_button: [18],
+  f18_submit: [18],
   f18: [18],
   // The offline-draft probe is not a verification flow.
   attach_three: [],

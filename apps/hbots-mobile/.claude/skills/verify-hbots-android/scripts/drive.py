@@ -1697,11 +1697,19 @@ class Run:
             raise AssertionError("the account name sheet has no name field")
         self.d.tap(field)
         time.sleep(0.3)
-        self.d.sh("input keycombination KEYCODE_CTRL_LEFT KEYCODE_A")
-        self.d.key(67)
-        time.sleep(0.2)
+        # End then Backspace per character: Ctrl+A opened Gboard's tall clipboard panel over the sheet's button.
+        old = field.text if field.text and field.text != field.desc and field.text != "Gemini – work" else ""
+        if old:
+            self.d.key(123)
+            self.d.sh("input keyevent " + " ".join(["67"] * (len(old) + 2)))
+            time.sleep(0.3)
         self.d.type(name)
         time.sleep(0.5)
+
+    def f18_submit(self):
+        """The keyboard's Done key: the name field saves on submit, the way a person finishes typing."""
+        self.d.key(66)
+        time.sleep(1.2)
 
     def f18_tap_button(self, label, timeout=6):
         s, n = self.d.wait(lambda s: next((x for x in s.find(text=label) + s.find(desc=label) if x.clickable or x.text == label), None), timeout)
@@ -1754,7 +1762,7 @@ class Run:
             return "FAIL", f"Add account did not open the name sheet; on screen: {s.texts()[:10]}"
         self.f18_type_name(s, "Gemini test")
         self.shot("f18-add-name")
-        self.f18_tap_button("Add")
+        self.f18_submit()
         s, ok = self.d.wait(lambda s: self.f18_find(s, "Gemini test") and self.f18_find(s, r"(?s).*Remove this account.*"), 12)
         if not ok:
             s, _ = self.f13_scroll_to(r"(?s).*Remove this account.*", tries=6)
@@ -1777,7 +1785,8 @@ class Run:
         if not ok:
             return "FAIL", f"Rename did not open its sheet; on screen: {s.texts()[:10]}"
         self.f18_type_name(s, "Gemini work")
-        self.f18_tap_button("Save")
+        self.shot("f18-rename-name")
+        self.f18_submit()
         s, ok = self.d.wait(lambda s: self.f18_find(s, r"(?s).*Renamed to Gemini work\..*"), 8)
         self.shot("f18-renamed")
         if not ok:
