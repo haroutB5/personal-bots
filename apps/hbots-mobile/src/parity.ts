@@ -222,6 +222,10 @@ export const DONE_ITEMS: readonly string[] = [
   "rpc:personalBotsUpdate",
   "rpc:personalBotsReorderPinned",
   "rpc:personalBotsRecheckProvider",
+  // 1.67.92: Settings > Antigravity > Accounts (add, rename, remove a Google account).
+  "rpc:personalProviderAccountsAdd",
+  "rpc:personalProviderAccountsRename",
+  "rpc:personalProviderAccountsRemove",
   "rpc:personalBotsDelete",
   "screen:routes/_personal.bots_.groups.$groupId.tsx#bots-groups-groupid",
   "screen:routes/_personal.bots_.groups.new.tsx#bots-groups-new",
