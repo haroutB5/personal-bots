@@ -52,7 +52,7 @@ const PASTE_CODE_MESSAGE =
 
 function checkLandingPage(text: string, landing: URL): PastedAddressCheck {
   // The server gets the text as typed; a URL parser would hide a line break or tab in it.
-  if (/\p{Cc}/u.test(text)) {
+  if (/[\p{Cc}\u2028\u2029]/u.test(text)) {
     return { ok: false, kind: "notAnAddress", message: PASTE_CODE_MESSAGE };
   }
   if (!/^[a-z][a-z0-9+.-]*:/i.test(text)) {

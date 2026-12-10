@@ -63,6 +63,21 @@ describe("checkPastedAddress (SPEC 6 and 7)", () => {
   });
 });
 
+describe("checkPastedAddress on a sign-in that lands on a page", () => {
+  // Antigravity's `acp --login` (CLI 1.5): Google lands on a page that shows the code.
+  const PAGE_LINK =
+    "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=s1";
+  it("takes the code or the page's address, as the phone does", () => {
+    expect(checkPastedAddress(" 4/0AbCdEfGhIjKl ", PAGE_LINK)).toEqual({
+      ok: true,
+      address: "4/0AbCdEfGhIjKl",
+    });
+    const landing = "https://antigravity.google/oauth-callback?state=s1&code=4%2F0Ab";
+    expect(checkPastedAddress(landing, PAGE_LINK)).toEqual({ ok: true, address: landing });
+    expect(checkPastedAddress("http://127.0.0.1:51121/?code=x", PAGE_LINK).ok).toBe(false);
+  });
+});
+
 describe("minutesLeft", () => {
   const now = Date.parse("2026-10-20T10:00:00.000Z");
   it("is silent while 10 or more minutes remain, then counts down to 0", () => {

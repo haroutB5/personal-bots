@@ -60,6 +60,10 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
+// The link shape `agy acp --login` printed on 1.5.x.
+const cliLoginLink =
+  "https://accounts.google.com/o/oauth2/auth?client_id=agy.apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=fixture-login-state";
+
 const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   options: {
     readonly config?: Partial<AntigravitySettings>;
@@ -83,6 +87,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;
   const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}`;
+  const loginAnswerFile = path.join(root, "login-answer.txt");
 
   const makeExecutable = Effect.fn("AntigravityDriverTest.makeExecutable")(function* (
     name: string,
@@ -91,6 +96,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       /** `data` of the agent's "Internal error" response to `session/new`. */
       readonly newSessionErrorData?: unknown;
       readonly initialMode?: string;
+      /** A 1.5-style CLI without a harness: `acp --login` prints a link and reads the answer. */
+      readonly cliLogin?: boolean;
     } = {},
   ) {
     const directory = path.join(root, name);
@@ -103,6 +110,17 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       executablePath,
       [
         "#!/bin/sh",
+        ...(options.cliLogin
+          ? [
+              'if [ "$1" = acp ] && [ "$2" = --login ]; then',
+              `  printf 'Open this link in a browser to log in with Google:\\n\\n  %s\\n\\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\\n' ${shellQuote(cliLoginLink)}`,
+              "  read -r answer",
+              `  printf '%s\\n' "$answer" > ${shellQuote(loginAnswerFile)}`,
+              "  printf 'Logged in as owner@example.com.\\n'",
+              "  exit 0",
+              "fi",
+            ]
+          : []),
         ...(options.loginRequired
           ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
           : []),
@@ -123,7 +141,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     yield* fs.chmod(harnessPath, 0o755);
     return {
       executablePath,
-      harnessPath,
+      harnessPath: options.cliLogin ? null : harnessPath,
       source: "managed",
       version: name,
       managedVersionDirectory: directory,
@@ -133,6 +151,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const first = yield* makeExecutable("runtime 'one");
   const second = yield* makeExecutable("runtime two");
   const signedOut = yield* makeExecutable("runtime signed-out", { loginRequired: true });
+  const cli = yield* makeExecutable("runtime cli", { cliLogin: true });
   const controls: {
     selected: AntigravityInstallation.AntigravityExecutable;
     failResolution: boolean;
@@ -267,6 +286,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     first,
     second,
     signedOut,
+    cli,
+    loginAnswerFile,
     controls,
     acquisitions,
     releases,
@@ -308,6 +329,51 @@ const layerTest = ProviderHostLive.layer.pipe(
 );
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
+  it.effect.skipIf(windowsHost)(
+    "signs in through the CLI's own `acp --login` in the account's profile, then loads models",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        h.controls.selected = h.cli;
+        const auth = h.instance.auth!;
+        const owner = "driver-login-owner";
+        const phaseOf = (value: string) =>
+          auth.subscribe(owner).pipe(
+            Stream.filter((state) => state.phase === value || state.phase === "failed"),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+        const started = yield* auth.start(owner);
+        const waiting = yield* phaseOf("waiting");
+        expect(waiting.phase).toBe("waiting");
+        expect(waiting.authorizationUrl).toBe(cliLoginLink);
+        yield* auth.complete(owner, { flowId: started.flowId!, callbackUrl: "4/0AbCdEfGhIjKl" });
+        const done = yield* phaseOf("succeeded");
+        expect(done.phase).toBe("succeeded");
+
+        expect(yield* h.fs.readFileString(h.loginAnswerFile)).toBe("4/0AbCdEfGhIjKl\n");
+        const login = h.launches.find((launch) => launch.args.includes("--login"));
+        expect(login?.command).toBe(h.cli.executablePath);
+        expect(login?.args).toEqual([
+          "acp",
+          "--login",
+          "--gemini-dir",
+          h.profileDirectory,
+          "--app-data-dir",
+          "antigravity-acp",
+        ]);
+        expect(login?.extendEnv).toBe(false);
+        expect(login?.profileDirectory).toBe(h.profileDirectory);
+        expect(login?.forceFileStorage).toBe("1");
+        expect(login?.environment.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
+        expect(login?.credentialKeys).toEqual([]);
+        const snapshot = yield* h.instance.snapshot.getSnapshot;
+        expect(snapshot.auth.status).toBe("authenticated");
+        expect(snapshot.models.length).toBeGreaterThan(0);
+        yield* h.assertClosed;
+      }),
+  );
+
   it.effect.skipIf(windowsHost)(
     "refreshes the selected executable and limits form capabilities to chat",
     () =>

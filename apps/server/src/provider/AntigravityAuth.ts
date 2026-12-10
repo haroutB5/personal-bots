@@ -598,6 +598,9 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
       const pending = yield* lock.withPermits(1)(
         Effect.gen(function* () {
           const flow = yield* requireFlow(ownerSessionId, input.flowId, "complete");
+          if (flow.loginExited) {
+            return yield* setupError("complete", "This sign-in has ended. Start sign-in again.");
+          }
           if (!flow.pending || flow.callbackSent) {
             return yield* setupError(
               "complete",
@@ -607,9 +610,6 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
             );
           }
           const login = flow.login;
-          if (flow.loginExited) {
-            return yield* setupError("complete", "This sign-in has ended. Start sign-in again.");
-          }
           const deliver =
             login === undefined
               ? yield* validateAntigravityCallbackUrl(

@@ -105,6 +105,8 @@ const SIGN_IN_DEFERRED = "sign-in-deferred" as const;
 const WAITS_FOR_SIGN_IN = "waits-for-sign-in" as const;
 /** Google wants something of the account (a plan, a verification): the update waits for it. */
 const WAITS_FOR_ACCOUNT = "waits-for-account" as const;
+/** How long a test Google refused for the account stands before the update tests again. */
+const ACCOUNT_RETEST_MS = 30 * 60_000;
 const isAccountFailure = (verdict: unknown): boolean =>
   typeof verdict === "object" &&
   verdict !== null &&
@@ -932,7 +934,8 @@ export const makeWith = (
         if (sameAutoUpdate(provider.autoUpdate, next)) return;
         yield* deps.setAutoUpdate(provider.instanceId, next);
       });
-    const ACCOUNT_WAIT = "for the account: see the test message";
+    const ACCOUNT_WAIT =
+      "for Google to accept the account (see the test result). It tries again every 30 minutes";
 
     const completeAutoUpdate = (provider: ServerProvider, record: PersistedAutoUpdate) =>
       Effect.gen(function* () {
@@ -1075,7 +1078,19 @@ export const makeWith = (
         );
         const forAccount = <A>(verdict: A) =>
           isAccountFailure(verdict) ? WAITS_FOR_ACCOUNT : verdict;
-        if (existing !== null && existing.version === version && existing.status !== "baseline") {
+        // The owner fixes the account outside the app (a plan, a verify page), so try again later.
+        const accountRetestDue =
+          isAccountFailure(existing) &&
+          !(
+            (yield* Clock.currentTimeMillis) - Date.parse(existing?.checkedAt ?? "") <
+            ACCOUNT_RETEST_MS
+          );
+        if (
+          existing !== null &&
+          existing.version === version &&
+          existing.status !== "baseline" &&
+          !accountRetestDue
+        ) {
           return forAccount(existing);
         }
         const test = yield* deps.smokeTestFor(instanceId);

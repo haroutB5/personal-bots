@@ -935,6 +935,19 @@ it.effect(
       assert.equal(state.providers[0]?.version, "2.1.317");
       assert.deepEqual(state.pushes, []);
       assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updating"');
-      assert.include(state.providers[0]?.autoUpdate?.message ?? "", "waits for the account");
+      assert.include(state.providers[0]?.autoUpdate?.message ?? "", "tries again every 30 minutes");
+      assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+
+      // The owner verifies the account outside the app; the update tests again later and stays.
+      state.smokeFailure = null;
+      yield* TestClock.adjust("29 minutes");
+      yield* service.autoUpdatePass;
+      assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+      yield* TestClock.adjust("1 minute");
+      yield* service.autoUpdatePass;
+      assert.deepEqual(state.smokeModels, ["claude-opus-5", "claude-opus-5"]);
+      assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updated"');
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.deepEqual(state.pushes, []);
     }).pipe(Effect.scoped),
 );

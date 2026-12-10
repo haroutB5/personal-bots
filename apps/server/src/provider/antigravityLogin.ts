@@ -101,7 +101,7 @@ export const validateAntigravityLoginAnswer = Effect.fn("validateAntigravityLogi
       return yield* invalid("The sign-in response is too long.");
     }
     // One line reaches the CLI as checked: a URL parser drops tabs and line breaks silently.
-    if (/\p{Cc}/u.test(text)) {
+    if (/[\p{Cc}\u2028\u2029]/u.test(text)) {
       return yield* invalid(
         "Paste the code Google shows, or the whole address of the page you land on.",
       );
