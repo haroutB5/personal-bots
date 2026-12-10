@@ -106,6 +106,11 @@ export interface PersonalProvidersShape {
     readonly threadId: ThreadId;
     readonly modelSelection: ModelSelection;
   }) => Effect.Effect<PersonalPrewarmOutcome, PersonalProvidersError>;
+  /**
+   * The instance has a sign-in flow open (starting, waiting or verifying).
+   * False when the instance is missing or its provider has no such flow.
+   */
+  readonly signInOpen?: (instanceId: ProviderInstanceId) => Effect.Effect<boolean>;
 }
 
 export class PersonalProviders extends Context.Service<PersonalProviders, PersonalProvidersShape>()(

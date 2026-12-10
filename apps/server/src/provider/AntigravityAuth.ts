@@ -153,6 +153,28 @@ function safeAuthFailure(cause: Cause.Cause<unknown>, usesBrowser: boolean): str
     : "Antigravity could not authenticate with the configured credentials.";
 }
 
+/** The failure's tag for the server log: never its message, which can hold a URL. */
+export function authFailureTag(cause: Cause.Cause<unknown>): string {
+  const error = Cause.findErrorOption(cause);
+  if (Option.isSome(error)) {
+    const value: unknown = error.value;
+    return typeof value === "object" &&
+      value !== null &&
+      "_tag" in value &&
+      typeof value._tag === "string"
+      ? value._tag
+      : "UntaggedError";
+  }
+  if (Cause.hasInterruptsOnly(cause)) return "Interrupted";
+  return "Defect";
+}
+
+const OPEN_SIGN_IN_PHASES: ReadonlySet<ProviderAuthState["phase"]> = new Set([
+  "starting",
+  "waiting",
+  "verifying",
+]);
+
 export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
   Runtime extends AntigravityAuthRuntime,
 >(
@@ -248,6 +270,16 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
         activeFlow = undefined;
         operation = "idle";
         flow.pending = undefined;
+        if (Exit.isFailure(result)) {
+          // Only the instance, the failure's tag and how far the flow got: the
+          // cause itself can carry the Google URL or the callback.
+          yield* Effect.logWarning("Antigravity sign-in failed", {
+            instanceId: options.instanceId,
+            cause: authFailureTag(result.cause),
+            initialized: flow.initialized,
+            callbackSent: flow.callbackSent,
+          });
+        }
         yield* publishFlow(flow, {
           ...flow.state,
           phase: Exit.isSuccess(result) ? "succeeded" : "failed",
@@ -370,6 +402,14 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
           }),
         );
         if (!detached) return;
+        if (phase === "failed") {
+          yield* Effect.logWarning("Antigravity sign-in failed", {
+            instanceId: options.instanceId,
+            cause: "CallbackForwardingFailed",
+            initialized: flow.initialized,
+            callbackSent: flow.callbackSent,
+          });
+        }
         if (flow.forwarding) yield* Fiber.interrupt(flow.forwarding);
         if (flow.fiber) yield* Fiber.interrupt(flow.fiber);
         yield* lock.withPermits(1)(
@@ -595,6 +635,9 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
         Stream.interruptWhen(Deferred.await(closed)),
       ),
     isLogoutPrompt: (text, hasAttachments) => !hasAttachments && text.trim() === "/logout",
+    signInOpen: Effect.sync(
+      () => activeFlow !== undefined && OPEN_SIGN_IN_PHASES.has(activeFlow.state.phase),
+    ),
   };
 
   yield* Effect.addFinalizer(() =>

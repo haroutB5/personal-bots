@@ -105,6 +105,8 @@ const makeHarness = (meta = new Map<string, string>()) => {
     bots: [bot] as Array<unknown>,
     projections: [] as Array<ServerProviderSmokeCheck | null>,
     pushes: [] as Array<{ instanceId: string; label: string; version: string }>,
+    /** Instances with a sign-in flow open. */
+    signingIn: new Set<string>(),
   };
   const setVersion = (version: string) => {
     state.providers = state.providers.map((provider) => ({ ...provider, version }));
@@ -156,6 +158,7 @@ const makeHarness = (meta = new Map<string, string>()) => {
         ),
       ),
     notifyBroken: (input) => Effect.sync(() => void state.pushes.push(input)),
+    signInOpen: (instanceId) => Effect.sync(() => state.signingIn.has(instanceId)),
   };
   return { state, deps, setVersion };
 };
@@ -944,5 +947,152 @@ it.effect("when the default model fails too, the update is blamed with the model
     assert.equal(check?.missingModels, undefined);
     assert.equal(check?.previousVersion, "2.1.263");
     assert.equal(state.pushes.length, 1);
+  }).pipe(Effect.scoped),
+);
+
+// hbots 1.67.93: sign-ins win over restarts and tests, and a spent account waits.
+
+const SECOND = ProviderInstanceId.make("claudeAgent-second");
+const AGY = ProviderInstanceId.make("antigravity");
+const WEEK_RESETS_AT = "2026-09-18T07:00:00.000Z";
+const INVALID_OUTPUT =
+  "Text generation failed in generateStructured: Antigravity returned invalid structured output.";
+
+/** The first Antigravity account as it was on 10 Dec: the weekly Gemini window at `usedPercent`. */
+const antigravity = (version: string, usedPercent: number): ServerProvider => ({
+  ...claude(version),
+  instanceId: AGY,
+  driver: ProviderDriverKind.make("antigravity"),
+  usageLimits: {
+    checkedAt: NOW,
+    windows: [
+      {
+        id: "gemini-weekly",
+        kind: "weekly",
+        label: "Gemini · Weekly",
+        usedPercent,
+        resetsAt: WEEK_RESETS_AT,
+      },
+    ],
+  },
+});
+
+it.effect(
+  "a stale bot session is not restarted while another account of its provider signs in",
+  () =>
+    Effect.gen(function* () {
+      const { state, deps, setVersion } = makeHarness();
+      state.providers = [...state.providers, { ...claude("2.1.263"), instanceId: SECOND }];
+      const service = yield* makeWith(deps);
+      state.sessions = [session(BOT_THREAD)];
+      yield* service.handleRuntimeEvent(started(BOT_THREAD));
+      state.shells.set(BOT_THREAD, shell({ latestTurn: { state: "completed" } }));
+
+      state.signingIn.add(SECOND);
+      setVersion("2.1.264");
+      yield* service.handleProviders(state.providers);
+      yield* service.restartStaleSessions;
+      assert.deepEqual(state.stopped, []);
+
+      state.signingIn.clear();
+      yield* service.restartStaleSessions;
+      assert.deepEqual(state.stopped, [BOT_THREAD]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("the test after a version change waits while a sign-in is open, then runs", () =>
+  Effect.gen(function* () {
+    const { state, deps, setVersion } = makeHarness();
+    const service = yield* makeWith(deps);
+    yield* service.handleProviders(state.providers);
+
+    state.signingIn.add(CLAUDE);
+    setVersion("2.1.264");
+    yield* service.handleProviders(state.providers);
+    yield* service.drainChecks;
+    assert.deepEqual(state.smokeModels, []);
+    assert.deepEqual(state.pushes, []);
+
+    state.signingIn.clear();
+    yield* service.handleProviders(state.providers);
+    yield* service.drainChecks;
+    assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+    assert.equal(state.providers[0]?.smokeCheck?.status, "passed");
+  }),
+);
+
+it.effect(
+  "'invalid structured output' on an account whose weekly limit is used up waits: no Update broke, no push",
+  () =>
+    Effect.gen(function* () {
+      const { state, deps, setVersion } = makeHarness();
+      yield* TestClock.setTime(Date.parse(NOW));
+      state.providers = [antigravity("1.5.25", 100)];
+      state.bots = [{ modelSelection: { instanceId: AGY, model: "gemini-4-neon" }, sortOrder: 0 }];
+      state.smokeFailure = INVALID_OUTPUT;
+      const service = yield* makeWith(deps);
+      yield* service.handleProviders(state.providers);
+
+      setVersion("1.5.28");
+      yield* service.handleProviders(state.providers);
+      yield* service.drainChecks;
+
+      assert.deepEqual(state.smokeModels, ["gemini-4-neon"]);
+      const check = state.providers[0]?.smokeCheck;
+      assert.equal(check?.status, "waiting_for_limit");
+      assert.equal(check?.retryAt, WEEK_RESETS_AT);
+      assert.include(check?.message ?? "", "invalid structured output");
+      assert.include(check?.message ?? "", "usage limit is used up");
+      assert.deepEqual(state.pushes, []);
+    }),
+);
+
+it.effect("the same failure with usage left on the account is still a failed update", () =>
+  Effect.gen(function* () {
+    const { state, deps, setVersion } = makeHarness();
+    yield* TestClock.setTime(Date.parse(NOW));
+    state.providers = [antigravity("1.5.25", 40)];
+    state.bots = [{ modelSelection: { instanceId: AGY, model: "gemini-4-neon" }, sortOrder: 0 }];
+    state.smokeFailure = INVALID_OUTPUT;
+    const service = yield* makeWith(deps);
+    yield* service.handleProviders(state.providers);
+
+    setVersion("1.5.28");
+    yield* service.handleProviders(state.providers);
+    yield* service.drainChecks;
+
+    assert.equal(state.providers[0]?.smokeCheck?.status, "failed");
+    assert.notInclude(state.providers[0]?.smokeCheck?.message ?? "", "usage limit");
+    assert.equal(state.pushes.length, 1);
+  }),
+);
+
+it.effect("a stored failure on a model whose usage readings are spent reads as waiting", () =>
+  Effect.gen(function* () {
+    const meta = new Map([
+      [
+        smokeCheckMetaKey(AGY),
+        JSON.stringify({
+          version: "1.5.25",
+          status: "failed",
+          checkedAt: "2026-09-15T09:00:00.000Z",
+          message: `gemini-4-neon: ${INVALID_OUTPUT}`,
+          model: "gemini-4-neon",
+          previousVersion: "1.5.28",
+        }),
+      ],
+    ]);
+    const { state, deps } = makeHarness(meta);
+    yield* TestClock.setTime(Date.parse(NOW));
+    state.providers = [antigravity("1.5.25", 100)];
+    state.bots = [{ modelSelection: { instanceId: AGY, model: "gemini-4-neon" }, sortOrder: 0 }];
+    const service = yield* makeWith(deps);
+    yield* service.handleProviders(state.providers);
+    yield* service.drainChecks;
+
+    assert.equal(state.providers[0]?.smokeCheck?.status, "waiting_for_limit");
+    assert.equal(state.providers[0]?.smokeCheck?.retryAt, WEEK_RESETS_AT);
+    assert.deepEqual(state.smokeModels, []);
+    assert.include(state.meta.get(smokeCheckMetaKey(AGY)) ?? "", '"status":"waiting_for_limit"');
   }).pipe(Effect.scoped),
 );

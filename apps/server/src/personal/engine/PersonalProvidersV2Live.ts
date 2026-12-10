@@ -119,6 +119,11 @@ const make = Effect.gen(function* () {
       Option.isSome(prewarmSession)
         ? prewarmSession.value.prewarm(input)
         : Effect.succeed("unsupported" as const),
+    signInOpen: (instanceId) =>
+      instances.getInstance(instanceId).pipe(
+        Effect.flatMap((instance) => instance?.auth?.signInOpen ?? Effect.succeed(false)),
+        Effect.orElseSucceed(() => false),
+      ),
   };
   return shape;
 });

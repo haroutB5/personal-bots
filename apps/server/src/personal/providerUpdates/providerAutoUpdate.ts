@@ -50,6 +50,23 @@ const currentSmokeBlocks = (provider: ServerProvider): boolean => {
   );
 };
 
+/**
+ * The account is not known to be signed in. "unknown" counts only for a
+ * provider that has a sign-in of its own (Antigravity, managed Codex): there it
+ * means "not checked yet" or "never signed in", as for a just-added account.
+ * Providers with no auth signal at all (Muse) always say "unknown" and would
+ * otherwise never update.
+ */
+export function signInMissing(provider: ServerProvider): boolean {
+  const status = provider.auth.status;
+  return (
+    status === "unauthenticated" ||
+    (status === "unknown" && provider.setup?.canAuthenticate === true)
+  );
+}
+
+export const SIGN_IN_OPEN_REASON = "Sign-in is in progress. Updates wait until it finishes.";
+
 export function canManageAutoUpdate(provider: ServerProvider): boolean {
   const advisory = provider.versionAdvisory;
   return (
@@ -59,7 +76,7 @@ export function canManageAutoUpdate(provider: ServerProvider): boolean {
     advisory !== undefined &&
     advisory.canUpdate === true &&
     advisory.canInstallVersion === true &&
-    provider.auth.status !== "unauthenticated" &&
+    !signInMissing(provider) &&
     !compatibilityBlocks(provider) &&
     !currentSmokeBlocks(provider)
   );
@@ -88,7 +105,7 @@ export function autoUpdateBlockReason(provider: ServerProvider): string | null {
   if (advisory.canInstallVersion !== true) {
     return "This updater can't go back to an older version, so updates stay manual.";
   }
-  if (provider.auth.status === "unauthenticated") {
+  if (signInMissing(provider)) {
     return "Sign in before updates can run.";
   }
   if (advisory.latestVersion === null) {

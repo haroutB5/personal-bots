@@ -14,7 +14,7 @@
  */
 import type { ModelSelection, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
 
-import { FALLBACK_MAX_RESET_MS, resetTimeOf } from "../personalModelFallbackPolicy.ts";
+import { FALLBACK_MAX_RESET_MS, resetTimeOf, usageRoom } from "../personalModelFallbackPolicy.ts";
 
 /** The retry runs this long after the reset: a window reported as reset can still refuse the first minute. */
 export const SMOKE_LIMIT_RETRY_GRACE_MS = 60_000;
@@ -40,6 +40,22 @@ const LIMIT_PATTERNS: ReadonlyArray<RegExp> = [
 /** The provider's error reads like a usage limit or an empty balance rather than a broken CLI. */
 export function isUsageLimitFailure(detail: string): boolean {
   return LIMIT_PATTERNS.some((pattern) => pattern.test(detail));
+}
+
+/**
+ * The provider's own usage readings say this model has no room left: a window
+ * that applies to it is spent and its reset is still ahead (the same reading
+ * the bots' usage-limit fallback trusts). Some providers do not say "limit" in
+ * the failure itself: Antigravity sends its quota error as a chat message, so a
+ * test that asked for JSON reads it as "invalid structured output".
+ */
+export function modelOutOfUsage(
+  provider: Pick<ServerProvider, "usageLimits">,
+  model: string,
+  nowMs: number,
+): boolean {
+  const room = usageRoom(provider.usageLimits, model, nowMs);
+  return room.known && !room.room;
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];

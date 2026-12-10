@@ -23,6 +23,13 @@ export interface ProviderAuthController {
     stopSessions: Effect.Effect<void, ProviderSetupError>,
   ) => Effect.Effect<ProviderAuthState, ProviderSetupError>;
   readonly isChangingCredentials?: Effect.Effect<boolean>;
+  /**
+   * A sign-in flow is open (starting, waiting for the browser, or verifying).
+   * Background work that would restart or replace the provider runtime, such
+   * as an automatic update, waits for it. Unlike `isChangingCredentials` it
+   * does not block sessions.
+   */
+  readonly signInOpen?: Effect.Effect<boolean>;
   readonly invalidate?: Effect.Effect<void>;
   readonly refreshMethods?: Effect.Effect<void>;
   readonly removeMethod?: (

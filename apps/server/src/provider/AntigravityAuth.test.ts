@@ -1,6 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Cause from "effect/Cause";
 import { assert, it } from "@effect/vitest";
 import { ProviderInstanceId, ProviderSetupError, type ProviderAuthState } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
@@ -15,6 +17,7 @@ import * as AcpErrors from "effect-acp/errors";
 import type * as AcpSchema from "effect-acp/compat";
 
 import {
+  authFailureTag,
   makeAntigravityAuth,
   type AntigravityAuth,
   type AntigravityAuthRuntime,
@@ -264,6 +267,65 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
       yield* Deferred.await(harness.closed);
     }),
   );
+
+  it.effect("reports the sign-in as open while starting, waiting and verifying only", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const open = harness.auth.controller.signInOpen!;
+      assert.isFalse(yield* open);
+      const state = yield* harness.auth.controller.start(owner);
+      assert.isTrue(yield* open);
+      yield* phase(harness.auth, "waiting");
+      assert.isTrue(yield* open);
+      yield* harness.auth.controller.complete(owner, { flowId: state.flowId!, callbackUrl });
+      yield* phase(harness.auth, "verifying");
+      assert.isTrue(yield* open);
+      yield* Deferred.succeed(harness.authenticated, undefined);
+      yield* Deferred.succeed(harness.discovered, undefined);
+      yield* phase(harness.auth, "succeeded");
+      assert.isFalse(yield* open);
+    }),
+  );
+
+  it.effect("logs a failed sign-in with the instance and the cause tag, and no URL", () => {
+    const lines: Array<string> = [];
+    const sink = Logger.make<unknown, void>((options) => {
+      lines.push(
+        [...(Array.isArray(options.message) ? options.message : [options.message])]
+          .map((part) => (typeof part === "string" ? part : JSON.stringify(part)))
+          .join(" "),
+      );
+    });
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness({ interactive: false });
+      yield* harness.auth.controller.start(owner);
+      yield* Deferred.await(harness.authenticateCalled);
+      yield* Deferred.fail(
+        harness.authenticated,
+        new AcpErrors.AcpProcessExitedError({
+          signal: "SIGTERM",
+          stderr: `runtime replaced ${callbackUrl}`,
+        }),
+      );
+      yield* phase(harness.auth, "failed");
+      assert.isFalse(yield* harness.auth.controller.signInOpen!);
+      const line = lines.find((entry) => entry.includes("Antigravity sign-in failed"));
+      assert.isDefined(line);
+      assert.include(line ?? "", "antigravity-auth-test");
+      assert.include(line ?? "", "AcpProcessExitedError");
+      assert.notInclude(line ?? "", "127.0.0.1");
+      assert.notInclude(line ?? "", "runtime replaced");
+    }).pipe(Effect.provide(Logger.layer([sink], { mergeWithExisting: false })));
+  });
+
+  it("names a sign-in failure by its tag only", () => {
+    assert.equal(
+      authFailureTag(Cause.fail(new AcpErrors.AcpProcessExitedError({ code: 1 }))),
+      "AcpProcessExitedError",
+    );
+    assert.equal(authFailureTag(Cause.fail("https://accounts.google.com/x")), "UntaggedError");
+    assert.equal(authFailureTag(Cause.die(new Error("boom"))), "Defect");
+  });
 
   it.effect("says Antigravity exited when its process dies during sign-in", () =>
     Effect.gen(function* () {

@@ -75,6 +75,7 @@ it.effect("the layer's auto-update reaches the shared runner and lands as update
           streamChanges: Stream.empty,
           sessionEvents: Stream.empty,
           smokeTestFor: () => Effect.succeed(Option.some(() => Effect.void)),
+          signInOpen: () => Effect.succeed(false),
         }),
         Layer.mock(PersonalEngine.PersonalEngine)({}),
         Layer.mock(PersonalBotRepository.PersonalBotRepository)({

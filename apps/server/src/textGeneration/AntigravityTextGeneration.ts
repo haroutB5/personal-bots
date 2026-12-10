@@ -24,6 +24,9 @@ import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSession
 import { collectSessionConfigOptionValues } from "@t3tools/provider-acp/server/runtimeModel";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
+// The Google API status names AntigravityTurnOutcome trusts for a spent quota.
+const QUOTA_REPLY = /\b(?:QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED)\b/;
+const QUOTA_DETAIL = "Antigravity hit its usage limit: the account's quota is used up.";
 const ANTIGRAVITY_TIMEOUT_MS = 180_000;
 const MAX_OUTPUT_CHARS = 128_000;
 const isTextGenerationError = Schema.is(TextGenerationError);
@@ -312,6 +315,11 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
                 detail: "Antigravity text generation was cancelled.",
               });
             }
+            // The agent maps only the SDK's QUOTA_EXHAUSTED stop reason to `refusal`
+            // (see AntigravityTurnOutcome), so this is the account's quota.
+            if (result.stopReason === "refusal") {
+              return yield* new TextGenerationError({ operation, detail: QUOTA_DETAIL });
+            }
             return (yield* Ref.get(output)).trim();
           }).pipe(
             Effect.onInterrupt(() =>
@@ -333,7 +341,20 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
             detail: "Antigravity returned empty text generation output.",
           });
         }
-        return yield* TextGenerationOperations.decodeJsonReply(input, "Antigravity", rawResult);
+        return yield* TextGenerationOperations.decodeJsonReply(
+          input,
+          "Antigravity",
+          rawResult,
+        ).pipe(
+          // Antigravity reports an upstream API failure as a chat message, so a
+          // spent quota arrives here as a reply that is not JSON. Name it, so a
+          // test after an update waits for the reset instead of calling it broken.
+          Effect.mapError((error) =>
+            QUOTA_REPLY.test(rawResult)
+              ? new TextGenerationError({ operation, detail: QUOTA_DETAIL })
+              : error,
+          ),
+        );
       }).pipe(
         Effect.scoped,
         Effect.timeoutOption(ANTIGRAVITY_TIMEOUT_MS),

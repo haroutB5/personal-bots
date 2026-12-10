@@ -474,6 +474,48 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
     }),
   );
 
+  it.effect.each([
+    {
+      name: "a quota error sent as the reply",
+      output: "RESOURCE_EXHAUSTED (code 429): Individual quota reached.",
+    },
+    { name: "a QUOTA_EXHAUSTED reply", output: "Error: reason:QUOTA_EXHAUSTED" },
+  ])("names $name as a usage limit, not invalid output", ({ output }) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({ outputs: [output] });
+      const error = yield* fixture.textGeneration
+        .generateThreadTitle(fixture.titleInput)
+        .pipe(Effect.flip);
+      expect(error.detail).toContain("usage limit");
+      expect(error.detail).not.toContain("invalid structured output");
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("a reply that only mentions a quota in valid JSON still decodes", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({
+        outputs: ['{"title":"Explain RESOURCE_EXHAUSTED errors"}'],
+      });
+      const title = yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput);
+      expect(title.title).toContain("RESOURCE_EXHAUSTED");
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("names the refusal stop reason (QUOTA_EXHAUSTED) as a usage limit", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({
+        prompt: () => Effect.succeed({ stopReason: "refusal" }),
+      });
+      const error = yield* fixture.textGeneration
+        .generateThreadTitle(fixture.titleInput)
+        .pipe(Effect.flip);
+      expect(error.detail).toContain("usage limit");
+      yield* fixture.assertCleaned;
+    }),
+  );
+
   it.effect("does not return partial JSON after native cancellation", () =>
     Effect.gen(function* () {
       const fixture = yield* makeFixture({

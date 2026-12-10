@@ -91,6 +91,10 @@ const makeHarness = (meta = new Map<string, string>()) => {
     shells: new Map<ThreadId, OrchestrationThreadShell>(),
     meta,
     smokeModels: [] as Array<string>,
+    /** The instance each test message ran on. */
+    smokeInstances: [] as Array<string>,
+    /** Runs while the test message is in flight (to open a sign-in mid-test). */
+    duringSmoke: undefined as (() => void) | undefined,
     smokeFailure: null as string | null,
     smokeTestAvailable: true,
     bots: [bot],
@@ -98,6 +102,8 @@ const makeHarness = (meta = new Map<string, string>()) => {
     autoUpdates: [] as Array<unknown>,
     projections: [] as Array<ServerProviderSmokeCheck | null>,
     pushes: [] as Array<{ instanceId: string; label: string; version: string }>,
+    /** Instances with a sign-in flow open. */
+    signingIn: new Set<string>(),
     /** What the updater leaves installed; undefined means it honoured the target. */
     updateLandsAs: undefined as string | null | undefined,
   };
@@ -166,12 +172,14 @@ const makeHarness = (meta = new Map<string, string>()) => {
     listBots: Effect.sync(() => state.bots),
     getMeta: (key) => Effect.sync(() => Option.fromNullishOr(state.meta.get(key))),
     setMeta: (key, value) => Effect.sync(() => void state.meta.set(key, value)),
-    smokeTestFor: () =>
+    smokeTestFor: (instanceId) =>
       Effect.succeed(
         state.smokeTestAvailable
           ? Option.some((model: string) =>
               Effect.suspend(() => {
                 state.smokeModels.push(model);
+                state.smokeInstances.push(instanceId);
+                state.duringSmoke?.();
                 return state.smokeFailure === null
                   ? Effect.void
                   : Effect.fail({ detail: state.smokeFailure });
@@ -180,6 +188,7 @@ const makeHarness = (meta = new Map<string, string>()) => {
           : Option.none(),
       ),
     notifyBroken: (input) => Effect.sync(() => void state.pushes.push(input)),
+    signInOpen: (instanceId) => Effect.sync(() => state.signingIn.has(instanceId)),
   };
   return { state, deps, setProvider };
 };
@@ -453,4 +462,165 @@ it.effect("finishes an update a restart interrupted", () =>
     assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
     assert.equal(state.providers[0]?.autoUpdate?.status, "updated");
   }).pipe(Effect.scoped),
+);
+
+// hbots 1.67.93: a sign-in wins over an update, and the test uses the updated account.
+
+const SECOND = ProviderInstanceId.make("claudeAgent-second");
+const SIGN_IN_SETUP = { canAuthenticate: true, canInstall: true };
+
+it.effect("does not auto-update an account that is not signed in yet or signed out", () =>
+  Effect.gen(function* () {
+    const { state, deps } = makeHarness();
+    const service = yield* makeWith(deps);
+    const behind = claude("2.1.310", "2.1.317");
+
+    // Just added, before its first sign-in: auth is unknown.
+    state.providers = [{ ...behind, auth: { status: "unknown" }, setup: SIGN_IN_SETUP }];
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, []);
+    assert.equal(state.providers[0]?.autoUpdate?.status, "blocked");
+    assert.equal(state.providers[0]?.autoUpdate?.message, "Sign in before updates can run.");
+
+    state.providers = [{ ...behind, auth: { status: "unauthenticated" }, setup: SIGN_IN_SETUP }];
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, []);
+
+    state.providers = [{ ...behind, setup: SIGN_IN_SETUP }];
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, [{ rollback: false }]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a provider with no sign-in of its own still updates while its auth is unknown", () =>
+  Effect.gen(function* () {
+    const { state, deps } = makeHarness();
+    const service = yield* makeWith(deps);
+    state.providers = [{ ...claude("2.1.310", "2.1.317"), auth: { status: "unknown" } }];
+
+    yield* service.autoUpdatePass;
+
+    assert.deepEqual(state.updates, [{ rollback: false }]);
+    assert.equal(state.providers[0]?.autoUpdate?.status, "updated");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("waits while a sign-in is open on this account or another of the same provider", () =>
+  Effect.gen(function* () {
+    const { state, deps } = makeHarness();
+    const service = yield* makeWith(deps);
+    state.providers = [
+      claude("2.1.310", "2.1.317"),
+      { ...claude("2.1.317", "2.1.317"), instanceId: SECOND, auth: { status: "unknown" } },
+    ];
+
+    state.signingIn.add(SECOND);
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, []);
+    assert.equal(state.providers[0]?.autoUpdate?.status, "blocked");
+    assert.equal(
+      state.providers[0]?.autoUpdate?.message,
+      "Sign-in is in progress. Updates wait until it finishes.",
+    );
+
+    state.signingIn = new Set([CLAUDE]);
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, []);
+
+    state.signingIn.clear();
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, [{ rollback: false }]);
+    assert.deepEqual(state.smokeInstances, [CLAUDE]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a sign-in that opens during the test wins: going back waits for it to end", () =>
+  Effect.gen(function* () {
+    const { state, deps } = makeHarness();
+    const service = yield* makeWith(deps);
+    state.smokeFailure = "API Error: 500";
+    state.duringSmoke = () => void state.signingIn.add(CLAUDE);
+
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, [{ rollback: false }]);
+    assert.equal(state.providers[0]?.version, "2.1.317");
+    // The record still says "updating": a later pass finishes it.
+    assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updating"');
+
+    // Still signing in: nothing moves.
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, [{ rollback: false }]);
+
+    state.duringSmoke = undefined;
+    state.signingIn.clear();
+    yield* service.autoUpdatePass;
+    assert.deepEqual(state.updates, [
+      { rollback: false },
+      { targetVersion: "2.1.310", rollback: true },
+    ]);
+    assert.equal(state.providers[0]?.version, "2.1.310");
+    assert.equal(state.providers[0]?.autoUpdate?.status, "rolled_back");
+    // The test ran once; the later pass reused its verdict.
+    assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("an account no bot uses updates without a test and keeps the update", () =>
+  Effect.gen(function* () {
+    const { state, deps } = makeHarness();
+    state.bots = [];
+    const service = yield* makeWith(deps);
+
+    yield* service.autoUpdatePass;
+
+    assert.deepEqual(state.updates, [{ rollback: false }]);
+    assert.deepEqual(state.smokeModels, []);
+    assert.equal(state.providers[0]?.version, "2.1.317");
+    assert.equal(state.providers[0]?.autoUpdate?.status, "updated");
+    assert.include(state.providers[0]?.autoUpdate?.message ?? "", "Not tested: no bot uses it.");
+    assert.deepEqual(state.pushes, []);
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "the after-update test runs on the updated account, not another of the same provider",
+  () =>
+    Effect.gen(function* () {
+      const { state, deps } = makeHarness();
+      state.providers = [
+        claude("2.1.317", "2.1.317"),
+        { ...claude("2.1.310", "2.1.317"), instanceId: SECOND },
+      ];
+      state.bots = [
+        bot,
+        {
+          modelSelection: { instanceId: SECOND, model: "claude-opus-5" },
+          sortOrder: 1,
+        } as unknown as PersonalBot,
+      ];
+      const service = yield* makeWith({
+        ...deps,
+        updateProvider: (input) =>
+          Effect.sync(() => {
+            state.updates.push({ rollback: input.rollback === true });
+            state.providers = state.providers.map((provider) =>
+              provider.instanceId === input.provider.instanceId
+                ? {
+                    ...provider,
+                    version: "2.1.317",
+                    versionAdvisory: advisory("2.1.317", "2.1.317"),
+                  }
+                : provider,
+            );
+            return state.providers;
+          }),
+      });
+
+      yield* service.autoUpdatePass;
+
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.deepEqual(state.smokeInstances, [SECOND]);
+      const second = state.providers.find((provider) => provider.instanceId === SECOND);
+      assert.equal(second?.autoUpdate?.status, "updated");
+    }).pipe(Effect.scoped),
 );
