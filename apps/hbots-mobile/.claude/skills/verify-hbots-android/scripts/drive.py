@@ -1649,11 +1649,233 @@ class Run:
                         f"bot's reply was drawn, the chip went and no report bubble; the owner's message and photo stayed; Assistant's "
                         f"delegated result was handed over with no bubble; device {night}; {size}")
 
+    def f18_find(self, s, pat):
+        return s.first(text=pat) or s.first(desc=pat)
+
+    def f18_accounts(self):
+        """The throwaway server's Antigravity instances from its settings file: {instanceId: displayName}."""
+        try:
+            with open(f"{self.a.srv}/userdata/settings.json") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        return {k: (v or {}).get("displayName") for k, v in (data.get("providerInstances") or {}).items()
+                if (v or {}).get("driver") == "antigravity"}
+
+    def f18_point_bot(self, bot, instance_id=None, restore=None):
+        """Point a seeded bot's saved model at instance_id in the throwaway DB (never the live one), or put back `restore`.
+        The throwaway server has no Antigravity runtime, so the new account lists no models and the bot form cannot save a bot onto it;
+        the server reads bots from the DB on every check, which is what the remove guard asks. Returns the old JSON."""
+        import sqlite3
+        db = f"{self.a.srv}/userdata/statev2.sqlite"
+        if not os.path.realpath(db).startswith(os.path.realpath(self.a.srv) + os.sep) or "/.personal-bots/dev/" in os.path.realpath(db):
+            raise RuntimeError(f"refusing a database outside the throwaway server: {db}")
+        con = sqlite3.connect(db, timeout=10)
+        try:
+            row = con.execute("SELECT bot_id, model_selection_json FROM personal_bots WHERE name = ? AND deleted_at IS NULL", (bot,)).fetchone()
+            if not row:
+                raise RuntimeError(f"no live bot {bot} in the throwaway DB")
+            if restore is not None:
+                new = restore
+            else:
+                sel = json.loads(row[1])
+                sel["instanceId"] = instance_id
+                new = json.dumps(sel)
+            con.execute("UPDATE personal_bots SET model_selection_json = ? WHERE bot_id = ?", (new, row[0]))
+            con.commit()
+            return row[1]
+        finally:
+            con.close()
+
+    def f18_type_name(self, s, name):
+        field = next((x for x in s.find(desc="Account name") if x.cls.endswith("EditText")), None) or \
+            next((x for x in s.nodes if x.cls.endswith("EditText") and s.drawn(x)), None)
+        if not field:
+            raise AssertionError("the account name sheet has no name field")
+        self.d.tap(field)
+        time.sleep(0.3)
+        self.d.sh("input keycombination KEYCODE_CTRL_LEFT KEYCODE_A")
+        self.d.key(67)
+        time.sleep(0.2)
+        self.d.type(name)
+        time.sleep(0.5)
+
+    def f18_tap_button(self, label, timeout=6):
+        s, n = self.d.wait(lambda s: next((x for x in s.find(text=label) + s.find(desc=label) if x.clickable or x.text == label), None), timeout)
+        if not n:
+            raise AssertionError(f"no {label} button; on screen: {s.texts()[:10]}")
+        self.d.tap(n)
+        time.sleep(1.0)
+
+    def f18(self):
+        """Antigravity accounts (1.67.92): from the first Antigravity account's page add a second account ("Gemini test"), which opens its own page;
+        rename it to "Gemini work"; the bot form's Provider picker lists it by name; Remove is blocked while a bot (Planner) uses it and the
+        account stays; once no bot uses it, Remove deletes it and the first account is untouched (still listed, no Remove row)."""
+        night = self.d.sh("cmd uimode night").strip()
+        size = self.d.sh("wm size").strip() + "; " + self.d.sh("wm density").strip()
+        before = self.f18_accounts()
+        first_cfg = before.get("antigravity", "<absent>")
+        self.to_chats()
+        s = self.d.dump()
+        gear = next((n for n in s.find(desc="Settings") if n.clickable), None)
+        if not gear:
+            return "FAIL", "no Settings button on Chats"
+        self.d.tap(gear)
+        time.sleep(1.2)
+        s, row = self.f13_scroll_to(r"(?s)Providers.*", up_first=True)
+        if not row:
+            return "FAIL", "Settings has no Providers row"
+        self.d.tap(row)
+        s, ok = self.d.wait(lambda s: self.f18_find(s, "Add provider"), 10)
+        self.shot("f18-providers")
+        if not ok:
+            return "FAIL", f"Providers did not open; on screen: {s.texts()[:8]}"
+        # On Harout's laptop Antigravity is installed and has its own row here. The throwaway server has no Antigravity runtime, and
+        # Add provider would open its install page, so the flow opens the first account's page by its link instead and says so.
+        s, ag = self.f13_scroll_to(r"(?s)Antigravity.*", tries=3)
+        route = "Providers row"
+        if ag and ag.clickable:
+            self.d.tap(ag)
+        else:
+            route = "hbots://settings/providers/antigravity (not installed on the throwaway server)"
+            self.d.sh(f"am start -a android.intent.action.VIEW -d hbots://settings/providers/antigravity {PKG}")
+        s, row = self.d.wait(lambda s: self.f18_find(s, "Add account"), 10)
+        if not row:
+            s, row = self.f13_scroll_to(r"Add account", tries=8)
+        self.shot("f18-first-account")
+        if not row:
+            return "FAIL", f"the first Antigravity page has no Add account row ({route}); on screen: {s.texts()[:10]}"
+        first_remove = bool(self.f18_find(s, "Remove this account"))
+        if first_remove:
+            return "FAIL", "the first account offers Remove this account"
+        self.d.tap(row)
+        s, ok = self.d.wait(lambda s: s.first(text="Add account") and next((x for x in s.nodes if x.cls.endswith("EditText") and s.drawn(x)), None), 6)
+        if not ok:
+            return "FAIL", f"Add account did not open the name sheet; on screen: {s.texts()[:10]}"
+        self.f18_type_name(s, "Gemini test")
+        self.shot("f18-add-name")
+        self.f18_tap_button("Add")
+        s, ok = self.d.wait(lambda s: self.f18_find(s, "Gemini test") and self.f18_find(s, r"(?s).*Remove this account.*"), 12)
+        if not ok:
+            s, _ = self.f13_scroll_to(r"(?s).*Remove this account.*", tries=6)
+            ok = bool(self.f18_find(s, r"(?s).*Remove this account.*"))
+        self.shot("f18-new-account")
+        if not ok:
+            return "FAIL", f"adding did not open the new account's page; on screen: {s.texts()[:10]}"
+        added = {k: v for k, v in self.f18_accounts().items() if k not in before}
+        if len(added) != 1 or list(added.values())[0] != "Gemini test":
+            return "FAIL", f"the server's settings did not gain exactly one account named Gemini test: {added}"
+        new_id = next(iter(added))
+        if not re.fullmatch(r"antigravity-gemini-test-[a-z0-9]{4}", new_id):
+            return "FAIL", f"unexpected instance id {new_id!r}"
+        # Rename.
+        s, row = self.f13_scroll_to(r"(?s)Rename this account.*", tries=6)
+        if not row:
+            return "FAIL", "the new account has no Rename this account row"
+        self.d.tap(row)
+        s, ok = self.d.wait(lambda s: s.first(text="Rename account") and next((x for x in s.nodes if x.cls.endswith("EditText") and s.drawn(x)), None), 6)
+        if not ok:
+            return "FAIL", f"Rename did not open its sheet; on screen: {s.texts()[:10]}"
+        self.f18_type_name(s, "Gemini work")
+        self.f18_tap_button("Save")
+        s, ok = self.d.wait(lambda s: self.f18_find(s, r"(?s).*Renamed to Gemini work\..*"), 8)
+        self.shot("f18-renamed")
+        if not ok:
+            return "FAIL", f"no Renamed to Gemini work. notice; on screen: {s.texts()[:10]}"
+        if self.f18_accounts().get(new_id) != "Gemini work":
+            return "FAIL", f"the server still names {new_id} {self.f18_accounts().get(new_id)!r}"
+        # The bot form's Provider picker lists the account by its name (opened and closed, nothing saved).
+        self.reset()
+        self.open_bot("Planner")
+        s, edit = self.d.wait(lambda s: next((x for x in s.find(desc="Edit Planner") if x.clickable), None), 8)
+        if not edit:
+            return "FAIL", "the Planner chat has no Edit Planner button"
+        self.d.tap(edit)
+        s, field = self.d.wait(lambda s: next((x for x in s.find(desc=r"Provider: .*") if x.clickable), None), 10)
+        if not field:
+            return "FAIL", f"the bot form has no Provider picker; on screen: {s.texts()[:10]}"
+        self.d.tap(field)
+        s, ok = self.d.wait(lambda s: self.f18_find(s, r"(?s).*Gemini work.*"), 8)
+        self.shot("f18-bot-picker")
+        if not ok:
+            return "FAIL", f"the Provider picker does not list Gemini work; on screen: {s.texts()[:12]}"
+        picks = [t for t in s.texts() if t]
+        self.d.key(4)
+        time.sleep(0.6)
+        self.d.key(4)
+        time.sleep(0.8)
+        s = self.d.dump()
+        discard = s.first(text=r"Discard.*") or s.first(text=r"Leave.*")
+        if discard:
+            self.d.tap(discard)
+            time.sleep(0.6)
+        # Remove is blocked while Planner uses the account.
+        old = self.f18_point_bot("Planner", new_id)
+        try:
+            self.reset()
+            self.d.sh(f"am start -a android.intent.action.VIEW -d hbots://settings/providers/{new_id} {PKG}")
+            s, row = self.d.wait(lambda s: self.f18_find(s, r"(?s).*Remove this account.*"), 10)
+            if not row:
+                s, row = self.f13_scroll_to(r"(?s).*Remove this account.*", tries=6)
+            if not row:
+                return "FAIL", f"the Gemini work page did not open by its link; on screen: {s.texts()[:10]}"
+            self.d.tap(row)
+            time.sleep(1.0)
+            s = self.d.dump()
+            asked = bool(s.first(text=r"Remove Gemini work\?"))
+            if asked:
+                # The phone's bot list had not caught up yet: the server's guard must refuse.
+                self.f18_tap_button("Remove")
+            blocked = r"(?s).*Planner uses Gemini work\. Move it to another account first, then remove it\..*"
+            s, ok = self.d.wait(lambda s: self.f18_find(s, blocked), 10)
+            if not ok:
+                s, _ = self.f13_scroll_to(blocked, tries=4)
+                ok = bool(self.f18_find(s, blocked))
+            self.shot("f18-remove-blocked")
+            if not ok:
+                return "FAIL", f"Remove was not blocked while Planner uses the account; on screen: {s.texts()[:12]}"
+            if new_id not in self.f18_accounts():
+                return "FAIL", "the account was removed although Planner uses it"
+            blocked_by = "the server (phone asked first)" if asked else "the phone, before asking"
+        finally:
+            self.f18_point_bot("Planner", restore=old)
+        # Once no bot uses it, Remove works.
+        self.reset()
+        self.d.sh(f"am start -a android.intent.action.VIEW -d hbots://settings/providers/{new_id} {PKG}")
+        s, row = self.d.wait(lambda s: self.f18_find(s, r"(?s).*Remove this account.*"), 10)
+        if not row:
+            s, row = self.f13_scroll_to(r"(?s).*Remove this account.*", tries=6)
+        if not row:
+            return "FAIL", "the Gemini work page did not open again"
+        self.d.tap(row)
+        s, ok = self.d.wait(lambda s: s.first(text=r"Remove Gemini work\?"), 8)
+        self.shot("f18-remove-confirm")
+        if not ok:
+            return "FAIL", f"Remove did not ask to confirm once no bot uses the account; on screen: {s.texts()[:12]}"
+        self.f18_tap_button("Remove")
+        end = time.time() + 45
+        while time.time() < end and new_id in self.f18_accounts():
+            time.sleep(1.0)
+        s = self.d.dump()
+        self.shot("f18-removed")
+        after = self.f18_accounts()
+        if new_id in after:
+            return "FAIL", "the account was still in the server's settings 45 s after Remove"
+        if after.get("antigravity", "<absent>") != first_cfg:
+            return "FAIL", f"the first account's settings changed: {first_cfg!r} -> {after.get('antigravity', '<absent>')!r}"
+        self.d.key(4)
+        time.sleep(0.8)
+        return "PASS", (f"first account opened by {route}, no Remove row; Add account named 'Gemini test' -> {new_id}, its own page opened; "
+                        f"renamed to 'Gemini work' (phone notice and server settings); Planner's Provider picker listed it ({len(picks)} lines on the sheet); "
+                        f"Remove blocked by {blocked_by} with 'Planner uses Gemini work. Move it to another account first, then remove it.' and the account stayed; "
+                        f"after Planner moved back, Remove asked, deleted the account and left the first account's settings as they were; device {night}; {size}")
+
     def flows(self):
         order = [(1, "chat-send-reply", self.f1), (7, "swipe-quote", self.f7), (9, "long-press-reply", self.f9), (3, "camera-entry-once", self.f3), (2, "pick-three-photos", self.f2),
                  ("4s", None, self.f4_seed), (5, "in-app-on-tasks-tab", self.f5), (4, "work-card-unread-only", self.f4), (6, "background-goes-push", self.f6), (8, "open-and-back-logcat-clean", self.f8), (10, "tool-approval-card", self.f10), (11, "restart-laptop-dry-run", self.f11), (12, "secret-card-problem", self.f12),
                  (13, "email-integrations", self.f13), (14, "working-in-background", self.f14), (15, "computer-zoom-landscape", self.f15), (16, "delegation-card-progress", self.f16),
-                 (17, "helper-status-hidden-reports", self.f17)]
+                 (17, "helper-status-hidden-reports", self.f17),
+                 (18, "provider-accounts", self.f18)]
         only = set(self.a.only.split(",")) if self.a.only else None
         seed_secs = 0
         self.order = order

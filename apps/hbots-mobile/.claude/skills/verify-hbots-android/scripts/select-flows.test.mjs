@@ -154,7 +154,7 @@ NodeTest.test("drive.py is read per method", () => {
       DRIVE,
       swap("def f13_scroll_to(self, pat, tries=8", "def f13_scroll_to(self, pat, tries=9"),
     ).flows,
-    [13],
+    [13, 18],
   );
   // Shared code: every flow.
   const shared = driveFlows(DRIVE, swap("    def reset(self):", "    def reset(self):  # changed"));
@@ -169,7 +169,8 @@ NodeTest.test("drive.py is read per method", () => {
     [`${SKILL}scripts/drive.py`],
     read(swap("def f13_scroll_to(self, pat, tries=8", "def f13_scroll_to(self, pat, tries=9")),
   );
-  NodeAssert.deepEqual(notCore(sel.blocking), [13]);
+  // Flow 18 scrolls Settings with flow 13's helper.
+  NodeAssert.deepEqual(notCore(sel.blocking), [13, 18]);
 });
 
 NodeTest.test(
@@ -177,13 +178,13 @@ NodeTest.test(
   () => {
     const { entries } = flowOrder(driveParts(DRIVE).get("flows"));
     NodeAssert.ok(entries.length >= FLOWS.length);
-    // Take the last flow (17) out of the base: the head adds it (and its method).
-    const without17 = DRIVE.replace(
-      /,\n\s+\(17, "helper-status-hidden-reports", self\.f17\)/,
+    // Take the last flow (18) out of the base: the head adds it (and its method).
+    const without18 = DRIVE.replace(/,\n\s+\(18, "provider-accounts", self\.f18\)/, "").replace(
+      /\n    def f18\(self\):[\s\S]*?(?=\n    def )/,
       "",
-    ).replace(/\n    def f17\(self\):[\s\S]*?(?=\n    def )/, "");
-    NodeAssert.notEqual(without17, DRIVE);
-    NodeAssert.deepEqual(driveFlows(without17, DRIVE).flows, [17]);
+    );
+    NodeAssert.notEqual(without18, DRIVE);
+    NodeAssert.deepEqual(driveFlows(without18, DRIVE).flows, [18]);
     // A change to flows() outside the order list is shared.
     const loop = DRIVE.replace("seed_secs = 0\n", "seed_secs = 0.0\n");
     NodeAssert.notEqual(loop, DRIVE);

@@ -7,7 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-export const FLOWS = [1, 7, 9, 3, 2, 5, 4, 6, 8, 10, 11, 12, 13, 14, 15, 16, 17];
+export const FLOWS = [1, 7, 9, 3, 2, 5, 4, 6, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18];
 /** drive.py's F10_FILLERS. */
 export const F10_FILLERS = [1, 7, 9, 3, 2, 11, 13, 12];
 export const CORE = [1, 8];
@@ -120,6 +120,11 @@ export const RULES = [
     [11, 13],
     "the Settings screen",
   ],
+  [
+    new RegExp(`^${SRC}settings/(ProviderAccounts|ProviderScreen|ProvidersSettingsCard)`),
+    [18],
+    "provider accounts",
+  ],
   [`${SRC}settings/`, [], "a Settings page no flow opens"],
 
   // personal-client.
@@ -129,6 +134,7 @@ export const RULES = [
   [`${PC}conversation/`, CHAT, "the conversation model"],
   [`${PC}work/`, TASKS, "the Work timeline"],
   [`${PC}connections/`, [13], "connections"],
+  [new RegExp(`^${PC}settings/(providerAccounts|providerSetup)`), [18], "provider accounts"],
 
   // Server features the flows reach. Other server code is covered by the core and the gates
   // (a server-only release runs no emulator at all).
@@ -143,6 +149,7 @@ export const RULES = [
   ],
   [new RegExp(`^${SERVER}personal/(tasks|delegat)`), [14, 16], "server tasks"],
   [`${SERVER}assets/`, [2], "server attachments"],
+  [`${SERVER}personal/providerAccounts/`, [18], "server provider accounts"],
   [`${SERVER}`, [], "server code no flow targets (core and gates)"],
   [/^packages\/contracts\//, ALL, "the shared contracts"],
 
@@ -186,13 +193,19 @@ export const DRIVE_METHODS = {
   card_to_bottom: [12],
   f12: [12],
   f13_find: [13],
-  f13_scroll_to: [13],
+  f13_scroll_to: [13, 18],
   f13: [13],
   f14_open_lead: [14, 16, 17],
   f14: [14],
   f15: [15],
   f16: [16],
   f17: [17],
+  f18_find: [18],
+  f18_accounts: [18],
+  f18_point_bot: [18],
+  f18_type_name: [18],
+  f18_tap_button: [18],
+  f18: [18],
   // The offline-draft probe is not a verification flow.
   attach_three: [],
   draft_state: [],

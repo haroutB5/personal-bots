@@ -36,6 +36,7 @@ The maintained source for what a phone release must still do. `scripts/drive.py`
 | 15      | [computer-zoom.md](./computer-zoom.md)                               | Computer live view: pinch, pan, double tap, landscape, zoomed tap                  |
 | 16      | [delegation-card-progress.md](./delegation-card-progress.md)         | Delegated task card: full width, bot line, done points, Interrupt                  |
 | 17      | [helper-status-hidden-reports.md](./helper-status-hidden-reports.md) | Helper status chip and list; helper reports and task results not drawn as messages |
+| 18      | [provider-accounts.md](./provider-accounts.md)                       | Antigravity accounts: add, rename, bot picker, remove blocked while used, remove   |
 
 ## Not covered
 
