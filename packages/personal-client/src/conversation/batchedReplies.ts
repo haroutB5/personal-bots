@@ -236,6 +236,10 @@ export function batchReplies(
           isBefore(message, place, wait) && (after === null || !isBefore(message, place, after)),
       );
     };
+    // A settled `final_answer` (such as an Antigravity reply delivered while a background
+    // command keeps the prompt open) shows at once and stays visible even if later tools run.
+    const deliveredAnswer = (message: OrchestrationV2ConversationMessage): boolean =>
+      !message.streaming && places.get(message.id)?.finalAnswer === true;
     const pending = messages.filter((message) => !withCard(message));
     if (pending.length === 0) continue;
     if (isLive(run.status)) {
@@ -253,6 +257,7 @@ export function batchReplies(
           revealAt = revealAt === null ? at : Math.min(revealAt, at);
         }
         for (const message of pending) {
+          if (deliveredAnswer(message)) continue;
           hidden.add(message.id);
           said.add(message.id);
         }
@@ -272,6 +277,9 @@ export function batchReplies(
     const newest = messages.at(-1)!;
     if (answer.length === 0 && pending.includes(newest)) answer = [newest];
     const shown = new Set(answer.map((message) => message.id));
+    for (const message of pending) {
+      if (deliveredAnswer(message)) shown.add(message.id);
+    }
     for (const message of pending) {
       if (shown.has(message.id)) continue;
       hidden.add(message.id);
@@ -320,12 +328,15 @@ export function replyLiveLine(projection: OrchestrationV2ThreadProjection): stri
       texts.set(message.id, message.text);
   }
   let saidRow: ProjectedRow | undefined;
+  let hasAssistantRows = false;
   let step: ProjectedRow | undefined;
   const rows = projection.visibleTurnItems.filter((row) => row.item.runId === run.id);
   for (const row of rows) {
     const item = row.item;
     if (item.type === "assistant_message") {
-      if (item.status !== "completed" || item.streaming) continue;
+      hasAssistantRows = true;
+      // A `final_answer` is already shown in the chat; only hidden commentary takes the live line.
+      if (item.status !== "completed" || item.streaming || item.phase === "final_answer") continue;
       if (saidRow === undefined || row.position > saidRow.position) saidRow = row;
       continue;
     }
@@ -340,7 +351,7 @@ export function replyLiveLine(projection: OrchestrationV2ThreadProjection): stri
   if (saidRow !== undefined && saidRow.item.type === "assistant_message") {
     const own = saidRow.item.text;
     text = own.trim().length > 0 ? own : (texts.get(saidRow.item.messageId) ?? null);
-  } else {
+  } else if (!hasAssistantRows) {
     // A server that sends no assistant rows: the newest finished message of the run.
     const finished = projection.messages.findLast(
       (message) => message.runId === run.id && message.role === "assistant" && !message.streaming,

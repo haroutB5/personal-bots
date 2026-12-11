@@ -1177,6 +1177,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   }> = [];
   const steered = yield* Deferred.make<void>();
   const releaseSteer = yield* Deferred.make<void>();
+  const promptCallbackSettled = yield* Deferred.make<void>();
   let terminate: AntigravityAdapterV2RuntimeInput["onTermination"];
   const usage = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
   const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
@@ -1251,6 +1252,10 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     },
     withProcess: (_stop, task) => task,
     defaultModel: Effect.undefined,
+    testHooks: {
+      afterPromptSettledWithBackgroundWork: () =>
+        Deferred.succeed(promptCallbackSettled, undefined).pipe(Effect.asVoid),
+    },
     ...(detachedChildProfile === undefined ? {} : { profileDirectory: detachedChildProfile }),
   });
   const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
@@ -1339,12 +1344,10 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     startTurn,
     until,
     throughTerminal: until((event) => event.type === "turn.terminal"),
-    // The reply before end_turn closes when the prompt settles, held open or not.
-    throughPromptSettled: until(
-      (event) =>
-        event.type === "turn_item.updated" &&
-        event.turnItem.type === "assistant_message" &&
-        event.turnItem.status === "completed",
+    // Waits until the first prompt's settlement callback finishes, then drains all events
+    // emitted up to that point (the reply itself now settles earlier on usage_update).
+    throughPromptSettled: Deferred.await(promptCallbackSettled).pipe(
+      Effect.andThen(Queue.takeAll(events)),
     ),
     requestPermission: (...args: Parameters<NonNullable<typeof requestPermission>>) =>
       requestPermission === undefined
@@ -1730,16 +1733,22 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       });
       if (duringPrompt) yield* report;
 
-      const { usage, offers, send, startTurn, until, throughPromptSettled } =
+      const { usage, offers, send, startTurn, until, throughPromptSettled, throughTerminal } =
         yield* openSessionWithRunningCommand({}, profile);
       yield* startTurn(1, false);
       const statuses = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
         events.flatMap((event) =>
           event.type === "subagent.updated" ? [event.subagent.status] : [],
         );
-      const prompt = yield* throughPromptSettled;
-      assert.equal(statuses(prompt).at(-1), duringPrompt ? "idle" : "running");
-      if (!duringPrompt) {
+      let prompt: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>;
+      let run: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>;
+      if (duringPrompt) {
+        prompt = [];
+        run = yield* throughTerminal;
+        assert.equal(statuses(run).at(-1), "idle");
+      } else {
+        prompt = yield* throughPromptSettled;
+        assert.equal(statuses(prompt).at(-1), "running");
         yield* TestClock.adjust("10 minutes");
         yield* report;
         yield* send({
@@ -1748,8 +1757,8 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         });
         yield* send(usage);
         yield* TestClock.adjust("3 seconds");
+        run = yield* until((event) => event.type === "turn.terminal");
       }
-      const run = yield* until((event) => event.type === "turn.terminal");
       const terminal = run.at(-1);
       assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
       assert.equal(statuses([...prompt, ...run]).at(-1), "idle");
@@ -1819,6 +1828,175 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         const terminal = (yield* opened.throughTerminal).at(-1);
         assert.equal(terminal?.type === "turn.terminal" && terminal.status, status);
         assert.equal(opened.cancels(), cancels);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  // agy holds session/prompt open while a background command runs; each completed reply ends with
+  // usage_update and must settle immediately (passing settledTextOnly) and promote to final_answer
+  // once quiet, including after a steered "Update me" while background stdout keeps arriving.
+  it.effect(
+    "settles and promotes replies to final_answer while a background command holds the prompt open",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand({}, undefined, {
+          agentVersion: "1.5.11",
+          holdsFirstPrompt: true,
+        });
+        const { session, providerThread, command, usage, send, startTurn, until } = opened;
+        yield* startTurn(1, false);
+        const initialSettled = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed" &&
+            !event.turnItem.streaming,
+        );
+        const providerTurnId = initialSettled.flatMap((event) =>
+          event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+        )[0]!;
+        const initialItem = initialSettled.at(-1);
+        assert.equal(
+          initialItem?.type === "turn_item.updated" &&
+            initialItem.turnItem.type === "assistant_message" &&
+            initialItem.turnItem.text,
+          "I'll render once the fetch finishes.",
+        );
+        // Progress stdout on the already-running background command must not cancel promotion.
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "in_progress",
+          rawOutput: { combinedOutput: "running step 1/5..." },
+        });
+        yield* TestClock.adjust("2 seconds");
+        const initialPromoted = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.phase === "final_answer",
+        );
+        const promotedItem = initialPromoted.at(-1);
+        assert.equal(
+          promotedItem?.type === "turn_item.updated" &&
+            promotedItem.turnItem.type === "assistant_message" &&
+            promotedItem.turnItem.text,
+          "I'll render once the fetch finishes.",
+        );
+
+        // User sends "Update me" mid-run; agent checks task status and replies while the command
+        // keeps running. That reply must also settle and promote to final_answer.
+        yield* session.steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId,
+          message: {
+            messageId: MessageId.make("message-antigravity-update-me"),
+            text: "Update me",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        yield* send({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_status",
+          kind: "other",
+          title: "Running manage_task",
+          status: "completed",
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Here's where things stand right now." },
+        });
+        yield* send(usage);
+        const steerSettled = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed" &&
+            !event.turnItem.streaming &&
+            event.turnItem.text === "Here's where things stand right now.",
+        );
+        assert.isTrue(steerSettled.length > 0);
+        yield* TestClock.adjust("2 seconds");
+        const steerPromoted = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.phase === "final_answer" &&
+            event.turnItem.text === "Here's where things stand right now.",
+        );
+        assert.isTrue(steerPromoted.length > 0);
+
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "Command exited with code 0.", exit_code: 0 },
+        });
+        yield* opened.releaseSteer;
+        const tail = yield* until((event) => event.type === "turn.terminal");
+        const terminal = tail.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "completed");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  // Commentary followed immediately by a new tool_call (even when usage_update arrives right
+  // before the tool_call) must settle cleanly without being promoted to final_answer.
+  it.effect(
+    "does not promote commentary to final_answer when a new tool_call follows usage_update",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand({}, undefined, {
+          agentVersion: "1.5.11",
+          holdsFirstPrompt: true,
+        });
+        const { command, usage, send, startTurn, until } = opened;
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Let me check the diff first." },
+        });
+        yield* send(usage);
+        // Same-step tool call arrives shortly after usage_update, cancelling confirmation.
+        yield* TestClock.adjust("200 millis");
+        yield* send({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_diff",
+          kind: "read",
+          title: "Read diff",
+          status: "completed",
+        });
+        yield* TestClock.adjust("5 seconds");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "done", exit_code: 0 },
+        });
+        yield* opened.releaseSteer;
+        // Trigger prompt settlement by sending a steer and letting it finish.
+        const tail = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.status === "completed",
+        );
+        const promotedCommentary = tail.filter(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === "Let me check the diff first." &&
+            event.turnItem.phase === "final_answer",
+        );
+        assert.lengthOf(promotedCommentary, 0);
       }).pipe(Effect.provide(layerSession)),
   );
 });

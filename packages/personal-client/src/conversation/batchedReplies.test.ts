@@ -872,4 +872,42 @@ describe("replies in one go: the chat header's live line", () => {
       ),
     ).toBeNull();
   });
+
+  it("shows a settled final_answer immediately during a live run and keeps it after later tools", () => {
+    const live = projection(
+      turn("running", [
+        { tool: "tools/gates.sh", status: "running" },
+        { said: "Started the release gate.", id: "a", phase: "final_answer" },
+        { said: "Checking task status…", id: "b" },
+        { named: "manage_task", status: "completed" },
+        { said: "Here's where things stand right now.", id: "c", phase: "final_answer" },
+        { said: "Still writing…", id: "d", phase: "final_answer", streaming: true },
+      ]),
+    );
+    expect(shownIds(live)).toEqual(["a", "c"]);
+    expect([...batchReplies(live).said]).toEqual(["b", "d"]);
+    // Once a final_answer is already shown in the chat, the header shows the running background
+    // step instead of repeating the bubble.
+    const liveWithFinalOnly = projection(
+      turn("running", [
+        { tool: "tools/gates.sh", status: "running" },
+        { said: "Here's where things stand right now.", id: "c", phase: "final_answer" },
+      ]),
+    );
+    expect(replyLiveLine(liveWithFinalOnly)).toBe("Running: tools/gates.sh");
+
+    const done = projection(
+      turn("completed", [
+        { tool: "tools/gates.sh", status: "completed" },
+        { said: "Started the release gate.", id: "a", phase: "final_answer" },
+        { said: "Checking task status…", id: "b" },
+        { named: "manage_task", status: "completed" },
+        { said: "Here's where things stand right now.", id: "c", phase: "final_answer" },
+        { tool: "git push", status: "completed" },
+        { said: "Released 0.5.11!", id: "e" },
+      ]),
+    );
+    expect(shownIds(done)).toEqual(["a", "c", "e"]);
+    expect([...batchReplies(done).said]).toEqual(["b"]);
+  });
 });

@@ -148,6 +148,10 @@ export const ACP_PROTOCOL = "acp.ndjson-jsonrpc" as const;
 
 // Grok summaries can trail hydrated tools by over two seconds; shorter waits split the wake.
 const ACP_DEFERRED_FINALIZE_DEBOUNCE: Duration.Input = "3000 millis";
+// When a `replyEndsWithUsageUpdate` agent (Antigravity) finishes a reply while background work
+// keeps the prompt open, wait past any immediate same-step `tool_call` before marking it a
+// delivered answer (`final_answer`) so commentary before a tool stays unpromoted.
+const ACP_BACKGROUND_REPLY_CONFIRM_DELAY: Duration.Input = "1500 millis";
 // A model can stay silent this long before the first token of a reply the agent started itself.
 const ACP_OPEN_REPLY_QUIET_LIMIT: Duration.Input = "2 minutes";
 // An agent shutting down can answer its prompt `cancelled` just before its process exits.
@@ -1606,6 +1610,7 @@ function selectAutoApprovedPermissionOption(
 interface ActiveTextSegment {
   readonly nativeItemId: string;
   readonly startedAt: DateTime.Utc;
+  completedAt?: DateTime.Utc;
   sourceMessageId: string | null;
   text: string;
   // The running node and first text have been emitted.
@@ -1705,6 +1710,8 @@ interface ActiveAcpTurn {
   readonly promptStarted: Deferred.Deferred<void, never>;
   promptUsage: EffectAcpSchema.Usage | undefined;
   backgroundFinalizeGeneration: number;
+  /** Bumps on any new model output, tool, plan, or request so background-reply confirmation cancels. */
+  replyConfirmGeneration: number;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
   /** The agent's own id for this turn's prompt, from `forkFromTurn.nativeTurnId`. */
@@ -3110,6 +3117,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           // dirty again and reaches the next flush or the close.
           const text = segment.text;
           const now = yield* DateTime.now;
+          if (completed) segment.completedAt = now;
           const ordinal = yield* resolveItemOrdinal(context, segment.nativeItemId);
           const nodeId = providerNodeId(segment.nativeItemId);
           const turnItemId = providerTurnItemId(segment.nativeItemId);
@@ -3317,6 +3325,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           messageId?: string | null,
         ) {
           if (text.length === 0) return;
+          context.replyConfirmGeneration += 1;
           for (const other of ["user", "reasoning", "assistant"] as const) {
             if (other !== kind) yield* closeTextStream(context, other);
           }
@@ -3347,6 +3356,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           text: string,
           messageId: string,
         ) {
+          context.replyConfirmGeneration += 1;
           for (const other of ["user", "reasoning", "assistant"] as const) {
             if (other !== kind) yield* closeTextStream(context, other);
           }
@@ -4287,6 +4297,78 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             acpSubagentStatusBlocksTurnSettlement(subagent.task.status),
           );
 
+        const hasRunningWork = (context: ActiveAcpTurn): boolean => {
+          if (hasDeferredBackgroundWork(context)) return true;
+          for (const tool of context.tools.values()) {
+            const status = toolStatus(tool.status);
+            if (status === "pending" || status === "running" || status === "waiting") return true;
+          }
+          return false;
+        };
+
+        const markAssistantFinalAnswer = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          segment: ActiveTextSegment,
+        ) {
+          const now = yield* DateTime.now;
+          const completedAt = segment.completedAt ?? now;
+          const ordinal = yield* resolveItemOrdinal(context, segment.nativeItemId);
+          const nodeId = providerNodeId(segment.nativeItemId);
+          const turnItemId = providerTurnItemId(segment.nativeItemId);
+          const messageId = providerMessageId(segment.nativeItemId);
+          const nativeItemRef = {
+            driver,
+            nativeId: segment.nativeItemId,
+            strength: "weak" as const,
+          };
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver,
+            turnItem: {
+              id: turnItemId,
+              threadId: context.input.threadId,
+              runId: context.input.runId,
+              nodeId,
+              providerThreadId: context.input.providerThread.id,
+              providerTurnId: context.providerTurnId,
+              nativeItemRef,
+              parentItemId: null,
+              ordinal,
+              status: "completed",
+              title: null,
+              startedAt: segment.startedAt,
+              completedAt,
+              updatedAt: now,
+              type: "assistant_message",
+              phase: "final_answer",
+              messageId,
+              text: segment.text,
+              streaming: false,
+            },
+          });
+        }, textEmissionPermit.withPermit);
+
+        const scheduleBackgroundReplyConfirm = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          segment: ActiveTextSegment,
+        ) {
+          if (segment.text.trim().length === 0) return;
+          if (!hasRunningWork(context)) return;
+          context.replyConfirmGeneration += 1;
+          const generation = context.replyConfirmGeneration;
+          yield* Effect.gen(function* () {
+            yield* Effect.sleep(ACP_BACKGROUND_REPLY_CONFIRM_DELAY);
+            if (
+              context.finalized ||
+              context.interrupted ||
+              context.replyConfirmGeneration !== generation
+            ) {
+              return;
+            }
+            yield* markAssistantFinalAnswer(context, segment);
+          }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
+        });
+
         const rearmDeferredFinalize =
           /* Provider events include streaming deltas; avoid a span for each update. */
           Effect.fnUntraced(function* (context: ActiveAcpTurn) {
@@ -4360,6 +4442,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* closeTextStream(context, "reasoning");
           yield* closeTextStream(context, "user");
           const previous = context.tools.get(incoming.toolCallId);
+          if (previous === undefined) context.replyConfirmGeneration += 1;
           const merged = mergeToolCallState(previous, incoming);
           const normalized = flavor.normalizeToolCall?.(merged) ?? merged;
           const backgroundTaskId = flavor.extractBackgroundTaskId?.(normalized);
@@ -4897,6 +4980,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           update: AcpPlanUpdate,
           sessionScoped: boolean,
         ) {
+          context.replyConfirmGeneration += 1;
           yield* closeTextStreams(context);
           let plans = sessionScoped ? plansBySessionId.get(context.nativeThreadId) : context.plans;
           if (plans === undefined) {
@@ -5575,8 +5659,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             } else if (context.nativeThreadId === notification.sessionId) {
               if (update.sessionUpdate === "usage_update") {
                 context.replyOpen = false;
-                if (context.promptSettled) yield* idleReportedSubagents(context);
-                yield* rearmDeferredFinalize(context);
+                if (!context.finalized) yield* idleReportedSubagents(context);
+                if (!context.finalized) {
+                  const closedAssistant = context.assistant.current;
+                  yield* closeTextStreams(context);
+                  if (closedAssistant !== null && !context.finalized && !context.interrupted) {
+                    yield* scheduleBackgroundReplyConfirm(context, closedAssistant);
+                  }
+                }
+                if (!context.finalized) yield* rearmDeferredFinalize(context);
               } else if (acpRootSessionUpdateIngestsOutput(notification)) {
                 context.replyOpen = true;
               }
@@ -6201,6 +6292,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           generation: number,
           transportRequestId: string,
         ) {
+          context.replyConfirmGeneration += 1;
           yield* closeTextStreams(context);
           const parsed = parsePermissionRequest(params);
           const approvalOptions = flavor.approvalOptions?.(params);
@@ -6326,6 +6418,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           transportRequestId: string,
         ) {
           const context = yield* activeContext;
+          context.replyConfirmGeneration += 1;
           yield* closeTextStreams(context);
           const requestId = yield* idAllocator.allocate.runtimeRequest({
             driver,
@@ -9334,6 +9427,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               promptStarted,
               promptUsage: undefined,
               backgroundFinalizeGeneration: 0,
+              replyConfirmGeneration: 0,
               replyOpen: false,
               nativePromptId: undefined,
               lastProgressAt: 0,
