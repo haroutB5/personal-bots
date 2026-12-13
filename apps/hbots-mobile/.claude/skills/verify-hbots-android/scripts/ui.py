@@ -216,11 +216,12 @@ class Device:
         except ET.ParseError:
             return Screen([], self.width, self.height)
         screen = Screen([Node(e) for e in root.iter("node")], self.width, self.height)
-        box = screen.first(text="System UI isn't responding")
+        # Only the emulator's own system apps: an hbots ANR box is a real failure and stays up.
+        box = screen.first(text=r"(System UI|Pixel Launcher) isn't responding")
         wait = screen.first(text="Wait") if box else None
         if wait and self.anr_taps < 20:
             self.anr_taps += 1
-            self.log(f"System UI isn't responding box dismissed ({self.anr_taps})")
+            self.log(f"{box.text} box dismissed ({self.anr_taps})")
             self.tap(wait)
             time.sleep(2.0)
             return self.dump()

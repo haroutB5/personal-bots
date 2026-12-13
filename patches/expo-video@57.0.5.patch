@@ -1,0 +1,19 @@
+diff --git a/android/src/main/java/expo/modules/video/VideoView.kt b/android/src/main/java/expo/modules/video/VideoView.kt
+index 58c8b10..460fc1a 100644
+--- a/android/src/main/java/expo/modules/video/VideoView.kt
++++ b/android/src/main/java/expo/modules/video/VideoView.kt
+@@ -416,6 +416,14 @@ open class VideoView(context: Context, appContext: AppContext, useTextureView: B
+     return false
+   }
+ 
++  // A child that takes over a gesture (the seek bar while scrubbing) asks its parents to stop
++  // intercepting. This view forwards touches to JS from `onInterceptTouchEvent`, so honouring that
++  // here would leave JS with a touch that never ends, and the next tap in the app would be lost.
++  // Keep receiving them, as React Native's root views do, and still pass the request up.
++  override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
++    parent?.requestDisallowInterceptTouchEvent(disallowIntercept)
++  }
++
+   private fun getPlayerViewLayoutId(useTextureView: Boolean): Int {
+     return if (useTextureView) {
+       R.layout.texture_player_view

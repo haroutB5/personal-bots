@@ -249,6 +249,7 @@ patchedDependencies:
   micromark@4.0.2: patches/micromark@4.0.2.patch
   mdast-util-to-hast@13.2.1: patches/mdast-util-to-hast@13.2.1.patch
   expo-audio@58.0.11: patches/expo-audio@58.0.11.patch
+  expo-video@57.0.5: patches/expo-video@57.0.5.patch
   expo-video@58.0.13: patches/expo-video@58.0.13.patch
   expo-network@58.0.4: patches/expo-network@58.0.4.patch
   "@clerk/expo-native-components@0.4.4": patches/@clerk__expo-native-components@0.4.4.patch

@@ -401,13 +401,14 @@ class Run:
         """The first prompt line since `before` whose text, once the reply quote and attached-photo notes are taken off, equals `text`. None if none does."""
         return next((l for l in self.fake_lines()[before:] if prompt_text(l) == text), None)
 
-    def say(self, bot, text, expect=True):
+    def say(self, bot, text, expect=True, chunk=40, pause=0.0):
         """Type `text`, tap Send, and (expect) wait until the bot was handed exactly `text`. A prompt that merely contains it is a failure:
         a draft left in the composer turns 'SLOW6' into 'PLANTDRASLOW6FT', and that must not pass. Returns the bot's prompt log line."""
         before = len(self.fake_lines())
         self.d.tap_xy(*self.h["field"])
         time.sleep(0.3)
-        self.d.type(text)
+        # A long text on a busy machine: smaller chunks with a pause keep the keyboard from dropping characters.
+        self.d.type(text, size=chunk, pause=pause)
         self.d.key(111)
         time.sleep(0.4)
         self.d.tap_xy(*self.h["send"])
