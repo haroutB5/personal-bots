@@ -137,3 +137,12 @@ export function doubleTapZoom(input: {
     input.content,
   );
 }
+
+/** One zoom step about the box's centre (the screen reader's zoom in and zoom out), clamped. */
+export function stepZoom(current: ZoomState, factor: number, box: Size, content: Size): ZoomState {
+  return clampZoom(
+    { scale: current.scale * factor, x: current.x * factor, y: current.y * factor },
+    box,
+    content,
+  );
+}

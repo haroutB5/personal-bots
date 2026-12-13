@@ -5,7 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/assets";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { videoMimeType } from "@t3tools/shared/video";
-import { memo, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { ChatEnvironment } from "./chatEnvironment";
@@ -72,12 +72,25 @@ export function VideoAttachmentCard({
   readonly attachment: FileAttachment;
 }) {
   const [open, setOpen] = useState(false);
+  // The sheet (and its gesture and keyboard hooks) is created on the first tap, so a chat of many
+  // videos costs one plain card per row while it scrolls. It stays after that so it can animate
+  // out; the player inside exists only while the sheet is open.
+  const [opened, setOpened] = useState(false);
+  const show = useCallback(() => {
+    setOpened(true);
+    setOpen(true);
+  }, []);
+  const hide = useCallback(() => setOpen(false), []);
   return (
     <>
-      <VideoPosterCard name={attachment.name} onPress={() => setOpen(true)} />
-      <SheetShell visible={open} title={attachment.name} onClose={() => setOpen(false)}>
-        {open ? <AttachmentVideoBody native={native} chat={chat} attachment={attachment} /> : null}
-      </SheetShell>
+      <VideoPosterCard name={attachment.name} onPress={show} />
+      {opened ? (
+        <SheetShell visible={open} title={attachment.name} onClose={hide}>
+          {open ? (
+            <AttachmentVideoBody native={native} chat={chat} attachment={attachment} />
+          ) : null}
+        </SheetShell>
+      ) : null}
     </>
   );
 }

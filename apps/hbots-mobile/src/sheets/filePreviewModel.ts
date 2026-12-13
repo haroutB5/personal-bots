@@ -77,6 +77,27 @@ export const VIDEO_UNPLAYABLE_HINT =
   "The phone can't decode this file. Open it on your computer instead.";
 
 /** The longest row the sheet draws. A single long line is split before layout. */
+export const VIDEO_LOAD_FAILED_TITLE = "Couldn't load the video";
+export const VIDEO_LOAD_FAILED_HINT =
+  "The connection dropped or the link expired. Try again to get a fresh link.";
+
+/**
+ * Why the player stopped, from its error text. The text itself is never shown: the native error
+ * can quote the signed URL. A decoder or container error means the phone cannot play the file;
+ * an HTTP status, a refused connection or a timeout means it could not fetch it, which a fresh
+ * link (Try again) can fix.
+ */
+export function videoErrorKind(message: string | undefined): "unplayable" | "load-failed" {
+  const text = message ?? "";
+  if (/extractor|decoder|mediacodec|renderer|unrecognized|unsupported|format/i.test(text)) {
+    return "unplayable";
+  }
+  if (/response code|unable to connect|connect|timed? ?out|network|source error|http/i.test(text)) {
+    return "load-failed";
+  }
+  return "unplayable";
+}
+
 export const TEXT_PREVIEW_MAX_ROW_CHARS = 2_000;
 
 /**

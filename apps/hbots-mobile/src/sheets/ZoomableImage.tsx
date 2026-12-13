@@ -19,6 +19,7 @@ import {
   initialZoom,
   panZoom,
   pinchZoom,
+  stepZoom,
   type Point,
   type Size,
   type ZoomState,
@@ -27,6 +28,11 @@ import {
 const DOUBLE_TAP_MS = 300;
 const TAP_SLOP = 10;
 const DOUBLE_TAP_SLOP = 40;
+const ZOOM_ACTIONS = [
+  { name: "zoomIn", label: "Zoom in" },
+  { name: "zoomOut", label: "Zoom out" },
+  { name: "reset", label: "Show the whole image" },
+];
 
 type Gesture =
   | { readonly kind: "none" }
@@ -85,6 +91,13 @@ export function ZoomableImage({
         accessibilityRole="image"
         accessibilityLabel={accessibilityLabel}
         accessibilityHint="Pinch to zoom, double-tap to switch between the whole image and a close view"
+        accessibilityActions={ZOOM_ACTIONS}
+        onAccessibilityAction={(event) => {
+          const action = event.nativeEvent.actionName;
+          if (action === "zoomIn" || action === "zoomOut" || action === "reset") {
+            controller.step(action);
+          }
+        }}
         {...controller.responder.panHandlers}
       >
         <Animated.View
@@ -134,9 +147,12 @@ class ZoomController {
   private content: Size = { width: 0, height: 0 };
 
   readonly responder = PanResponder.create({
+    // A touch is claimed at once so a double tap registers. At the whole-image view a one-finger drag
+    // has nothing to pan, so the sheet may take it over; once zoomed, or mid-pinch, it may not.
     onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: () => true,
-    onPanResponderTerminationRequest: () => false,
+    onMoveShouldSetPanResponder: (event) => touchPoints(event).length >= 2 || this.zoom.scale > 1,
+    onShouldBlockNativeResponder: () => this.zoom.scale > 1,
+    onPanResponderTerminationRequest: () => this.zoom.scale <= 1 && this.gesture.kind !== "pinch",
     onPanResponderGrant: (event) => this.begin(event),
     onPanResponderMove: (event) => this.move(event),
     onPanResponderRelease: (event) => this.finish(event),
@@ -144,6 +160,17 @@ class ZoomController {
       this.gesture = { kind: "none" };
     },
   });
+
+  /** Zoom in, zoom out or back to the first view, for a screen reader's actions. */
+  step(action: "zoomIn" | "zoomOut" | "reset"): void {
+    const { box, content } = this;
+    if (content.width <= 0) return;
+    const next =
+      action === "reset"
+        ? initialZoom(box, content)
+        : stepZoom(this.zoom, action === "zoomIn" ? 2 : 0.5, box, content);
+    this.apply(next, true);
+  }
 
   setGeometry(box: Size, content: Size): void {
     this.box = box;

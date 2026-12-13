@@ -8,6 +8,7 @@ import {
   initialZoom,
   maxScale,
   panZoom,
+  stepZoom,
   pinchZoom,
 } from "./zoomMath.ts";
 
@@ -143,5 +144,19 @@ describe("doubleTapZoom", () => {
     });
     expect(zoomed.scale * tall.width).toBeCloseTo(box.width, 5);
     expect(zoomed.x).toBe(0);
+  });
+});
+
+describe("stepZoom", () => {
+  it("zooms about the centre and keeps the centred point centred", () => {
+    const zoomed = stepZoom(IDENTITY_ZOOM, 2, box, wide);
+    expect(zoomed).toEqual({ scale: 2, x: 0, y: 0 });
+    const panned = { scale: 2, x: 40, y: 0 };
+    expect(stepZoom(panned, 1.5, box, wide)).toEqual({ scale: 3, x: 60, y: 0 });
+  });
+
+  it("never zooms out past the whole image or in past the cap", () => {
+    expect(stepZoom({ scale: 1.2, x: 30, y: 0 }, 0.5, box, wide)).toEqual(IDENTITY_ZOOM);
+    expect(stepZoom(IDENTITY_ZOOM, 1000, box, wide).scale).toBe(maxScale(box, wide));
   });
 });

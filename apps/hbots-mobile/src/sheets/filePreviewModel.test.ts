@@ -11,6 +11,7 @@ import {
   isPlayableVideoAttachment,
   isVideoPath,
   textPreviewRows,
+  videoErrorKind,
   VIDEO_PREVIEW_MAX_BYTES,
   VIDEO_TOO_LARGE_TEXT,
   type FilePreviewSource,
@@ -327,5 +328,29 @@ describe("isPlayableVideoAttachment", () => {
   it("leaves images and other video types to their own rows", () => {
     expect(isPlayableVideoAttachment(file("a.mp4", "video/mp4", "image"))).toBe(false);
     expect(isPlayableVideoAttachment(file("old.avi", "video/x-msvideo"))).toBe(false);
+  });
+});
+
+describe("videoErrorKind", () => {
+  it("calls decoder and container errors unplayable", () => {
+    for (const message of [
+      "Source error None of the available extractors (Mp4Extractor, ...) could read the stream.",
+      "MediaCodecVideoRenderer error, index=0, format=Format(1, null, video/hevc)",
+      "Decoder init failed: c2.android.hevc.decoder",
+      undefined,
+      "",
+    ]) {
+      expect(videoErrorKind(message), String(message)).toBe("unplayable");
+    }
+  });
+
+  it("calls a failed fetch a load failure that a fresh link can fix", () => {
+    for (const message of [
+      "Source error Response code: 404",
+      "Source error Unable to connect to the server",
+      "Source error Read timed out",
+    ]) {
+      expect(videoErrorKind(message), message).toBe("load-failed");
+    }
   });
 });

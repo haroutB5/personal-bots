@@ -5,7 +5,13 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-nati
 
 import { tokens } from "../shell/tokens";
 import { IconVolume, IconVolumeOff } from "../ui/icons";
-import { VIDEO_UNPLAYABLE_HINT, VIDEO_UNPLAYABLE_TITLE } from "./filePreviewModel";
+import {
+  VIDEO_LOAD_FAILED_HINT,
+  VIDEO_LOAD_FAILED_TITLE,
+  VIDEO_UNPLAYABLE_HINT,
+  VIDEO_UNPLAYABLE_TITLE,
+  videoErrorKind,
+} from "./filePreviewModel";
 import { videoBoxHeight } from "./videoLayout";
 
 /**
@@ -36,7 +42,9 @@ export function VideoPreview({
     error: undefined,
   });
   const { muted } = useEvent(player, "mutedChange", { muted: player.muted });
-  const { videoTrack } = useEvent(player, "videoTrackChange", { videoTrack: null });
+  const { videoTrack } = useEvent(player, "videoTrackChange", {
+    videoTrack: player.videoTrack,
+  });
   const [width, setWidth] = useState(0);
   const height = videoBoxHeight({
     width,
@@ -45,15 +53,16 @@ export function VideoPreview({
   });
 
   if (status === "error") {
+    // The native error text is not shown: it can quote the signed URL.
+    const unplayable = videoErrorKind(error?.message) === "unplayable";
     return (
       <View style={styles.failed} accessibilityRole="alert">
-        <Text style={styles.failedTitle}>{VIDEO_UNPLAYABLE_TITLE}</Text>
-        <Text style={styles.failedHint}>{VIDEO_UNPLAYABLE_HINT}</Text>
-        {error?.message ? (
-          <Text style={styles.failedDetail} numberOfLines={3}>
-            {error.message}
-          </Text>
-        ) : null}
+        <Text style={styles.failedTitle}>
+          {unplayable ? VIDEO_UNPLAYABLE_TITLE : VIDEO_LOAD_FAILED_TITLE}
+        </Text>
+        <Text style={styles.failedHint}>
+          {unplayable ? VIDEO_UNPLAYABLE_HINT : VIDEO_LOAD_FAILED_HINT}
+        </Text>
         <Pressable onPress={onRetry} accessibilityRole="button" style={styles.retry}>
           <Text style={styles.retryText}>Try again</Text>
         </Pressable>
@@ -86,9 +95,9 @@ export function VideoPreview({
           onPress={() => {
             toggleMuted(player);
           }}
-          accessibilityRole="button"
-          accessibilityLabel={muted ? "Unmute" : "Mute"}
-          accessibilityState={{ selected: muted }}
+          accessibilityRole="switch"
+          accessibilityLabel="Mute"
+          accessibilityState={{ checked: muted }}
           style={({ pressed }) => [styles.mute, pressed ? styles.mutePressed : null]}
         >
           {muted ? (
@@ -132,7 +141,6 @@ const styles = StyleSheet.create({
   failed: { paddingVertical: 28, alignItems: "center", gap: 8 },
   failedTitle: { color: tokens.text, fontSize: 16, fontWeight: "600", textAlign: "center" },
   failedHint: { color: tokens.textSecondary, fontSize: 14, lineHeight: 20, textAlign: "center" },
-  failedDetail: { color: tokens.textTertiary, fontSize: 12, lineHeight: 17, textAlign: "center" },
   retry: {
     marginTop: 6,
     minHeight: 44,

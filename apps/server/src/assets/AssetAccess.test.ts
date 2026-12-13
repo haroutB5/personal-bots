@@ -2,6 +2,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeFSP from "node:fs/promises";
 import {
   AssetAccessError,
@@ -17,6 +18,7 @@ import {
 import { PROJECT_FAVICON_FALLBACK_MARKER } from "@t3tools/shared/projectFavicon";
 import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -25,7 +27,13 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClientRequest, HttpClientResponse, HttpServerResponse } from "effect/http";
+import {
+  HttpClient,
+  HttpClientRequest,
+  HttpClientResponse,
+  HttpRouter,
+  HttpServerResponse,
+} from "effect/http";
 import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./AssetSigner.ts";
@@ -35,7 +43,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import { assetFileResponse } from "../http.ts";
+import { assetFileResponse, layerAssetRoute } from "../http.ts";
 import { ASSET_ROUTE_PREFIX, issueAssetUrl, readMcpAppHtml, resolveAsset } from "./AssetAccess.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -2094,8 +2102,10 @@ describe("message-file video", () => {
       const { home, cwd, path } = yield* setUp();
       const issued = yield* issueAs(inlineVideo("qa/closecall.mp4"), { cwd, home });
       // The capability lives in a signed path segment; no session token is part of the URL.
-      expect(issued.relativeUrl.startsWith(`${ASSET_ROUTE_PREFIX}/`)).toBe(true);
-      expect(issued.relativeUrl).not.toMatch(/[?&](?:token|session|auth)/i);
+      const parsed = new URL(issued.relativeUrl, "http://phone.invalid");
+      expect(parsed.pathname.startsWith(`${ASSET_ROUTE_PREFIX}/`)).toBe(true);
+      expect(parsed.search).toBe("");
+      expect(parsed.hash).toBe("");
       const { token, fileName } = splitUrl(issued.relativeUrl);
       expect(fileName).toBe("closecall.mp4");
       const asset = yield* resolveAsset(token, fileName);
@@ -2141,6 +2151,22 @@ describe("message-file video", () => {
       const pastEnd = yield* serve("bytes=5000-");
       expect(pastEnd.status).toBe(416);
       expect(pastEnd.headers.get("content-range")).toBe("bytes */1000");
+
+      // One byte, an end past the file (clamped), and a malformed header (the whole file).
+      const oneByte = yield* serve("bytes=0-0");
+      expect(oneByte.status).toBe(206);
+      expect(oneByte.headers.get("content-range")).toBe("bytes 0-0/1000");
+      expect(yield* bytesOf(oneByte)).toEqual([clipBytes[0]]);
+      const clamped = yield* serve("bytes=900-5000");
+      expect(clamped.status).toBe(206);
+      expect(clamped.headers.get("content-range")).toBe("bytes 900-999/1000");
+      expect(yield* bytesOf(clamped)).toEqual(Array.from(clipBytes.slice(900)));
+      for (const malformed of ["bytes=abc", "items=0-9", "bytes=9-1"]) {
+        const response = yield* serve(malformed);
+        expect(response.status, malformed).toBe(200);
+        expect(response.headers.get("content-length"), malformed).toBe("1000");
+        yield* bytesOf(response);
+      }
 
       const whole = yield* serve();
       expect(whole.status).toBe(200);
@@ -2220,21 +2246,100 @@ describe("message-file video", () => {
       );
       expect(protectedFile._tag).toBe("AssetProtectedFileError");
 
-      for (const requested of [
-        "qa/../qa/private.mp4",
+      // The grant is the exact string an assistant linked. A `..` the bot wrote itself is served only
+      // where it lands on an allowed file; one that lands on a protected file is refused (either error), and a
+      // variant of a linked path that the message does not contain is refused.
+      useAssistantText(
+        "The replay: [clip](qa/closecall.mp4), [same](qa/../qa/private.mp4), [key](qa/../../.ssh/leak.mp4).",
+      );
+      const linkedDots = yield* issueAs(inlineVideo("qa/../qa/private.mp4"), { cwd, home });
+      expect(linkedDots.sourcePath).toBe(path.join(yield* fs.realPath(cwd), "qa", "private.mp4"));
+      const escapeToKey = yield* issueAs(inlineVideo("qa/../../.ssh/leak.mp4"), {
+        cwd,
+        home,
+      }).pipe(Effect.flip);
+      expect(["AssetProtectedFileError", "AssetWorkspaceAssetNotFoundError"]).toContain(
+        escapeToKey._tag,
+      );
+      for (const variant of [
+        "qa/./closecall.mp4",
+        "qa/x/../closecall.mp4",
+        "./qa/closecall.mp4",
+        "../work/qa/closecall.mp4",
         "qa/closecall.mp4/../private.mp4",
-        "../work/qa/private.mp4",
       ]) {
-        const error = yield* issueAs(inlineVideo(requested), { cwd, home }).pipe(Effect.flip);
-        expect(error._tag, requested).toBe("AssetWorkspaceAssetNotFoundError");
+        const error = yield* issueAs(inlineVideo(variant), { cwd, home }).pipe(Effect.flip);
+        expect(error._tag, variant).toBe("AssetWorkspaceAssetNotFoundError");
       }
+      const outside = yield* fs.makeTempDirectoryScoped({ prefix: "t3-message-video-outside-" });
+      yield* fs.writeFile(path.join(outside, "elsewhere.mp4"), clipBytes);
+      // A path outside the workspace and home that no message links is refused too.
+      const unlinkedOutside = yield* issueAs(inlineVideo(path.join(outside, "elsewhere.mp4")), {
+        cwd,
+        home,
+      }).pipe(Effect.flip);
+      expect(unlinkedOutside._tag).toBe("AssetWorkspaceAssetNotFoundError");
 
       // A link that stops being in the message stops being served, even with a live URL.
+      useAssistantText("The replay: [clip](qa/closecall.mp4).");
       const issued = yield* issueAs(inlineVideo("qa/closecall.mp4"), { cwd, home });
       const { token, fileName } = splitUrl(issued.relativeUrl);
       expect(yield* resolveAsset(token, fileName)).not.toBeNull();
       useAssistantText("The clip was removed.");
       expect(yield* resolveAsset(token, fileName)).toBeNull();
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("answers real Range and HEAD requests on the asset route without a session", () =>
+    Effect.gen(function* () {
+      const { home, cwd } = yield* setUp();
+      const issued = yield* issueAs(inlineVideo("qa/closecall.mp4"), { cwd, home });
+      const context = yield* Effect.context<never>();
+      const services = yield* Layer.build(
+        HttpRouter.serve(layerAssetRoute, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.provideMerge(NodeHttpServer.layerTest),
+          Layer.provide(Layer.succeedContext(context)),
+          // The route also serves source-control media; a video link never reaches those services.
+          Layer.provide(Layer.succeed(BuiltInDrivers.SourceControlDrivers, [])),
+          Layer.provide(Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({})),
+        ),
+      );
+      const client = Context.get(services, HttpClient.HttpClient);
+      // No cookie and no Authorization header: the signed path is the whole credential.
+      const seek = yield* client.execute(
+        HttpClientRequest.get(issued.relativeUrl, { headers: { range: "bytes=500-599" } }),
+      );
+      expect(seek.status).toBe(206);
+      expect(seek.headers["content-range"]).toBe("bytes 500-599/1000");
+      expect(seek.headers["accept-ranges"]).toBe("bytes");
+      expect(seek.headers["content-type"]).toBe("video/mp4");
+      expect(Array.from(new Uint8Array(yield* seek.arrayBuffer))).toEqual(
+        Array.from(clipBytes.slice(500, 600)),
+      );
+
+      const head = yield* client.execute(HttpClientRequest.head(issued.relativeUrl));
+      expect(head.status).toBe(200);
+      expect(head.headers["content-length"]).toBe("1000");
+
+      const pastEnd = yield* client.execute(
+        HttpClientRequest.get(issued.relativeUrl, { headers: { range: "bytes=5000-" } }),
+      );
+      expect(pastEnd.status).toBe(416);
+
+      const [prefix, token, fileName] = [
+        ASSET_ROUTE_PREFIX,
+        ...issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length).split("/"),
+      ];
+      for (const wrong of [
+        `${prefix}/${token}x/${fileName}`,
+        `${prefix}/${token}/other.mp4`,
+        `${prefix}/not-a-token/${fileName}`,
+      ]) {
+        const response = yield* client.execute(
+          HttpClientRequest.get(wrong, { headers: { range: "bytes=0-9" } }),
+        );
+        expect(response.status, wrong).toBe(404);
+      }
     }).pipe(Effect.provide(layerTest)),
   );
 

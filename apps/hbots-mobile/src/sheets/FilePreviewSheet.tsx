@@ -14,6 +14,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 
@@ -45,8 +46,9 @@ const TEXT_READ_BYTES = 1024 * 1024;
 const LAZY_TEXT_CHARS = 20_000;
 const IMAGE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 const IMAGE_SIZE_TIMEOUT_MS = 15_000;
-const IMAGE_BOX_HEIGHT = 480;
-const VIDEO_MAX_HEIGHT = 480;
+/** The image box and the video's ceiling: 480 px, or 60% of a short or landscape window. */
+const PREVIEW_BOX_MAX_HEIGHT = 480;
+const PREVIEW_BOX_SCREEN_SHARE = 0.6;
 
 type TextFetchState =
   | {
@@ -141,7 +143,9 @@ type ImageSizeState =
 function useDeclaredSize(
   url: string | null,
   maxBytes: number,
-  unknown: "failed" | "ready",
+  // An image must declare a size under the cap before it decodes. A video streams by range, so only a
+  // confirmed length over the cap refuses it; an unknown length or a failed check lets it play.
+  mode: "strict" | "lenient",
 ): ImageSizeRead {
   const [state, setState] = useState<ImageSizeState | null>(null);
   useEffect(() => {
@@ -154,14 +158,13 @@ function useDeclaredSize(
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const verdict = imageSizeVerdict(response.headers.get("content-length"), maxBytes);
         if (verdict !== "unknown") return verdict;
-        if (unknown === "ready") return "ready" as const;
         throw new Error("No declared size");
       })
       .then((status) => {
         if (active) setState({ url, status });
       })
       .catch(() => {
-        if (active) setState({ url, status: "failed" });
+        if (active) setState({ url, status: mode === "lenient" ? "ready" : "failed" });
       })
       .finally(() => clearTimeout(timeout));
     return () => {
@@ -169,7 +172,7 @@ function useDeclaredSize(
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [url, maxBytes, unknown]);
+  }, [url, maxBytes, mode]);
 
   if (url === null || state === null || state.url !== url) return { _tag: "Pending" };
   switch (state.status) {
@@ -204,6 +207,11 @@ export function FilePreviewSheet({
   readonly onClose: () => void;
 }) {
   const route = request === null ? "unsupported" : filePreviewRoute(request.path);
+  const window = useWindowDimensions();
+  const boxHeight = Math.min(
+    PREVIEW_BOX_MAX_HEIGHT,
+    Math.round(window.height * PREVIEW_BOX_SCREEN_SHARE),
+  );
   const resource = useMemo<AssetResource | null>(
     () =>
       visible && request !== null
@@ -233,9 +241,9 @@ export function FilePreviewSheet({
   const textUrl = route === "text" && asset._tag === "Success" ? asset.url : null;
   const read = useFileText(textUrl);
   const imageUrl = route === "image" && asset._tag === "Success" ? asset.url : null;
-  const imageSize = useDeclaredSize(imageUrl, IMAGE_PREVIEW_MAX_BYTES, "failed");
+  const imageSize = useDeclaredSize(imageUrl, IMAGE_PREVIEW_MAX_BYTES, "strict");
   const videoUrl = route === "video" && asset._tag === "Success" ? asset.url : null;
-  const videoSize = useDeclaredSize(videoUrl, VIDEO_PREVIEW_MAX_BYTES, "ready");
+  const videoSize = useDeclaredSize(videoUrl, VIDEO_PREVIEW_MAX_BYTES, "lenient");
 
   // Retry mints a new signed URL; its token differs, so the text effect runs again.
   const retry = () => refreshAsset();
@@ -266,9 +274,7 @@ export function FilePreviewSheet({
           <TextPreview text={preview.text} truncated={read._tag === "Loaded" && read.truncated} />
         );
       case "Image":
-        return (
-          <ZoomableImage uri={preview.url} accessibilityLabel={name} height={IMAGE_BOX_HEIGHT} />
-        );
+        return <ZoomableImage uri={preview.url} accessibilityLabel={name} height={boxHeight} />;
       case "Video":
         // A retry mints a new URL, so the key gives the new one a fresh player.
         return (
@@ -276,7 +282,7 @@ export function FilePreviewSheet({
             key={preview.url}
             url={preview.url}
             name={name}
-            maxHeight={VIDEO_MAX_HEIGHT}
+            maxHeight={boxHeight}
             onRetry={retry}
           />
         );
