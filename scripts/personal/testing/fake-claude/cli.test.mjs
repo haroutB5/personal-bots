@@ -392,6 +392,14 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("VIDEOLINK links the video it is given as a markdown file link", async () => {
+  const reply = await prompt("VIDEOLINK /home/h/qa/closecall-in-near-baseline.mp4");
+  NodeAssert.equal(
+    reply,
+    "The replay is ready: [closecall-in-near-baseline.mp4](/home/h/qa/closecall-in-near-baseline.mp4). Tap it to play.",
+  );
+});
+
 NodeTest.test("LATEQ<n> answers nothing at first, then asks a choices question", async () => {
   const reply = await prompt("LATEQ1");
   NodeAssert.match(reply, /Which build should go out tonight\?/);
