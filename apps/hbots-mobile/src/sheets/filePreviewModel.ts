@@ -8,7 +8,9 @@ export type FilePreviewState =
   | { readonly _tag: "Loading" }
   | { readonly _tag: "Text"; readonly text: string }
   | { readonly _tag: "Image"; readonly url: string }
+  | { readonly _tag: "Video"; readonly url: string }
   | { readonly _tag: "TooLarge" }
+  | { readonly _tag: "VideoTooLarge" }
   | { readonly _tag: "Unsupported" }
   | { readonly _tag: "Denied" }
   | { readonly _tag: "Error"; readonly reason: FilePreviewErrorReason };
@@ -25,7 +27,7 @@ export type FilePreviewErrorReason =
  * per-message asset URL; text downloads it and decodes its bytes, images show
  * it inline. The route comes from the path before any request starts.
  */
-export type FilePreviewRoute = "text" | "image" | "unsupported";
+export type FilePreviewRoute = "text" | "image" | "video" | "unsupported";
 
 /** The text read once the signed URL is minted. */
 export type FileTextRead =
@@ -36,7 +38,7 @@ export type FileTextRead =
   | { readonly _tag: "Failed" }
   | { readonly _tag: "TimedOut" };
 
-/** The image size check, made before the image view starts loading bytes. */
+/** The size check (an image or a video), made before the view starts loading bytes. */
 export type ImageSizeRead =
   | { readonly _tag: "Pending" }
   | { readonly _tag: "Ready" }
@@ -51,10 +53,28 @@ export type FilePreviewSource =
       readonly asset: AssetUrlState;
       readonly size: ImageSizeRead;
     }
+  | {
+      readonly _tag: "Video";
+      readonly asset: AssetUrlState;
+      readonly size: ImageSizeRead;
+    }
   | { readonly _tag: "Unsupported"; readonly asset: AssetUrlState };
 
 /** The sentence both routes show when the file is beyond the phone's preview cap. */
 export const FILE_PREVIEW_TOO_LARGE_TEXT = "This file is too large to preview on the phone.";
+
+/** The largest video the phone streams. Seeking reads by range, so memory is not the limit; a
+ * file past this is a long download over mobile data, which the computer handles better. */
+export const VIDEO_PREVIEW_MAX_BYTES = 500 * 1024 * 1024;
+
+/** What the sheet says for a video past the cap. */
+export const VIDEO_TOO_LARGE_TEXT =
+  "This video is too large to play on the phone (over 500 MB). Open it on your computer instead.";
+
+/** What the player says when the phone cannot decode the file (codec, container, broken file). */
+export const VIDEO_UNPLAYABLE_TITLE = "Can't play this video";
+export const VIDEO_UNPLAYABLE_HINT =
+  "The phone can't decode this file. Open it on your computer instead.";
 
 /** The longest row the sheet draws. A single long line is split before layout. */
 export const TEXT_PREVIEW_MAX_ROW_CHARS = 2_000;
@@ -110,10 +130,39 @@ export interface FilePreviewInput {
 const TEXT_EXTENSIONS =
   /\.(?:txt|md|markdown|json|jsonc|ts|tsx|js|jsx|css|scss|html|xml|yml|yaml|toml|ini|cfg|log|sh|bash|zsh|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|sql|env)$/i;
 const IMAGE_EXTENSIONS = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
+/** The containers Android's player opens. Other video types (avi, mkv) stay unsupported. */
+const VIDEO_EXTENSIONS = /\.(?:mp4|m4v|mov|webm)$/i;
+
+/** Whether a linked path or a file name is a video the phone plays. */
+export function isVideoPath(path: string): boolean {
+  return VIDEO_EXTENSIONS.test(path.trim());
+}
+
+/** Whether a chat attachment is a video the phone plays: a video type and a playable name. */
+export function isPlayableVideoAttachment(attachment: {
+  readonly type: string;
+  readonly name: string;
+  readonly mimeType: string;
+}): boolean {
+  if (attachment.type === "image") return false;
+  // Older rows can lack a type; the schema requires one now, but a missing one is just unknown.
+  const declared = typeof attachment.mimeType === "string" ? attachment.mimeType : "";
+  const mime = declared.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (PLAYABLE_VIDEO_MIME_TYPES.has(mime)) return true;
+  return (mime === "" || mime === "application/octet-stream") && isVideoPath(attachment.name);
+}
+
+const PLAYABLE_VIDEO_MIME_TYPES = new Set([
+  "video/mp4",
+  "video/x-m4v",
+  "video/quicktime",
+  "video/webm",
+]);
 
 export function filePreviewRoute(path: string): FilePreviewRoute {
   if (TEXT_EXTENSIONS.test(path)) return "text";
   if (IMAGE_EXTENSIONS.test(path)) return "image";
+  if (isVideoPath(path)) return "video";
   return "unsupported";
 }
 
@@ -148,6 +197,25 @@ export function filePreviewState(input: FilePreviewInput): FilePreviewState {
           return { _tag: "Image", url: input.source.asset.url };
         case "TooLarge":
           return { _tag: "TooLarge" };
+        case "Failed":
+          return { _tag: "Error", reason: "read-failed" };
+        default: {
+          const unreachable: never = input.source.size;
+          return unreachable;
+        }
+      }
+    }
+    case "Video": {
+      const failure = assetFailureState(input.source.asset);
+      if (failure !== null) return failure;
+      if (input.source.asset._tag !== "Success") return { _tag: "Loading" };
+      switch (input.source.size._tag) {
+        case "Pending":
+          return { _tag: "Loading" };
+        case "Ready":
+          return { _tag: "Video", url: input.source.asset.url };
+        case "TooLarge":
+          return { _tag: "VideoTooLarge" };
         case "Failed":
           return { _tag: "Error", reason: "read-failed" };
         default: {

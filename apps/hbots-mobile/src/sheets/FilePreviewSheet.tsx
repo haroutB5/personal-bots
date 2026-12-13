@@ -10,7 +10,6 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
-  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -25,6 +24,8 @@ import { tokens } from "../shell/tokens";
 import { decodeTextHead, PreviewTooLargeError, readTextHead } from "./boundedPreview";
 import {
   FILE_PREVIEW_TOO_LARGE_TEXT,
+  VIDEO_PREVIEW_MAX_BYTES,
+  VIDEO_TOO_LARGE_TEXT,
   filePreviewErrorText,
   filePreviewRoute,
   filePreviewState,
@@ -35,6 +36,8 @@ import {
   type ImageSizeRead,
 } from "./filePreviewModel";
 import { SheetShell } from "./SheetShell";
+import { VideoPreview } from "./VideoPreview";
+import { ZoomableImage } from "./ZoomableImage";
 
 const TEXT_READ_TIMEOUT_MS = 15_000;
 const TEXT_READ_BYTES = 1024 * 1024;
@@ -42,6 +45,8 @@ const TEXT_READ_BYTES = 1024 * 1024;
 const LAZY_TEXT_CHARS = 20_000;
 const IMAGE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 const IMAGE_SIZE_TIMEOUT_MS = 15_000;
+const IMAGE_BOX_HEIGHT = 480;
+const VIDEO_MAX_HEIGHT = 480;
 
 type TextFetchState =
   | {
@@ -129,11 +134,15 @@ type ImageSizeState =
   | { readonly url: string; readonly status: "failed" };
 
 /**
- * Checks the image's declared size before the image view loads it. A body over
- * the cap never reaches the decoder, and an unknown size counts as a failure:
- * a full download is what an unbounded image would crash.
+ * Checks the file's declared size before the view loads it. An image over the cap never reaches
+ * the decoder, and for an image an unknown size counts as a failure: a full download is what an
+ * unbounded image would crash. A video streams by range, so an unknown size may still play.
  */
-function useImageSize(url: string | null): ImageSizeRead {
+function useDeclaredSize(
+  url: string | null,
+  maxBytes: number,
+  unknown: "failed" | "ready",
+): ImageSizeRead {
   const [state, setState] = useState<ImageSizeState | null>(null);
   useEffect(() => {
     if (url === null) return;
@@ -143,12 +152,10 @@ function useImageSize(url: string | null): ImageSizeRead {
     fetch(url, { method: "HEAD", signal: controller.signal, cache: "no-store" })
       .then((response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const verdict = imageSizeVerdict(
-          response.headers.get("content-length"),
-          IMAGE_PREVIEW_MAX_BYTES,
-        );
-        if (verdict === "unknown") throw new Error("No declared size");
-        return verdict;
+        const verdict = imageSizeVerdict(response.headers.get("content-length"), maxBytes);
+        if (verdict !== "unknown") return verdict;
+        if (unknown === "ready") return "ready" as const;
+        throw new Error("No declared size");
       })
       .then((status) => {
         if (active) setState({ url, status });
@@ -162,7 +169,7 @@ function useImageSize(url: string | null): ImageSizeRead {
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [url]);
+  }, [url, maxBytes, unknown]);
 
   if (url === null || state === null || state.url !== url) return { _tag: "Pending" };
   switch (state.status) {
@@ -177,8 +184,9 @@ function useImageSize(url: string | null): ImageSizeRead {
 
 /**
  * The chat's file sheet. A bot's message links the file, and the server grants
- * that one read because the message links it. Both routes mint a per-message
- * asset URL; text then downloads and decodes it, images show it inline.
+ * that one read because the message links it. Every route mints a per-message
+ * asset URL; text then downloads and decodes it, images show it inline with
+ * pinch-to-zoom, and videos stream from it by byte range into the player.
  */
 export function FilePreviewSheet({
   native,
@@ -204,7 +212,7 @@ export function FilePreviewSheet({
             threadId: ThreadId.make(threadId),
             messageId: request.messageId,
             path: request.path,
-            disposition: route === "image" ? "inline" : "download",
+            disposition: route === "image" || route === "video" ? "inline" : "download",
           }
         : null,
     [request, route, threadId, visible],
@@ -225,7 +233,9 @@ export function FilePreviewSheet({
   const textUrl = route === "text" && asset._tag === "Success" ? asset.url : null;
   const read = useFileText(textUrl);
   const imageUrl = route === "image" && asset._tag === "Success" ? asset.url : null;
-  const imageSize = useImageSize(imageUrl);
+  const imageSize = useDeclaredSize(imageUrl, IMAGE_PREVIEW_MAX_BYTES, "failed");
+  const videoUrl = route === "video" && asset._tag === "Success" ? asset.url : null;
+  const videoSize = useDeclaredSize(videoUrl, VIDEO_PREVIEW_MAX_BYTES, "ready");
 
   // Retry mints a new signed URL; its token differs, so the text effect runs again.
   const retry = () => refreshAsset();
@@ -235,7 +245,9 @@ export function FilePreviewSheet({
       ? { _tag: "Text", asset, read }
       : route === "image"
         ? { _tag: "Image", asset, size: imageSize }
-        : { _tag: "Unsupported", asset };
+        : route === "video"
+          ? { _tag: "Video", asset, size: videoSize }
+          : { _tag: "Unsupported", asset };
   const preview = filePreviewState({ path: request?.path ?? null, source });
 
   const path = request?.path ?? null;
@@ -255,12 +267,24 @@ export function FilePreviewSheet({
         );
       case "Image":
         return (
-          <Image
-            source={{ uri: preview.url }}
-            style={styles.image}
-            resizeMode="contain"
-            accessibilityLabel={name}
+          <ZoomableImage uri={preview.url} accessibilityLabel={name} height={IMAGE_BOX_HEIGHT} />
+        );
+      case "Video":
+        // A retry mints a new URL, so the key gives the new one a fresh player.
+        return (
+          <VideoPreview
+            key={preview.url}
+            url={preview.url}
+            name={name}
+            maxHeight={VIDEO_MAX_HEIGHT}
+            onRetry={retry}
           />
+        );
+      case "VideoTooLarge":
+        return (
+          <Text style={styles.notice} accessibilityRole="alert">
+            {VIDEO_TOO_LARGE_TEXT}
+          </Text>
         );
       case "TooLarge":
         return (
@@ -379,5 +403,4 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     paddingTop: 10,
   },
-  image: { width: "100%", height: 420, borderRadius: 12, backgroundColor: tokens.bg },
 });

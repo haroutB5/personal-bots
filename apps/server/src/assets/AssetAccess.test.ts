@@ -2037,3 +2037,238 @@ describe("message-file grant", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 });
+
+describe("message-file video", () => {
+  const issueAs = (
+    resource: AssetResource,
+    input: { readonly cwd: string; readonly home: string },
+  ) =>
+    issueAssetUrl({ resource, workspaceRoot: input.cwd }).pipe(
+      Effect.provideService(HostProcess.HomeDirectory, input.home),
+    );
+
+  const inlineVideo = (path: string) =>
+    ({
+      _tag: "message-file",
+      threadId: ThreadId.make("thread-1"),
+      messageId: MessageId.make("message-1"),
+      path,
+      disposition: "inline",
+    }) satisfies AssetResource;
+
+  const useAssistantText = (text: string) => {
+    messageFixtures.clear();
+    const message = conversationMessage({
+      id: "message-1",
+      threadId: "thread-1",
+      role: "assistant",
+      text,
+    });
+    messageFixtures.set(messageKey(message.threadId, message.id), message);
+  };
+
+  const splitUrl = (relativeUrl: string) => {
+    const suffix = relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+    const separator = suffix.indexOf("/");
+    return { token: suffix.slice(0, separator), fileName: suffix.slice(separator + 1) };
+  };
+
+  // A stand-in clip: the server streams bytes and never decodes them.
+  const clipBytes = Uint8Array.from({ length: 1000 }, (_, index) => index % 251);
+
+  const setUp = (name = "closecall.mp4") =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-message-video-" });
+      const cwd = path.join(home, "work");
+      yield* fs.makeDirectory(path.join(cwd, "qa"), { recursive: true });
+      yield* fs.writeFile(path.join(cwd, "qa", name), clipBytes);
+      useAssistantText(`The replay: [clip](qa/${name}).`);
+      return { home, cwd, path };
+    });
+
+  it.effect("streams a linked mp4 inline in byte ranges so the player can seek", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { home, cwd, path } = yield* setUp();
+      const issued = yield* issueAs(inlineVideo("qa/closecall.mp4"), { cwd, home });
+      // The capability lives in a signed path segment; no session token is part of the URL.
+      expect(issued.relativeUrl.startsWith(`${ASSET_ROUTE_PREFIX}/`)).toBe(true);
+      expect(issued.relativeUrl).not.toMatch(/[?&](?:token|session|auth)/i);
+      const { token, fileName } = splitUrl(issued.relativeUrl);
+      expect(fileName).toBe("closecall.mp4");
+      const asset = yield* resolveAsset(token, fileName);
+      expect(asset).toMatchObject({
+        kind: "file",
+        path: path.join(yield* fs.realPath(cwd), "qa", "closecall.mp4"),
+      });
+      if (asset?.kind !== "file") throw new Error("Expected a resolved message video");
+      expect("download" in asset ? asset.download : undefined).not.toBe(true);
+
+      // Each request resolves its own link and opens its own file handle, as the route does.
+      const serve = (range?: string, ifRange?: string, method: "GET" | "HEAD" = "GET") =>
+        Effect.gen(function* () {
+          const fresh = yield* resolveAsset(token, fileName);
+          if (fresh?.kind !== "file") throw new Error("Expected the link to resolve again");
+          return HttpServerResponse.toWeb(yield* assetFileResponse(fresh, range, ifRange, method));
+        });
+      const bytesOf = (response: Response) =>
+        Effect.promise(() => response.arrayBuffer()).pipe(
+          Effect.map((buffer) => Array.from(new Uint8Array(buffer))),
+        );
+
+      const first = yield* serve("bytes=0-");
+      expect(first.status).toBe(206);
+      expect(first.headers.get("content-type")).toBe("video/mp4");
+      expect(first.headers.get("accept-ranges")).toBe("bytes");
+      expect(first.headers.get("content-range")).toBe("bytes 0-999/1000");
+      expect(first.headers.get("cache-control")).toBe("private, no-store");
+      expect(first.headers.get("content-disposition") ?? "").not.toContain("attachment");
+      expect(yield* bytesOf(first)).toEqual(Array.from(clipBytes));
+
+      const seek = yield* serve("bytes=500-599");
+      expect(seek.status).toBe(206);
+      expect(seek.headers.get("content-length")).toBe("100");
+      expect(seek.headers.get("content-range")).toBe("bytes 500-599/1000");
+      expect(yield* bytesOf(seek)).toEqual(Array.from(clipBytes.slice(500, 600)));
+
+      const tail = yield* serve("bytes=-10");
+      expect(tail.status).toBe(206);
+      expect(tail.headers.get("content-range")).toBe("bytes 990-999/1000");
+      expect(yield* bytesOf(tail)).toEqual(Array.from(clipBytes.slice(990)));
+
+      const pastEnd = yield* serve("bytes=5000-");
+      expect(pastEnd.status).toBe(416);
+      expect(pastEnd.headers.get("content-range")).toBe("bytes */1000");
+
+      const whole = yield* serve();
+      expect(whole.status).toBe(200);
+      expect(whole.headers.get("content-length")).toBe("1000");
+      expect(yield* bytesOf(whole)).toEqual(Array.from(clipBytes));
+
+      // The preview sheet reads the size with HEAD before it mounts the player.
+      const head = yield* serve(undefined, undefined, "HEAD");
+      expect(head.status).toBe(200);
+      expect(head.headers.get("content-length")).toBe("1000");
+      expect(head.headers.get("accept-ranges")).toBe("bytes");
+      expect(yield* bytesOf(head)).toEqual([]);
+
+      // An If-Range the server cannot validate falls back to the whole file.
+      const conditional = yield* serve("bytes=0-9", '"stale"');
+      expect(conditional.status).toBe(200);
+      expect(conditional.headers.get("content-length")).toBe("1000");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("labels mov, m4v and webm clips with playable video types", () =>
+    Effect.gen(function* () {
+      for (const [name, mimeType] of [
+        ["clip.mov", "video/quicktime"],
+        // ExoPlayer sniffs the container; m4v is an mp4 file.
+        ["clip.m4v", "video/mp4"],
+        ["clip.webm", "video/webm"],
+      ] as const) {
+        const { home, cwd } = yield* setUp(name);
+        const issued = yield* issueAs(inlineVideo(`qa/${name}`), { cwd, home });
+        const { token, fileName } = splitUrl(issued.relativeUrl);
+        const asset = yield* resolveAsset(token, fileName);
+        if (asset?.kind !== "file") throw new Error(`Expected ${name} to resolve`);
+        const response = HttpServerResponse.toWeb(yield* assetFileResponse(asset, "bytes=0-1"));
+        expect(response.status, name).toBe(206);
+        expect(response.headers.get("content-type"), name).toBe(mimeType);
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("refuses a tampered, renamed or expired video link", () =>
+    Effect.gen(function* () {
+      const { home, cwd } = yield* setUp();
+      const issued = yield* issueAs(inlineVideo("qa/closecall.mp4"), { cwd, home });
+      const { token, fileName } = splitUrl(issued.relativeUrl);
+      expect(yield* resolveAsset(token, fileName)).not.toBeNull();
+      expect(yield* resolveAsset(`${token}x`, fileName)).toBeNull();
+      expect(yield* resolveAsset(token, "other.mp4")).toBeNull();
+      expect(yield* resolveAsset(token, `../${fileName}`)).toBeNull();
+      const [payload, signature] = token.split(".");
+      const claims = JSON.parse(Buffer.from(payload!, "base64url").toString("utf8"));
+      claims.path = String(claims.path).replace("closecall.mp4", "secret.mp4");
+      const forged = `${Buffer.from(JSON.stringify(claims)).toString("base64url")}.${signature}`;
+      expect(yield* resolveAsset(forged, fileName)).toBeNull();
+
+      yield* TestClock.adjust("61 minutes");
+      expect(yield* resolveAsset(token, fileName)).toBeNull();
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("refuses a video the message does not link, outside paths and protected files", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { home, cwd, path } = yield* setUp();
+      yield* fs.writeFile(path.join(cwd, "qa", "private.mp4"), clipBytes);
+      yield* fs.makeDirectory(path.join(home, ".ssh"), { recursive: true });
+      yield* fs.writeFile(path.join(home, ".ssh", "leak.mp4"), clipBytes);
+      useAssistantText("The replay: [clip](qa/closecall.mp4), and a key [file](~/.ssh/leak.mp4).");
+
+      const unlinked = yield* issueAs(inlineVideo("qa/private.mp4"), { cwd, home }).pipe(
+        Effect.flip,
+      );
+      expect(unlinked._tag).toBe("AssetWorkspaceAssetNotFoundError");
+
+      const protectedFile = yield* issueAs(inlineVideo("~/.ssh/leak.mp4"), { cwd, home }).pipe(
+        Effect.flip,
+      );
+      expect(protectedFile._tag).toBe("AssetProtectedFileError");
+
+      for (const requested of [
+        "qa/../qa/private.mp4",
+        "qa/closecall.mp4/../private.mp4",
+        "../work/qa/private.mp4",
+      ]) {
+        const error = yield* issueAs(inlineVideo(requested), { cwd, home }).pipe(Effect.flip);
+        expect(error._tag, requested).toBe("AssetWorkspaceAssetNotFoundError");
+      }
+
+      // A link that stops being in the message stops being served, even with a live URL.
+      const issued = yield* issueAs(inlineVideo("qa/closecall.mp4"), { cwd, home });
+      const { token, fileName } = splitUrl(issued.relativeUrl);
+      expect(yield* resolveAsset(token, fileName)).not.toBeNull();
+      useAssistantText("The clip was removed.");
+      expect(yield* resolveAsset(token, fileName)).toBeNull();
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("serves a video attachment inline with byte ranges", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+      const attachmentId = "thread-1-00000000-0000-4000-8000-000000000095-mp4";
+      const attachmentPath = path.join(config.attachmentsDir, `${attachmentId}.mp4`);
+      yield* fs.writeFile(attachmentPath, clipBytes);
+
+      const issued = yield* issueAssetUrl({
+        resource: {
+          _tag: "attachment",
+          attachmentId,
+          fileName: "clip.mp4",
+          mimeType: "video/mp4",
+          disposition: "inline",
+        },
+      });
+      const { token, fileName } = splitUrl(issued.relativeUrl);
+      const asset = yield* resolveAsset(token, fileName);
+      expect(asset).toMatchObject({ kind: "file", path: attachmentPath, mimeType: "video/mp4" });
+      if (asset?.kind !== "file") throw new Error("Expected a video attachment");
+      expect("download" in asset ? asset.download : undefined).not.toBe(true);
+      const response = HttpServerResponse.toWeb(yield* assetFileResponse(asset, "bytes=100-199"));
+      expect(response.status).toBe(206);
+      expect(response.headers.get("content-range")).toBe("bytes 100-199/1000");
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(
+        Array.from(new Uint8Array(yield* Effect.promise(() => response.arrayBuffer()))),
+      ).toEqual(Array.from(clipBytes.slice(100, 200)));
+    }).pipe(Effect.provide(layerTest)),
+  );
+});

@@ -28,6 +28,7 @@ import {
   IconFileTypePdf,
   IconPhoto,
   IconPaperclip,
+  IconVideo,
   IconSquare,
   IconSquareCheck,
 } from "../ui/icons";
@@ -100,6 +101,8 @@ import {
 } from "./messageRows";
 import { MarkInteractiveTouchProvider, useMarkInteractiveTouch } from "./messageTouch";
 import { AttachmentImage, PendingAttachmentImage } from "./AttachmentImage";
+import { VideoAttachmentCard, VideoPosterCard } from "./VideoCard";
+import { isPlayableVideoAttachment, isVideoPath } from "../sheets/filePreviewModel";
 import { PageFrame } from "./PageFrame";
 import { ChoiceButtons } from "./ChoiceButtons";
 import { LiveWorkRow } from "./LiveWorkRow";
@@ -416,6 +419,7 @@ function SpanFlow({
 
 function fileIcon(name: string) {
   if (/\.(?:png|jpe?g|gif|webp|bmp)$/iu.test(name)) return IconPhoto;
+  if (isVideoPath(name)) return IconVideo;
   if (/\.pdf$/iu.test(name)) return IconFileTypePdf;
   if (
     /\.(?:ts|tsx|js|jsx|json|css|html|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|sql|sh|bash|zsh|yml|yaml|toml|xml)$/iu.test(
@@ -436,6 +440,15 @@ function FileChip({
 }) {
   const name = file.name || file.label;
   const markInteractive = useMarkInteractiveTouch();
+  // A video the phone plays gets a card with a play button; a tap opens the player.
+  if (isVideoPath(file.path) || isVideoPath(name)) {
+    return (
+      <VideoPosterCard
+        name={name}
+        onPress={onOpenFile === undefined ? undefined : () => onOpenFile(file.path)}
+      />
+    );
+  }
   return (
     <Pressable
       accessibilityRole="link"
@@ -999,6 +1012,13 @@ function UserBubble({
             index={index}
             attachment={attachment}
           />
+        ) : isPlayableVideoAttachment(attachment) ? (
+          <VideoAttachmentCard
+            key={attachment.id}
+            native={native}
+            chat={chat}
+            attachment={attachment}
+          />
         ) : (
           <View key={attachment.id} style={styles.attachment}>
             <IconPaperclip size={14} color={tokens.textSecondary} strokeWidth={2} />
@@ -1318,6 +1338,13 @@ const ChatRow = memo(function ChatRow({ inputs, shared }: RowViewProps) {
                   index={index}
                   attachment={attachment}
                 />
+              ) : isPlayableVideoAttachment(attachment) ? (
+                <VideoAttachmentCard
+                  key={attachment.id}
+                  native={native}
+                  chat={chat}
+                  attachment={attachment}
+                />
               ) : (
                 <View key={attachment.id} style={styles.attachment}>
                   <IconPaperclip size={14} color={tokens.textSecondary} strokeWidth={2} />
@@ -1429,6 +1456,13 @@ const ChatRow = memo(function ChatRow({ inputs, shared }: RowViewProps) {
                 chat={chat}
                 messageId={String(message.id)}
                 index={index}
+                attachment={attachment}
+              />
+            ) : isPlayableVideoAttachment(attachment) ? (
+              <VideoAttachmentCard
+                key={attachment.id}
+                native={native}
+                chat={chat}
                 attachment={attachment}
               />
             ) : (

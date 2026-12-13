@@ -40,6 +40,13 @@ vi.mock("./AttachmentImage", async () => {
     PendingAttachmentImage: (props: Record<string, unknown>) => h("PendingAttachmentImage", props),
   };
 });
+vi.mock("./VideoCard", async () => {
+  const { createElement: h } = await import("react");
+  return {
+    VideoPosterCard: (props: Record<string, unknown>) => h("VideoPosterCard", props),
+    VideoAttachmentCard: (props: Record<string, unknown>) => h("VideoAttachmentCard", props),
+  };
+});
 vi.mock("./PageFrame", async () => {
   const { createElement: h } = await import("react");
   return { PageFrame: (props: Record<string, unknown>) => h("PageFrame", props) };
@@ -66,6 +73,7 @@ vi.mock("../ui/icons", () => {
     IconFileTypePdf: icon,
     IconPhoto: icon,
     IconPaperclip: icon,
+    IconVideo: icon,
   };
 });
 vi.mock("react-native", async () => {
@@ -475,6 +483,49 @@ describe("MessageList through the reconciler", () => {
     expect(strings()).not.toContain("old quote");
     reset();
     update(props({ items: item("b.pdf", "new quote") }));
+  });
+
+  it("R19 a linked video draws a play card that opens the player for its message", () => {
+    const onOpenFile = vi.fn();
+    const text =
+      "Here: [the clip](qa/closecall-in-near-baseline.mp4), `/home/h/qa/b.webm` and `/home/h/qa/notes.txt`";
+    mount(props({ items: [message("a0", "assistant", text)], onOpenFile }));
+    const cards = hosts("VideoPosterCard");
+    expect(cards.map((card) => card.props.name)).toEqual([
+      "closecall-in-near-baseline.mp4",
+      "b.webm",
+    ]);
+    for (const card of cards) act(() => card.props.onPress());
+    expect(onOpenFile.mock.calls.map((call) => call[0])).toEqual([
+      { path: "qa/closecall-in-near-baseline.mp4", messageId: "a0" },
+      { path: "/home/h/qa/b.webm", messageId: "a0" },
+    ]);
+    // The text file keeps its chip; nothing autoplays (no player is mounted in the list).
+    expect(
+      hosts("Pressable", (node) => node.props.accessibilityLabel === "Open notes.txt"),
+    ).toHaveLength(1);
+  });
+
+  it("R20 a video attachment draws a video card; other files keep the paperclip row", () => {
+    const attachments = [
+      { type: "file", id: "v1", name: "demo.mov", mimeType: "video/quicktime", sizeBytes: 10 },
+      {
+        type: "file",
+        id: "v2",
+        name: "clip.mp4",
+        mimeType: "application/octet-stream",
+        sizeBytes: 10,
+      },
+      { type: "file", id: "f1", name: "report.pdf", mimeType: "application/pdf", sizeBytes: 10 },
+      { type: "file", id: "f2", name: "old.avi", mimeType: "video/x-msvideo", sizeBytes: 10 },
+    ];
+    mount(props({ items: [message("a0", "assistant", "files", { attachments })] }));
+    expect(hosts("VideoAttachmentCard").map((card) => card.props.attachment.id)).toEqual([
+      "v1",
+      "v2",
+    ]);
+    expect(strings()).toContain("report.pdf");
+    expect(strings()).toContain("old.avi");
   });
 
   it("R12 choices appear when sending becomes possible", () => {
