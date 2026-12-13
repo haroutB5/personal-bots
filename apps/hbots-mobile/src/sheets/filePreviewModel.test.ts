@@ -8,7 +8,11 @@ import {
   filePreviewRoute,
   filePreviewState,
   imageSizeVerdict,
+  isPlayableVideoAttachment,
+  isVideoPath,
   textPreviewRows,
+  VIDEO_PREVIEW_MAX_BYTES,
+  VIDEO_TOO_LARGE_TEXT,
   type FilePreviewSource,
   type FileTextRead,
   type ImageSizeRead,
@@ -31,6 +35,11 @@ const imageSource = (
   size: ImageSizeRead = { _tag: "Ready" },
 ): FilePreviewSource => ({ _tag: "Image", asset, size });
 
+const videoSource = (
+  asset: AssetUrlState,
+  size: ImageSizeRead = { _tag: "Ready" },
+): FilePreviewSource => ({ _tag: "Video", asset, size });
+
 const state = (path: string | null, source: FilePreviewSource) =>
   filePreviewState({ path, source });
 
@@ -44,6 +53,20 @@ describe("filePreviewRoute", () => {
   it("sends raster images to the image route", () => {
     expect(filePreviewRoute("shot.png")).toBe("image");
     expect(filePreviewRoute("photo.JPEG")).toBe("image");
+  });
+
+  it("sends mp4, m4v, mov and webm clips to the video route", () => {
+    for (const path of [
+      "qa/closecall-in-near-baseline.mp4",
+      "a.M4V",
+      "/home/h/clip.mov",
+      "b.webm",
+    ]) {
+      expect(filePreviewRoute(path), path).toBe("video");
+      expect(isVideoPath(path), path).toBe(true);
+    }
+    expect(isVideoPath("clip.mp4.txt")).toBe(false);
+    expect(filePreviewRoute("old.avi")).toBe("unsupported");
   });
 
   it("leaves anything else unsupported", () => {
@@ -92,6 +115,39 @@ describe("filePreviewState", () => {
       state("shot.png", imageSource(success("https://x/a.png"), { _tag: "TooLarge" })),
     ).toEqual({ _tag: "TooLarge" });
     expect(FILE_PREVIEW_TOO_LARGE_TEXT).toBe("This file is too large to preview on the phone.");
+  });
+
+  it("plays a video once the URL is minted and its size is under the cap", () => {
+    expect(state("clip.mp4", videoSource({ _tag: "Loading" }))).toEqual({ _tag: "Loading" });
+    expect(state("clip.mp4", videoSource(success("https://x/c.mp4"), { _tag: "Pending" }))).toEqual(
+      { _tag: "Loading" },
+    );
+    expect(state("clip.mp4", videoSource(success("https://x/c.mp4")))).toEqual({
+      _tag: "Video",
+      url: "https://x/c.mp4",
+    });
+  });
+
+  it("refuses a video over the cap with its own message, and reports a failed check", () => {
+    expect(VIDEO_PREVIEW_MAX_BYTES).toBe(500 * 1024 * 1024);
+    expect(VIDEO_TOO_LARGE_TEXT).toContain("too large");
+    expect(
+      state("clip.mp4", videoSource(success("https://x/c.mp4"), { _tag: "TooLarge" })),
+    ).toEqual({ _tag: "VideoTooLarge" });
+    expect(state("clip.mp4", videoSource(success("https://x/c.mp4"), { _tag: "Failed" }))).toEqual({
+      _tag: "Error",
+      reason: "read-failed",
+    });
+  });
+
+  it("reports a refused video link the same way as any other file", () => {
+    expect(state("~/.ssh/a.mp4", videoSource({ _tag: "Failure", protectedFile: true }))).toEqual({
+      _tag: "Denied",
+    });
+    expect(state("gone.mp4", videoSource({ _tag: "Failure", notFound: true }))).toEqual({
+      _tag: "Error",
+      reason: "not-found",
+    });
   });
 
   it("reports a failed image size check as a read failure", () => {
@@ -244,5 +300,32 @@ describe("filePreviewErrorText", () => {
     expect(notFound).not.toBe(denied);
     expect(notFound).not.toBe("Couldn't read that file.");
     expect(denied).not.toBe("Couldn't read that file.");
+  });
+});
+
+describe("isPlayableVideoAttachment", () => {
+  const file = (name: string, mimeType: string, type = "file") => ({ type, name, mimeType });
+
+  it("plays the video types the phone decodes", () => {
+    for (const mimeType of [
+      "video/mp4",
+      "video/quicktime",
+      "video/webm",
+      "VIDEO/MP4; codecs=avc1",
+    ]) {
+      expect(isPlayableVideoAttachment(file("x", mimeType)), mimeType).toBe(true);
+    }
+  });
+
+  it("falls back to the name only when the type is unknown", () => {
+    expect(isPlayableVideoAttachment(file("clip.mp4", "application/octet-stream"))).toBe(true);
+    expect(isPlayableVideoAttachment(file("clip.mp4", ""))).toBe(true);
+    expect(isPlayableVideoAttachment(file("clip.mp4", "application/pdf"))).toBe(false);
+    expect(isPlayableVideoAttachment(file("notes.bin", "application/octet-stream"))).toBe(false);
+  });
+
+  it("leaves images and other video types to their own rows", () => {
+    expect(isPlayableVideoAttachment(file("a.mp4", "video/mp4", "image"))).toBe(false);
+    expect(isPlayableVideoAttachment(file("old.avi", "video/x-msvideo"))).toBe(false);
   });
 });
