@@ -33,8 +33,15 @@ describe("usage refresh", () => {
   });
 
   it("uses its own wording when the server names no reason", async () => {
-    const send = async () => AsyncResult.failure(Cause.fail("offline"));
+    const send = async () => AsyncResult.failure(Cause.fail({ _tag: "Offline" }));
 
     expect(await sendUsageRefresh(send, environmentId)).toBe(USAGE_REFRESH_FAILED_MESSAGE);
+  });
+
+  // client-runtime 1.68: a server defect that arrives as bare text is shown as the text.
+  it("shows the text of a failure the server sent as a bare string", async () => {
+    const send = async () => AsyncResult.failure(Cause.fail("offline"));
+
+    expect(await sendUsageRefresh(send, environmentId)).toBe("offline");
   });
 });

@@ -59,7 +59,12 @@ export function createChatEnvironment(native: NativePersonal) {
     Atom.make((get) =>
       Option.getOrNull(get(native.shell.stateValueAtom(environmentId)).snapshot),
     ).pipe(Atom.withLabel(`native-shell-snapshot:${environmentId}`));
-  const thread = createThreadEnvironmentAtoms(native.runtime, snapshotAtom);
+  const thread = createThreadEnvironmentAtoms(
+    native.runtime,
+    snapshotAtom,
+    native.shell.statusAtom,
+    native.shell.commandHistoryAtom,
+  );
   const attachments = createAttachmentEnvironmentAtoms(native.runtime);
   const assets = createAssetEnvironmentAtoms(native.runtime);
   const projects = createProjectEnvironmentAtoms(native.runtime, {

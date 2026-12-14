@@ -104,6 +104,7 @@ const connectedState = (generation: number): SupervisorConnectionState => ({
   generation,
   lastFailure: null,
   retryAt: null,
+  refusedRouteIds: [],
 });
 
 const connectingState = (generation: number, attempt: number): SupervisorConnectionState => ({
@@ -115,6 +116,7 @@ const connectingState = (generation: number, attempt: number): SupervisorConnect
   generation,
   lastFailure: null,
   retryAt: null,
+  refusedRouteIds: [],
 });
 
 const offlineState = (
@@ -133,6 +135,7 @@ const offlineState = (
     detail,
   }),
   retryAt: null,
+  refusedRouteIds: [],
 });
 
 /**
@@ -280,14 +283,17 @@ export function createNativePersonal(
     networkStatus: networkRef,
     start: Effect.void,
     register: () => Effect.succeed(false),
+    relayGeneration: Effect.succeed(0),
     assertKnownAddress: () => Effect.void,
     reconcilePlatform: () => Effect.void,
     remove: () => Effect.void,
+    followServerLabel: () => Effect.succeed(Option.none()),
     removeRoute: () => Effect.void,
     reorderRoutes: () => Effect.void,
     removeRelayEnvironments: () => Effect.void,
     retryNow: () => Effect.void,
     setEnabled: () => Effect.void,
+    setPinned: () => Effect.void,
     setCompatibility: () => Effect.void,
     state: (requested) =>
       requested === environmentId

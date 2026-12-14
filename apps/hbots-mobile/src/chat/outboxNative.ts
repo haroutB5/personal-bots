@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 
 const ATTACHMENT_UPLOAD_ENDPOINT_HEADER = "x-hbots-upload-endpoint";
+import * as Effect from "effect/Effect";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   runAttachmentUploadCycle,
@@ -241,11 +242,18 @@ async function uploadOne(
   options: UploadOptions = {},
 ): Promise<AttachmentUpload> {
   await prepareNetworkForUpload(native);
-  const controller = new AbortController();
-  const outer = options.signal;
-  if (outer?.aborted) controller.abort();
-  outer?.addEventListener("abort", () => controller.abort(), { once: true });
-  const result = await runAttachmentUploadCycle({
+  // Aborting the caller's signal interrupts the cycle; the cycle aborts the transfer and
+  // deletes the slot it minted, so a cancelled upload leaves nothing to release.
+  const cancelled: AttachmentUpload = {
+    kind: "failed",
+    result: {
+      status: "failed",
+      step: "transfer",
+      attachmentId: null,
+      error: new Error("Upload cancelled."),
+    },
+  };
+  const cycle = runAttachmentUploadCycle({
     registry: appAtomRegistry,
     createUploadUrl: chat.attachments.createUploadUrl,
     remove: chat.attachments.remove,
@@ -265,17 +273,28 @@ async function uploadOne(
             sizeBytes: meta.sizeBytes,
           } as never),
     resolveUploadUrl: (relativeUrl) => new URL(relativeUrl, native.httpBaseUrl).toString(),
-    transport: (url) => ({
-      done: uploadFile(
-        uri,
-        url,
-        meta,
-        controller.signal,
-        options.onProgress === undefined ? undefined : (sent) => options.onProgress?.(meta, sent),
-      ),
-      abort: () => controller.abort(),
-    }),
+    transport: (url) =>
+      Effect.tryPromise({
+        try: (signal) =>
+          uploadFile(
+            uri,
+            url,
+            meta,
+            signal,
+            options.onProgress === undefined
+              ? undefined
+              : (sent) => options.onProgress?.(meta, sent),
+          ),
+        catch: (error) => error,
+      }),
   });
+  let result: AttachmentUploadCycleResult;
+  try {
+    result = await Effect.runPromise(cycle, { signal: options.signal });
+  } catch (error) {
+    if (options.signal?.aborted) return cancelled;
+    throw error;
+  }
   if (result.status === "uploaded") {
     return {
       kind: "uploaded",
@@ -286,17 +305,6 @@ async function uploadOne(
         mimeType: meta.mimeType,
         sizeBytes: meta.sizeBytes,
       } as ChatAttachment,
-    };
-  }
-  if (result.status === "cancelled") {
-    return {
-      kind: "failed",
-      result: {
-        status: "failed",
-        step: "transfer",
-        attachmentId: result.attachmentId,
-        error: new Error("Upload cancelled."),
-      },
     };
   }
   return { kind: "failed", result };

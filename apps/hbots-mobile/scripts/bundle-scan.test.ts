@@ -53,6 +53,38 @@ describe("bundle scan rules", () => {
   });
 });
 
+const REPO_ROOT = NodePath.resolve(PACKAGE_ROOT, "../..");
+
+// Metro names expo/internal/async-require-module.js by the workspace symlink, not the pnpm
+// copy it points at; compare real locations.
+function realSource(source: string): string {
+  try {
+    const real = NodeFS.realpathSync(NodePath.join(REPO_ROOT, source));
+    return `/${NodePath.relative(REPO_ROOT, real).split(NodePath.sep).join("/")}`;
+  } catch {
+    return source;
+  }
+}
+
+// Upstream's shared client code brings gt-i18n (@noble/hashes 2 next to curves' 1.8) and
+// remark-gfm (escape-string-regexp 5 next to react-navigation's 4). A third copy still fails.
+const PNPM_DIR = "/node_modules/.pnpm/";
+const KNOWN_DUPLICATE_COPIES: Readonly<Record<string, ReadonlyArray<string>>> = {
+  "@noble/hashes": ["@noble+hashes@1.8.0", "@noble+hashes@2.4.0"],
+  "escape-string-regexp": ["escape-string-regexp@4.0.0", "escape-string-regexp@5.0.0"],
+};
+
+function unexpectedDuplicates(sources: ReadonlyArray<string>) {
+  return duplicatePackages(sources.map(realSource)).filter((duplicate) => {
+    const copies = duplicate.roots
+      .map((entry) => entry.root.slice(entry.root.indexOf(PNPM_DIR) + PNPM_DIR.length))
+      .map((root) => root.split("/")[0] ?? root)
+      .toSorted();
+    const known = KNOWN_DUPLICATE_COPIES[duplicate.name];
+    return known === undefined || copies.join() !== known.join();
+  });
+}
+
 describe("the bundled app", () => {
   let workDir = "";
   let bundle = "";
@@ -108,6 +140,6 @@ describe("the bundled app", () => {
   it("resolves every package from a single root", () => {
     // Real bundle: 2,223 sources since the icon deep imports (8,286 with the package root).
     expect(sources.length).toBeGreaterThan(1_500);
-    expect(duplicatePackages(sources)).toEqual([]);
+    expect(unexpectedDuplicates(sources)).toEqual([]);
   });
 });

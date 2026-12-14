@@ -364,6 +364,11 @@ export async function connectNativeSession(
       Effect.asVoid,
     ),
     inboundFrames: Effect.sync(() => inbound.count),
+    // The phone judges a silent socket with its own watchdog (socketWatchdog.ts), which
+    // knows about backgrounding. Reporting no outstanding request, and never waking the
+    // supervisor for one, keeps the supervisor's unanswered-request check from acting here.
+    awaitingReply: Effect.succeed(false),
+    awaitRequest: Effect.never,
     closed: Deferred.await(disconnected),
   };
 
