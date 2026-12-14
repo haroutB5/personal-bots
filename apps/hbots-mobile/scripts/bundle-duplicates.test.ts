@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { duplicatePackages } from "./bundleDuplicates";
+import { duplicatePackages, unexpectedDuplicates } from "./bundleDuplicates";
 
 const PNPM = "/node_modules/.pnpm";
 
@@ -64,5 +64,38 @@ describe("duplicate package detection", () => {
       "/apps/web/src/main.tsx",
     ];
     expect(duplicatePackages(sources)).toEqual([]);
+  });
+});
+
+describe("known duplicate pairs", () => {
+  const noble = (version: string) =>
+    `${PNPM}/@noble+hashes@${version}/node_modules/@noble/hashes/sha2.js`;
+
+  it("lets the two known @noble/hashes majors through", () => {
+    expect(unexpectedDuplicates([noble("1.8.0"), noble("2.4.0")])).toEqual([]);
+  });
+
+  it("fails a third copy of a known package", () => {
+    const names = unexpectedDuplicates([noble("1.8.0"), noble("2.4.0"), noble("1.4.0")]).map(
+      (duplicate) => duplicate.name,
+    );
+    expect(names).toEqual(["@noble/hashes"]);
+  });
+
+  it("fails a different pair of a known package", () => {
+    const names = unexpectedDuplicates([noble("1.8.0"), noble("1.4.0")]).map(
+      (duplicate) => duplicate.name,
+    );
+    expect(names).toEqual(["@noble/hashes"]);
+  });
+
+  it("still fails any other duplicated package", () => {
+    const sources = [
+      `${PNPM}/scheduler@0.27.0/node_modules/scheduler/index.js`,
+      `${PNPM}/scheduler@0.28.0/node_modules/scheduler/index.js`,
+      noble("1.8.0"),
+      noble("2.4.0"),
+    ];
+    expect(unexpectedDuplicates(sources).map((duplicate) => duplicate.name)).toEqual(["scheduler"]);
   });
 });
