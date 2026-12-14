@@ -7740,7 +7740,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   reportedFailure.class === "usage_limit"
                     ? {
                         ...reportedFailure,
-                        resetAt: failureResetAt(reportedFailure, snapshot, {
+                        // hbots: the reset is read from Codex's own text, before our rewrite.
+                        resetAt: failureResetAt(failure, snapshot, {
                           failedAt: input.completedAt,
                           zone: codexZone,
                         }),
@@ -9066,7 +9067,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId: turnInput.threadId,
                   mcpSession,
                   mcpServerNames,
-                  ...(turnInput.threadId === input.threadId && personalSecretEnvironment !== undefined
+                  ...(turnInput.threadId === input.threadId &&
+                  personalSecretEnvironment !== undefined
                     ? { personalSecretEnvironment }
                     : {}),
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),

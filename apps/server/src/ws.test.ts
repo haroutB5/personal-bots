@@ -3563,9 +3563,10 @@ it.effect.each([true, false] as const)(
       const instance = {
         instanceId,
         snapshot: {
-          refreshUsage: Effect.sync(() => {
-            reread.push(instanceId);
-          }),
+          refreshUsage: () =>
+            Effect.sync(() => {
+              reread.push(instanceId);
+            }),
         },
       };
       const responses = yield* Queue.unbounded<unknown>();
