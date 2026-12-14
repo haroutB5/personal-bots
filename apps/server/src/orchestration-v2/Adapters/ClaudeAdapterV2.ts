@@ -286,6 +286,7 @@ import {
   claudeSubagentLaunchDefault,
   type ClaudeSubagentDefaults,
 } from "../../personal/claude/claudeSubagentDefaults.ts";
+import { isApprovalTimeoutFeedback } from "../../personal/approvals/approvalTimeoutPolicy.ts";
 import type { BotProtectedPathsInput } from "@t3tools/provider-core/server/botProtectedPaths";
 import {
   PERSONAL_BOT_ID_PATTERN,
@@ -5613,8 +5614,12 @@ export function permissionResultFromDecision(input: {
   const feedback = input.feedback?.trim();
   return {
     behavior: "deny",
+    // hbots hold approval-timeout-text: the personal 2-minute auto-decline is not the user's
+    // words, so it goes to Claude (and the chat) as written, as in 1.67.95.
     message: feedback
-      ? `The user declined this tool call and said:\n${feedback}`
+      ? isApprovalTimeoutFeedback(feedback)
+        ? feedback
+        : `The user declined this tool call and said:\n${feedback}`
       : input.decision === "cancel"
         ? "User cancelled tool execution."
         : "User declined tool execution.",

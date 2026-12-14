@@ -102,6 +102,7 @@ import * as ProviderInstallationGate from "../../provider/ProviderInstallationGa
 import { withInlineContext } from "../ContextHandoffDelivery.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import { approvalTimeoutFeedback } from "../../personal/approvals/approvalTimeoutPolicy.ts";
 import {
   ClaudeSdkFrames,
   claudeRunnerError,
@@ -1573,6 +1574,20 @@ describe("ClaudeAdapterV2 approvals, permissions, settings restrictions & plan m
         withFeedback.message,
         "The user declined this tool call and said:\nUse the dry-run flag first.",
       );
+    }
+
+    // hbots hold approval-timeout-text: the auto-decline's feedback is not the user's words.
+    const timedOut = ClaudeAdapterV2.permissionResultFromDecision({
+      toolName: "Bash",
+      decision: "decline",
+      toolInput: { command: "for f in a b; do echo $f; done" },
+      toolUseID: "timed-out",
+      feedback: approvalTimeoutFeedback(120_000),
+    });
+    assert.equal(timedOut.behavior, "deny");
+    if (timedOut.behavior === "deny") {
+      assert.equal(timedOut.message, approvalTimeoutFeedback(120_000));
+      assert.match(timedOut.message, /^No one answered this approval within 2 minutes\./);
     }
 
     const scoped = ClaudeAdapterV2.permissionResultFromDecision({

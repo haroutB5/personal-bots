@@ -53,8 +53,14 @@ export const describeApprovalTimeout = (timeoutMs: number): string => {
 };
 
 /** What the bot reads as the decline reason. */
+const APPROVAL_TIMEOUT_FEEDBACK_START = "No one answered this approval within ";
+
+/** True for the auto-decline's own feedback, which no person wrote. */
+export const isApprovalTimeoutFeedback = (feedback: string): boolean =>
+  feedback.startsWith(APPROVAL_TIMEOUT_FEEDBACK_START);
+
 export const approvalTimeoutFeedback = (timeoutMs: number): string =>
-  `No one answered this approval within ${describeApprovalTimeout(timeoutMs)}. Retry as a simpler command: one plain command, no $VAR as the command name, no loops or chained steps; or write the steps to a script file and run bash <file>.`;
+  `${APPROVAL_TIMEOUT_FEEDBACK_START}${describeApprovalTimeout(timeoutMs)}. Retry as a simpler command: one plain command, no $VAR as the command name, no loops or chained steps; or write the steps to a script file and run bash <file>.`;
 
 /** One approval request on a personal-bot chat, as the sweep query reads it. */
 export interface PersonalApprovalRequestRow {
