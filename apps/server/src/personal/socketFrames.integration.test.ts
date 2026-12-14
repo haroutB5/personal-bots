@@ -18,26 +18,46 @@ import { layerMakeServer } from "../server.ts";
 import { SERVER_PERF_OFF_ENV } from "./perfFlags.ts";
 import { inflateSocketFrame } from "@t3tools/shared/socketFrameDeflate";
 import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
+import * as NodeFS from "node:fs";
 import * as NodeZlib from "node:zlib";
 
-const testConfig = Layer.effect(
-  ServerConfig.ServerConfig,
-  Effect.gen(function* () {
-    const config = yield* ServerConfig.ServerConfig;
-    return {
-      ...config,
-      mode: "web" as const,
-      startupPresentation: "headless" as const,
-      noBrowser: true,
-      host: "127.0.0.1",
-    } satisfies ServerConfig.ServerConfig["Service"];
-  }),
-).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-frames-integration-" })));
+const configWith = (keybindings?: string) =>
+  Layer.effect(
+    ServerConfig.ServerConfig,
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      if (keybindings !== undefined) {
+        yield* Effect.sync(() => NodeFS.writeFileSync(config.keybindingsConfigPath, keybindings));
+      }
+      return {
+        ...config,
+        mode: "web" as const,
+        startupPresentation: "headless" as const,
+        noBrowser: true,
+        host: "127.0.0.1",
+      } satisfies ServerConfig.ServerConfig["Service"];
+    }),
+  ).pipe(
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-frames-integration-" })),
+  );
 
-const layerTestServer = layerMakeServer.pipe(
-  Layer.provide(testConfig),
-  Layer.provide(ManagedPolicy.layerTest()),
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+const serverWith = (keybindings?: string) =>
+  layerMakeServer.pipe(
+    Layer.provide(configWith(keybindings)),
+    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+const layerTestServer = serverWith();
+// The default config is about 47 KB since 1.68.0, under one 48 KB part, so the busy-pong
+// server saves enough keybindings to send its config in several parts on any machine.
+const layerBigConfigServer = serverWith(
+  JSON.stringify(
+    Array.from({ length: 400 }, (_, index) => ({
+      key: "mod+j",
+      command: "terminal.toggle",
+      when: `terminalFocus && !busyPongFiller${index}`,
+    })),
+  ),
 );
 
 type Reply = {
@@ -168,7 +188,7 @@ it.live(
   "busy pong: a phone socket hears a pong between the parts of a big reply, and the frames stay whole (1.67.73)",
   () =>
     Effect.gen(function* () {
-      const services = yield* Layer.build(layerTestServer);
+      const services = yield* Layer.build(layerBigConfigServer);
       const origin = HttpServer.formatAddress(Context.get(services, HttpServer.HttpServer).address);
       const sessions = Context.get(services, SessionStore.SessionStore);
       const wsOrigin = origin.replace(/^http/, "ws");

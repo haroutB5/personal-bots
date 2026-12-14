@@ -343,8 +343,6 @@ import * as RelayClient from "@t3tools/shared/relayClient";
 import {
   parseSocketAckWindow,
   SOCKET_ACK_WINDOW_QUERY_PARAM,
-  SOCKET_FRAME_PARTS_QUERY_PARAM,
-  splitLargeSocketFrames,
 } from "@t3tools/shared/socketFrameParts";
 import { rawPongSender, socketFrameWrapper } from "./socketFrames.ts";
 import { isTelemetryIdHash } from "@t3tools/shared/telemetryId";
@@ -5031,7 +5029,6 @@ export const layer = Layer.unwrap(
             ),
           ),
         );
-        const splitFrames = url.value.searchParams.has(SOCKET_FRAME_PARTS_QUERY_PARAM);
         const wrapSocket = socketFrameWrapper(
           url.value.searchParams,
           process.env,
@@ -5048,10 +5045,12 @@ export const layer = Layer.unwrap(
               // wrapped through the request it reads.
               Object.create(served, {
                 upgrade: {
-                  value: Effect.map(served.upgrade, (socket) => {
-                    const framed = splitFrames ? splitLargeSocketFrames(socket) : socket;
-                    return withSocketHeartbeat(wrapSocket === null ? framed : wrapSocket(framed));
-                  }),
+                  // hbots hold socket-frame-wrapper: socketFrameWrapper already splits for
+                  // frameParts (with busy pong and deflate); splitting here too sent each part
+                  // re-split, which the phone's single join cannot rebuild.
+                  value: Effect.map(served.upgrade, (socket) =>
+                    withSocketHeartbeat(wrapSocket === null ? socket : wrapSocket(socket)),
+                  ),
                 },
               }),
             ),
