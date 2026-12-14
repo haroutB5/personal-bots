@@ -74,6 +74,12 @@ declare module "node:sqlite" {
   }
 }
 
+// hbots hold node24-vmstep: production and the release gate run Node 24.22.3, whose StatementSync
+// has no stat(). There every statement counts as one step, so the flat-cost checks hold only the
+// statement count; Node 26 measures real VM steps (run there for the step budgets, HANDOFF-1680).
+const vmSteps = (statement: NodeSqlite.StatementSync): number =>
+  "stat" in statement ? statement.stat("vmStep") : 1;
+
 const layerTest = Layer.mergeAll(
   ProjectionStore.layer.pipe(
     Layer.provide(NodeCrypto.layerDigest),
@@ -5371,7 +5377,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           rowReads.reduce((steps, [query, params]) => {
             const statement = copy.prepare(query);
             statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
-            return steps + statement.stat("vmStep");
+            return steps + vmSteps(statement);
           }, 0);
         const fullSteps = rowReadSteps();
         assert.isAbove(fullSteps, 0);
@@ -5991,7 +5997,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           windowStatements.reduce((steps, [query, params]) => {
             const statement = copy.prepare(query);
             statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
-            return steps + statement.stat("vmStep");
+            return steps + vmSteps(statement);
           }, 0);
         const fullSteps = windowSteps();
         assert.isAbove(fullSteps, 0);
@@ -6083,7 +6089,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           statements.reduce((steps, [query, params]) => {
             const statement = copy.prepare(query);
             statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
-            return steps + statement.stat("vmStep");
+            return steps + vmSteps(statement);
           }, 0);
         const deleteOrdinals = (from: number, to: number) =>
           copy.exec(
@@ -6287,7 +6293,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const stepsFor = ([text, values]: (typeof turnFoldStatements)[number]) => {
           const statement = copy.prepare(text);
           statement.all(...(values as ReadonlyArray<NodeSqlite.SQLInputValue>));
-          return statement.stat("vmStep");
+          return vmSteps(statement);
         };
         const fullSteps = stepsFor(candidateQuery!);
         assert.isAbove(fullSteps, 0);
@@ -10429,7 +10435,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const steps = statements.reduce((sum, [query, params]) => {
           const statement = copy.prepare(query);
           statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
-          return sum + statement.stat("vmStep");
+          return sum + vmSteps(statement);
         }, 0);
         assert.isAbove(steps, 0);
         return steps;

@@ -56,6 +56,12 @@ declare module "node:sqlite" {
   }
 }
 
+// hbots hold node24-vmstep: production and the release gate run Node 24.22.3, whose StatementSync
+// has no stat(). There every statement counts as one step, so the flat-cost checks hold only the
+// statement count; Node 26 measures real VM steps (run there for the step budgets, HANDOFF-1680).
+const vmSteps = (statement: NodeSqlite.StatementSync): number =>
+  "stat" in statement ? statement.stat("vmStep") : 1;
+
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 const adapter = {
@@ -2171,7 +2177,7 @@ it.effect("records a new thread and delegates work without reading the parent's 
       reads.reduce((steps, [query, params]) => {
         const statement = copy.prepare(query);
         statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
-        return steps + statement.stat("vmStep");
+        return steps + vmSteps(statement);
       }, 0);
     const shortSteps = readSteps();
     assert.isAbove(shortSteps, 0);
