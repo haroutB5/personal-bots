@@ -115,6 +115,13 @@ const expectedCommands = [
   { name: "logout", description: "Sign out of Google" },
 ];
 
+// hbots: a published full quota read is stamped with fullReadAt (the fallback policy tells a
+// full read from a limits-only refresh by it).
+const asFullRead = <L extends { readonly checkedAt: string }>(limits: L) => ({
+  ...limits,
+  fullReadAt: limits.checkedAt,
+});
+
 const makeLayerTest = (runBackgroundWork: boolean) =>
   ProviderHostLive.layer.pipe(
     Layer.provideMerge(
@@ -808,7 +815,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         });
         const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
         yield* harness.initialize;
-        expect((yield* published)?.usageLimits).toEqual(limits);
+        expect((yield* published)?.usageLimits).toEqual(asFullRead(limits));
         // A health check inside the refresh interval does not launch agy again.
         yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
         yield* harness.provider.snapshot.refresh;
@@ -834,7 +841,11 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         });
         yield* harness.provider.snapshot.refresh;
         yield* Deferred.await(failedReadApplied);
-        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(limits);
+        // hbots: the retained read says when the refresh failed.
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual({
+          ...asFullRead(limits),
+          refreshFailed: { at: "2026-10-09T12:01:00.000Z" },
+        });
         // Refreshes are serialized: this one waits out the failed read's republish, so only
         // sign-out itself can clear the published limits below.
         yield* harness.provider.snapshot.refresh;
@@ -875,7 +886,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       });
       const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
       yield* harness.initialize;
-      expect((yield* published)?.usageLimits).toEqual(limits(99));
+      expect((yield* published)?.usageLimits).toEqual(asFullRead(limits(99)));
       yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
       const refreshUsage = harness.provider.snapshot.refreshUsage!;
       // A read is forked, so each check yields to let one start.
@@ -908,7 +919,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       yield* refreshUsage({ fresh: true });
       yield* expectReads(2);
       yield* Deferred.succeed(readResult, limits(100));
-      expect((yield* refreshed)?.usageLimits).toEqual(limits(100));
+      expect((yield* refreshed)?.usageLimits).toEqual(asFullRead(limits(100)));
       // Failed turns and health checks keep the interval after the user's read.
       yield* refreshUsage();
       yield* harness.provider.snapshot.refresh;
@@ -941,7 +952,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         windows: [{ id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 10 }],
       } satisfies ServerProviderUsageLimits;
       yield* Deferred.succeed(readResult, limits);
-      expect((yield* published)?.usageLimits).toEqual(limits);
+      expect((yield* published)?.usageLimits).toEqual(asFullRead(limits));
     }),
   );
 
@@ -970,7 +981,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         });
         const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
         yield* harness.initialize;
-        expect((yield* published)?.usageLimits).toEqual(limits(10));
+        expect((yield* published)?.usageLimits).toEqual(asFullRead(limits(10)));
 
         // Past the throttle, a health check starts a read that is still running at revocation.
         yield* TestClock.adjust("5 minutes");
@@ -1017,7 +1028,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           (snapshot) => snapshot.usageLimits?.windows[0]?.usedPercent === 30,
         );
         yield* refreshUsage({ fresh: true });
-        expect((yield* fresh)?.usageLimits).toEqual(limits(30));
+        expect((yield* fresh)?.usageLimits).toEqual(asFullRead(limits(30)));
         expect(yield* Ref.get(reads)).toBe(3);
         // Automatic refreshes keep the interval again.
         yield* refreshUsage();
