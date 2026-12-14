@@ -304,10 +304,15 @@ describe("secret redaction table (1.67.73)", () => {
     const text = `curl -u "${"a:".repeat(30_000)}`;
     expect(text.length).toBeGreaterThanOrEqual(60_000);
     maskCommandText(text.slice(0, 1_000)); // warm the patterns
+    // Best of three: the quadratic scan took a second every time; a loaded gate machine can
+    // stretch one 3 ms pass past the budget (48 ms in the 1.68.0 gate, 4 server lanes).
     for (const max of [undefined, Number.POSITIVE_INFINITY]) {
-      const started = performance.now();
-      maskCommandText(text, { max });
-      expect(performance.now() - started, `max ${String(max)}`).toBeLessThan(20);
+      const timings = [0, 1, 2].map(() => {
+        const started = performance.now();
+        maskCommandText(text, { max });
+        return performance.now() - started;
+      });
+      expect(Math.min(...timings), `max ${String(max)}`).toBeLessThan(20);
     }
   });
 
@@ -347,7 +352,7 @@ describe("secret redaction table (1.67.73)", () => {
 
   // Without the open-quote check the margin alone would show a quoted secret longer than it.
   it("masks past the cut, and cuts back to before a quote still open where reading stops", () => {
-    const pad = `${"word ".repeat(10)}`;
+    const pad = "word ".repeat(10);
     const seen = maskWithin(`${pad}PASSWORD="two words" ok then more`, 70, maskCommandText);
     expect(seen).toBe(`${pad}[hidden] ok then…`);
     const long = `"${"plum ".repeat(MASK_CUT_MARGIN_CHARS)}"`;
