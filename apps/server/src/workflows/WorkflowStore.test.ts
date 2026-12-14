@@ -37,7 +37,12 @@ const withStore = <A, E>(
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-workflow-store-" });
-    const database = NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") });
+    const database = NodeSqliteClient.layer({
+      filename: path.join(directory, "state.sqlite"),
+      // hbots hold sqlite-test-inline: the serialized worker answers on a later tick, the
+      // TestClock suites assume upstream's synchronous in-thread statements.
+      worker: false,
+    });
     const migrated = Layer.effectDiscard(
       Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
         Effect.andThen(WorkflowRunIndexesMigration),

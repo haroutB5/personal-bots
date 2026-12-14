@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off -- startup/stop deadlines belong to the worker's own lifecycle.
+// oxlint-disable effecttsgo/global-timers -- startup/stop deadlines belong to the worker's own lifecycle.
 /** One serialized `node:sqlite` connection on a worker thread. The worker
  * runs statements synchronously, so ordering and whole transactions hold;
  * the main thread only pays message passing. `T3CODE_SQLITE_WORKER=off`
@@ -42,6 +42,7 @@ export interface SqliteWorkerFailurePayload {
 }
 
 /** A worker problem, carrying the SQLite error fields the classifier needs. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- thrown across a Promise boundary from a worker message, never in an Effect failure channel.
 export class SqliteWorkerFailure extends Error {
   readonly payload: SqliteWorkerFailurePayload;
 
@@ -154,6 +155,9 @@ function execute(message) {
         rows = statement.all(...message.params);
       }
     } else {
+      // hbots hold wf-int64: run() reports the connection's last insert rowid even for BEGIN;
+      // one above 2^53 throws on conversion after the statement took effect, so read it as BigInt.
+      if (message.mode !== 'raw') statement.setReadBigInts(true);
       const result = statement.run(...message.params);
       rows = message.mode === 'raw' ? result : [];
     }

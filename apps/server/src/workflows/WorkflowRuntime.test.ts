@@ -63,7 +63,12 @@ const setup = Effect.fn("setup")(function* (
   const at = (name: string) => path.join(directory, name);
   yield* fileSystem.makeDirectory(directory);
   yield* fileSystem.writeFileString(at("hold.ts"), hold);
-  const database = NodeSqliteClient.layer({ filename: path.join(home, "state.sqlite") });
+  const database = NodeSqliteClient.layer({
+    filename: path.join(home, "state.sqlite"),
+    // hbots hold sqlite-test-inline: the serialized worker answers on a later tick, the
+    // TestClock suites assume upstream's synchronous in-thread statements.
+    worker: false,
+  });
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),

@@ -1082,7 +1082,12 @@ const harness = Effect.fnUntraced(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-workflows-" });
-  const database = NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") });
+  const database = NodeSqliteClient.layer({
+    filename: path.join(directory, "state.sqlite"),
+    // hbots hold sqlite-test-inline: the serialized worker answers on a later tick, the
+    // TestClock suites assume upstream's synchronous in-thread statements.
+    worker: false,
+  });
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),
