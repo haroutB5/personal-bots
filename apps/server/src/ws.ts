@@ -152,6 +152,10 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
+import {
+  configStreamEventForClient,
+  keybindingsForClient,
+} from "./personal/clientCompat/oldClientKeybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
@@ -2587,7 +2591,7 @@ export const layerWsRpc = (
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,
           keybindingsConfigPath: config.keybindingsConfigPath,
-          keybindings: keybindingsConfig.keybindings,
+          keybindings: keybindingsForClient(keybindingsConfig.keybindings, settingsClient),
           issues: keybindingsConfig.issues,
           providers,
           ...discovery,
@@ -4751,15 +4755,19 @@ export const layerWsRpc = (
                     )
                   : updates,
               );
-              return keybindingsOverridesOnly || modelCapabilityProfiles || sparseSettings
-                ? events.pipe(
-                    withCompactServerConfigStream({
-                      keybindingsOverridesOnly,
-                      modelCapabilityProfiles,
-                      sparseSettings,
-                    }),
-                  )
-                : events;
+              const compacted =
+                keybindingsOverridesOnly || modelCapabilityProfiles || sparseSettings
+                  ? events.pipe(
+                      withCompactServerConfigStream({
+                        keybindingsOverridesOnly,
+                        modelCapabilityProfiles,
+                        sparseSettings,
+                      }),
+                    )
+                  : events;
+              return compacted.pipe(
+                Stream.map((event) => configStreamEventForClient(event, settingsClient)),
+              );
             }),
           ),
         [WS_METHODS.subscribeServerLifecycle]: (_input) =>
