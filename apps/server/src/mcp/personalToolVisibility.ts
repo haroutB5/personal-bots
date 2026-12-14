@@ -13,14 +13,19 @@ import { ConnectionsToolkit } from "./toolkits/connections/tools.ts";
 import { DesktopImageToolkit, DesktopStandardToolkit } from "./toolkits/desktop/tools.ts";
 import { DeviceScreenshotToolkit, DeviceStandardToolkit } from "./toolkits/device/tools.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
+import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import { HtmlToolkit } from "./toolkits/html/tools.ts";
+import { IssuesToolkit } from "./toolkits/issues/tools.ts";
+import { MessageToolkit } from "./toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PersonalToolkit } from "./toolkits/personal/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./toolkits/preview/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
+import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 
 /**
@@ -32,15 +37,20 @@ export const REGISTERED_TOOLKITS: ReadonlyArray<{ readonly tools: Record<string,
   PreviewSnapshotToolkit,
   OrchestratorToolkit,
   ThreadToolkit,
+  WorkflowToolkit,
   AttachmentToolkit,
   ProjectToolkit,
+  FeedbackToolkit,
   EnvironmentToolkit,
+  ThemeToolkit,
   PreviewControlsToolkit,
   WorktreeToolkit,
   PullRequestsToolkit,
+  IssuesToolkit,
   DeviceStandardToolkit,
   DeviceScreenshotToolkit,
   HtmlToolkit,
+  MessageToolkit,
   BotsToolkit,
   PersonalToolkit,
   ConnectionsToolkit,

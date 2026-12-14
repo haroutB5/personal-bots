@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
-import { checkMigrationHistory } from "../persistence/Migrations.ts";
+import { BUILD_MIGRATION_HEAD, checkMigrationHistory } from "../persistence/Migrations.ts";
 import type * as ProcessRunner from "../processRunner.ts";
 import {
   pinnedRuntimeCommand,
@@ -67,6 +67,18 @@ export function runServicePreflight(input: {
     };
   }
   if ("message" in recorded) return { status: "blocked", version, reason: recorded.message };
+  // hbots hold binary-rollback-unknown-migrations: startup only warns about newer ids, so the
+  // service install check refuses them itself, as 1.67.95 did.
+  const newer = recorded
+    .filter(({ id }) => id > BUILD_MIGRATION_HEAD)
+    .map(({ id, name }) => `${id}_${name}`);
+  if (newer.length > 0) {
+    return {
+      status: "blocked",
+      version,
+      reason: `This database has migrations that t3@${version} does not know: ${newer.join(", ")}. A newer build wrote them, and running t3@${version} on this database is not safe. Stay on the newer release, or wait for a release that includes these migrations.`,
+    };
+  }
   const { reason } = checkMigrationHistory(recorded);
   if (reason) return { status: "blocked", version, reason };
 
