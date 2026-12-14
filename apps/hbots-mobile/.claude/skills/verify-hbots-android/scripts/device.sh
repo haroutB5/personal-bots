@@ -43,7 +43,8 @@ snap_ok() {
 wait_boot() {
   local t0=$SECONDS
   timeout 120 $ADBP wait-for-device || { echo "device: adb did not see the emulator in 120 s (see emulator.log)"; exit 2; }
-  until [[ "$($ADBP shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; do
+  # Each poll has its own timeout: a single adb shell can block forever on a wedged emulator, and then the 240 s guard never runs.
+  until [[ "$(timeout 5 $ADBP shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; do
     [[ $((SECONDS - t0)) -lt 240 ]] || { echo "device: no boot in 240 s (see emulator.log)"; exit 2; }
     sleep 1
   done
