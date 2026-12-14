@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- hbots suite from 1.67.x; the provider registries have no Story harness yet.
 import { ProviderInstanceId, TextGenerationError } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -173,14 +174,21 @@ describe("PersonalProvidersV2 smoke test and usage", () => {
   );
 
   it.effect("invalidating usage refreshes the instance's usage snapshot", () => {
-    let refreshed = 0;
+    const refreshed: Array<{ readonly fresh?: boolean } | undefined> = [];
     return withRegistries(
-      { instanceId, snapshot: { refreshUsage: Effect.sync(() => void refreshed++) } },
+      {
+        instanceId,
+        snapshot: {
+          refreshUsage: (options?: { readonly fresh?: boolean }) =>
+            Effect.sync(() => void refreshed.push(options)),
+        },
+      },
       [provider],
       (providers) =>
         Effect.gen(function* () {
           yield* providers.invalidateUsage(instanceId);
-          expect(refreshed).toBe(1);
+          // A user's refresh, so the provider reads past its throttle.
+          expect(refreshed).toEqual([{ fresh: true }]);
         }),
     );
   });

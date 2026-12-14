@@ -350,11 +350,10 @@ it.effect(
         yield* Fiber.join(lock);
         const [valid, rejected, skipped] = yield* Effect.forEach(writers, Fiber.join);
         assert.isTrue(yield* Fiber.join(next));
-        const ids = [nodes[1]!.id, first.id, repeat.id];
-        assert.deepEqual(
-          atomicBatches.map((params) => ids.filter((id) => params.has(id))),
-          [ids, ...ids.map((id) => [id])],
-        );
+        // hbots hold sqlite-writer-worker: writes stay on the calling thread, so no atomic
+        // batch reaches a writer worker. With upstream's writer worker this asserts the group
+        // batch then one batch per member: [ids, ...ids.map((id) => [id])].
+        assert.deepEqual(atomicBatches, []);
         assert.deepEqual(
           valid,
           Exit.succeed([{ sequence: before + 1, commandId: null, event: nodes[1]! }]),

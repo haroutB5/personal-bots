@@ -272,12 +272,12 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapterV2.test.makeHarness")(function
             adapter.openSession({ ...input, personal }),
         },
     {
-    threadId,
-    providerSessionId: ProviderSessionId.make("provider-session-claude-test"),
-    modelSelection: baseModelSelection,
-    runtimePolicy: baseRuntimePolicy,
-    promptSuggestions: Effect.succeed(options.promptSuggestions === true),
-    backgroundCompaction: Effect.succeed(options.backgroundCompaction === true),
+      threadId,
+      providerSessionId: ProviderSessionId.make("provider-session-claude-test"),
+      modelSelection: baseModelSelection,
+      runtimePolicy: baseRuntimePolicy,
+      promptSuggestions: Effect.succeed(options.promptSuggestions === true),
+      backgroundCompaction: Effect.succeed(options.backgroundCompaction === true),
     },
   );
   const thread = yield* harness.ensureThread({
@@ -2182,9 +2182,11 @@ describe("ClaudeAdapterV2 approvals, permissions, settings restrictions & plan m
           ),
           { recursive: true },
         );
+        // hbots: the MCP token rides in the child env, not in the --mcp-config argv.
         assert.deepStrictEqual((yield* opened()).env, {
           PATH: "/usr/bin",
           CLAUDE_CODE_ENABLE_CFC: "1",
+          T3_MCP_TOKEN: "secret-claude-token",
         });
         assert.deepStrictEqual(sharedEnv, { PATH: "/usr/bin" });
         assert.isUndefined((yield* opened({ browserAccess: false })).env?.CLAUDE_CODE_ENABLE_CFC);
@@ -6337,12 +6339,14 @@ describe("ClaudeAdapterV2 streaming, thinking, tool outputs, errors, usage & com
       yield* h.awaitTerminal(1);
 
       const commandItems = (toolUseId: string) =>
-        h.harness.eventsOf("turn_item.updated").flatMap((event) =>
-          event.turnItem.nativeItemRef?.nativeId === toolUseId &&
-          event.turnItem.type === "command_execution"
-            ? [event.turnItem]
-            : [],
-        );
+        h.harness
+          .eventsOf("turn_item.updated")
+          .flatMap((event) =>
+            event.turnItem.nativeItemRef?.nativeId === toolUseId &&
+            event.turnItem.type === "command_execution"
+              ? [event.turnItem]
+              : [],
+          );
       const described = commandItems(describedId);
       assert.isAbove(described.length, 0);
       for (const item of described) {
@@ -6401,7 +6405,10 @@ describe("ClaudeAdapterV2 streaming, thinking, tool outputs, errors, usage & com
         const selections = Object.fromEntries(
           h.harness
             .eventsOf("subagent.updated")
-            .map((event) => [event.subagent.nativeTaskRef?.nativeId, event.subagent.modelSelection]),
+            .map((event) => [
+              event.subagent.nativeTaskRef?.nativeId,
+              event.subagent.modelSelection,
+            ]),
         );
         const instanceId = opusSelection.instanceId;
         assert.deepEqual(selections, {
