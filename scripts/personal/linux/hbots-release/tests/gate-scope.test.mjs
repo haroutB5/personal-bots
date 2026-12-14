@@ -144,7 +144,7 @@ NodeTest.test("every tracked path classifies", () => {
 });
 
 NodeTest.test(
-  "the 1.67.20 replay selects 33 server tests, 28 by imports and 5 by a literal mention",
+  "the 1.67.20 replay selects 36 server tests, 31 by imports and 5 by a literal mention",
   () => {
     const base = "d8a0c8f571267663ea5995d82240699ee6e557d9";
     const head = "a72547da6f6c7ecf7e1ee6a07aa68ac5430370aa";
@@ -160,14 +160,16 @@ NodeTest.test(
     // import PersonalPushService or quietHours, which the 1.67.20 diff changed: 21 before;
     // since 1.67.72 src/personal/socketFrames.integration.test.ts builds the whole server.ts;
     // by 1.67.85 PersonalToolRegistrations.test.ts and PersonalBotService.test.ts reach it
-    // through their imports too, neither naming a changed path);
+    // through their imports too, neither naming a changed path; since the 1.68.0 upstream
+    // merge the workflow toolkit handlers, the v2 runtime layer and the provider adapter
+    // infrastructure tests do as well);
     // reviewPrompts.ts names scripts/personal/app-version.txt,
     // so the two claudeCodeReview tests that import it ride along since D5; since N2
     // two tests that spawn or read a server entry (CodexManagedRuntime, PersonalBrowser)
     // are reached through the entry's own imports. 063_DropUnusedV1Projections.test.ts
     // names the release tools' lib folder to read dbcheck.mjs, so it is the fifth
     // literal mention.
-    NodeAssert.equal(plan.args.length, 33);
+    NodeAssert.equal(plan.args.length, 36);
     NodeAssert.ok(plan.args.includes("src/personal/PersonalToolRegistrations.test.ts"));
     NodeAssert.ok(plan.args.includes("src/personal/PersonalBotService.test.ts"));
     NodeAssert.ok(plan.args.includes("src/personal/projects/PersonalGoalKeeper.test.ts"));
@@ -951,12 +953,14 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("N5: a change to bin.ts of the real tree selects 300 or more tests", () => {
+// 336 before the 1.68.0 upstream merge, 250 after: upstream's server.ts no longer imports
+// DocumentText.ts, which names bin.ts as its worker entry, so fewer tests reach it.
+NodeTest.test("N5: a change to bin.ts of the real tree selects 240 or more tests", () => {
   const args = planOf(
     planChecks(["apps/server/src/bin.ts"], { reader: fsReader(REPO) }),
     "server-tests",
   ).args;
-  NodeAssert.ok(args.length >= 300, `bin.ts selected ${args.length}`);
+  NodeAssert.ok(args.length >= 240, `bin.ts selected ${args.length}`);
   NodeAssert.ok(args.includes("src/provider/CodexManagedRuntime.test.ts"));
 });
 
@@ -1006,7 +1010,7 @@ NodeTest.test("B1: a changed test that no gate runs is listed as not run", () =>
     [
       "packages/shared/src/AgentScope.test.ts",
       "apps/server/src/auth/EnvironmentAuth.test.ts",
-      "apps/web/src/appearanceFonts.browser.test.ts",
+      "apps/web/src/browserHistoryStore.browser.test.ts",
       "scripts/personal/e2e/page-errors.test.mjs",
       // these four are run by a gate
       "apps/server/src/personal/projects/projectText.test.ts",
@@ -1021,7 +1025,7 @@ NodeTest.test("B1: a changed test that no gate runs is listed as not run", () =>
   NodeAssert.deepEqual(scope.notRun, [
     "packages/shared/src/AgentScope.test.ts",
     "apps/server/src/auth/EnvironmentAuth.test.ts",
-    "apps/web/src/appearanceFonts.browser.test.ts",
+    "apps/web/src/browserHistoryStore.browser.test.ts",
     "scripts/personal/e2e/page-errors.test.mjs",
   ]);
   // a toolchain change runs every check whole and still names the unrun test

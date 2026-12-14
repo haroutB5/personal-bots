@@ -118,10 +118,12 @@ NodeTest.test("every probe path still selects every test the golden names", () =
   NodeAssert.deepEqual(lost.slice(0, 20), [], `${lost.length} selections lost`);
 });
 
-NodeTest.test("the golden covers every probe path, and bin.ts selects 300 or more", () => {
+// 300 before the 1.68.0 upstream merge: upstream's server.ts no longer imports
+// DocumentText.ts (which names bin.ts) and its slimmer tests import less, so 250 now.
+NodeTest.test("the golden covers every probe path, and bin.ts selects 240 or more", () => {
   const golden = readGolden();
   for (const file of PROBES)
     if (NodeFS.existsSync(NodePath.join(REPO, file)))
       NodeAssert.ok(file in golden, `${file} has no golden entry`);
-  NodeAssert.ok(golden["apps/server/src/bin.ts"].length >= 300);
+  NodeAssert.ok(golden["apps/server/src/bin.ts"].length >= 240);
 });
