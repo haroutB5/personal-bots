@@ -308,9 +308,8 @@ const EFFECT_RULES = {
 // EFFECT_TSGO_OXLINT_BINDING) knows effecttsgo. Plain `vp lint`, the pre-1.68.0 gate command,
 // gets the config without that plugin and its rules instead of rejecting the whole file.
 const EFFECT_OXLINT = process.env.EFFECT_TSGO_OXLINT_BINDING !== undefined;
-type LintRules = Record<string, unknown> | undefined;
+type LintRules = Record<string, unknown>;
 const withoutEffectRules = (rules: LintRules): LintRules =>
-  rules &&
   Object.fromEntries(Object.entries(rules).filter(([rule]) => !rule.startsWith("effecttsgo/")));
 function dropEffectPlugin(
   lint:
@@ -318,9 +317,11 @@ function dropEffectPlugin(
     | undefined,
 ): void {
   if (EFFECT_OXLINT || lint === undefined) return;
-  lint.plugins = lint.plugins?.filter((plugin) => plugin !== "effecttsgo");
-  lint.rules = withoutEffectRules(lint.rules);
-  for (const override of lint.overrides ?? []) override.rules = withoutEffectRules(override.rules);
+  if (lint.plugins) lint.plugins = lint.plugins.filter((plugin) => plugin !== "effecttsgo");
+  if (lint.rules) lint.rules = withoutEffectRules(lint.rules);
+  for (const override of lint.overrides ?? []) {
+    if (override.rules) override.rules = withoutEffectRules(override.rules);
+  }
 }
 
 const config = defineConfig({
