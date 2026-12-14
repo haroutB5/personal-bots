@@ -182,7 +182,7 @@ const ACP_DEFERRED_FINALIZE_DEBOUNCE: Duration.Input = "3000 millis";
 // When a `replyEndsWithUsageUpdate` agent (Antigravity) finishes a reply while background work
 // keeps the prompt open, wait past any immediate same-step `tool_call` before marking it a
 // delivered answer (`final_answer`) so commentary before a tool stays unpromoted.
-const ACP_BACKGROUND_REPLY_CONFIRM_DELAY: Duration.Input = "1500 millis";
+const ACP_BACKGROUND_REPLY_CONFIRM_DELAY: Duration.Input = "900000 millis";
 // A model can stay silent this long before the first token of a reply the agent started itself.
 const ACP_OPEN_REPLY_QUIET_LIMIT: Duration.Input = "2 minutes";
 // An agent shutting down can answer its prompt `cancelled` just before its process exits.

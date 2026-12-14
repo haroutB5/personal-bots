@@ -491,7 +491,6 @@ export function ComputerScreen({
   const selectSource = (source: ComputerSource) => {
     setPrefs({ auto: false, pinned: source });
     setShown(source);
-    // eslint-disable-next-line react/purity -- the tap time is captured by the handler, not render
     setTapAt(Date.now());
   };
 

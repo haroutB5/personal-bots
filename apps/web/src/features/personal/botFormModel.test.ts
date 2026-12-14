@@ -340,8 +340,8 @@ describe("bot provider instruction support", () => {
     expect(readyProvider("deepseek")).toSatisfy(isBotProviderSelectable);
     // 1.66.73: Antigravity bots get their persona with every prompt.
     expect(readyProvider("antigravity")).toSatisfy(isBotProviderSelectable);
-    expect(readyProvider("grok")).toSatisfy(isBotProviderSelectable);
-    for (const driver of ["cursor", "someFutureProvider"]) {
+    // Grok left BOT_INSTRUCTION_DRIVER_KINDS when upstream removed the provider.
+    for (const driver of ["grok", "cursor", "someFutureProvider"]) {
       expect(isBotProviderSelectable(readyProvider(driver))).toBe(false);
     }
   });

@@ -90,6 +90,9 @@ const buildSourcemap: boolean | "hidden" =
 
 const unitTestProject = {
   extends: true,
+  // hbots: the personal-sheet unit tests render components that call useGT() in node, with
+  // no <GTProvider>. gt-react's testing entry self-initializes and renders the source text.
+  resolve: { alias: { "gt-react": "gt-react/testing" } },
   test: {
     name: "unit",
     include: ["src/**/*.test.{ts,tsx}"],

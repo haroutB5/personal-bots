@@ -150,7 +150,7 @@ export const RULES = [
   [new RegExp(`^${SERVER}personal/(tasks|delegat)`), [14, 16], "server tasks"],
   [`${SERVER}assets/`, [2], "server attachments"],
   [`${SERVER}personal/providerAccounts/`, [18], "server provider accounts"],
-  [`${SERVER}`, [], "server code no flow targets (core and gates)"],
+  [SERVER, [], "server code no flow targets (core and gates)"],
   [/^packages\/contracts\//, ALL, "the shared contracts"],
 
   // Everything else the app is built from: unsure, so every flow.

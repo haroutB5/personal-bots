@@ -139,7 +139,7 @@ describe("useDeleteChat", () => {
   it("falls back to its own copy when the failure carries no message", async () => {
     stubWindow();
     seedSnapshot();
-    command.result = { _tag: "Failure", cause: Cause.fail("nope") };
+    command.result = { _tag: "Failure", cause: Cause.fail({ _tag: "Nope" }) };
 
     expect(await useDeleteChat("env-1" as EnvironmentId)("thread-a" as ThreadId)).toEqual({
       status: "failed",
@@ -164,7 +164,7 @@ describe("useDeleteChat", () => {
   it("names the chat when another chat's delete fails without a message", async () => {
     stubWindow();
     seedSnapshot();
-    command.result = { _tag: "Failure", cause: Cause.fail("nope") };
+    command.result = { _tag: "Failure", cause: Cause.fail({ _tag: "Nope" }) };
 
     expect(
       await useDeleteChat("env-1" as EnvironmentId)("thread-b" as ThreadId, { title: "Tennis" }),
@@ -196,7 +196,7 @@ describe("useDeleteChat", () => {
   it("names the open chat when the failure carries no message", async () => {
     stubWindow();
     seedSnapshot();
-    command.result = { _tag: "Failure", cause: Cause.fail("nope") };
+    command.result = { _tag: "Failure", cause: Cause.fail({ _tag: "Nope" }) };
 
     expect(
       await useDeleteChat("env-1" as EnvironmentId)("thread-a" as ThreadId, { name: "Plans" }),

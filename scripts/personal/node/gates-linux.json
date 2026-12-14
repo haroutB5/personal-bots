@@ -56,7 +56,7 @@
     "kind": "vitest",
     "title": "hbots Android app lint, typecheck and JS tests",
     "cwd": "apps/hbots-mobile",
-    "commands": ["vp lint .", "npx tsc --noEmit", "NODE_ENV=test vp test run"]
+    "commands": ["effect-tsgo vp lint .", "npx tsc --noEmit", "NODE_ENV=test vp test run"]
   },
   {
     "id": "hbots-mobile-kotlin",

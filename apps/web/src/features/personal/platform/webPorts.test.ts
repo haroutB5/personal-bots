@@ -154,7 +154,7 @@ describe("webLifecycle", () => {
 
 describe("webConfirm", () => {
   it("shows title and body in the themed dialog and answers with the choice", async () => {
-    const dialogs = confirmDialogsFor(window);
+    const dialogs = confirmDialogsFor(globalThis.window);
     const release = dialogs.subscribe(() => {});
     const answer = webConfirm.confirm({
       title: "Delete bot",
@@ -175,7 +175,7 @@ describe("webConfirm", () => {
   });
 
   it("uses only the title when there is no body", async () => {
-    const dialogs = confirmDialogsFor(window);
+    const dialogs = confirmDialogsFor(globalThis.window);
     const release = dialogs.subscribe(() => {});
     const answer = webConfirm.confirm({ title: "Leave chat", destructive: false });
     expect(dialogs.read()).toEqual({

@@ -23,6 +23,7 @@ vi.mock("~/confirmDialog", () => ({
   requestConfirmDialog: async () => state.confirmed,
 }));
 vi.mock("~/hooks/useCopyToClipboard", () => ({
+  namedClipboardTarget: (name: string) => ({ target: name }),
   writeTextToClipboard: async (value: string) => {
     state.copied.push(value);
     return true;

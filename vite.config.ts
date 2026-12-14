@@ -1166,6 +1166,42 @@ export default defineConfig({
           "t3code/no-unreasoned-state-sync": "off",
         },
       },
+      {
+        // hbots hold mobile-lint: the Android app keeps its own rule set. It is hbots-only code
+        // that predates upstream's Effect-server rules, so it keeps the rules it linted with at
+        // 1.67.95: no Effect rules, no mock-soup ban, and the newer categories as warnings.
+        files: ["apps/hbots-mobile/**"],
+        rules: {
+          ...Object.fromEntries(Object.keys(EFFECT_RULES).map((rule) => [rule, "off" as const])),
+          "effecttsgo/extends-native-error": "off",
+          "effecttsgo/node-builtin-import": "off",
+          "effecttsgo/prefer-typed-schema-decoder": "off",
+          "effecttsgo/prefer-succeed-some-or-none": "off",
+          "effecttsgo/instance-of-schema": "off",
+          "t3code/no-mock-soup-in-tests": "off",
+          "t3code/require-suppression-reason": "off",
+          "t3code/no-unbounded-retry": "off",
+          "t3code/require-error-cause": "off",
+          "t3code/prefer-redacted-config": "off",
+          "react/hooks": "warn",
+          "react/use-memo": "warn",
+          "react/no-deriving-state-in-effects": "warn",
+          "unicorn/prefer-array-flat-map": "warn",
+          "typescript/no-unsafe-enum-comparison": "warn",
+          "typescript/no-unnecessary-template-expression": "warn",
+          "eslint/preserve-caught-error": "warn",
+        },
+      },
+      {
+        // hbots hold mobile-lint: the web side of the Bots app (apps/web/src/features/personal) is
+        // hbots-only code written against vi.mock and react-test-renderer, not upstream's Story and
+        // browser-render conventions, so those two bans do not apply to it.
+        files: ["apps/web/src/features/personal/**"],
+        rules: {
+          "t3code/no-mock-soup-in-tests": "off",
+          "t3code/require-disposable-render": "off",
+        },
+      },
     ],
     options: {
       reportUnusedDisableDirectives: "error",
