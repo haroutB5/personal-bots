@@ -6,6 +6,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as IssueTrackerBindings from "../IssueTrackerBindings.ts";
 import { runMigrations } from "../Migrations.ts";
+import { UPSTREAM_MIGRATION_IDS } from "../upstreamMigrationIds.ts";
+
+// Upstream numbers this migration 103; hbots registers it at its own id.
+const MIGRATION_ID = UPSTREAM_MIGRATION_IDS["103_IssueTrackerAdditionalScopes"]!;
 
 it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))(
   "103_IssueTrackerAdditionalScopes",
@@ -13,7 +17,7 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))(
     it.effect("keeps a one-team binding and saves and replaces extra teams", () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 102 });
+        yield* runMigrations({ toMigrationInclusive: MIGRATION_ID - 1 });
         yield* sql`INSERT INTO issue_tracker_bindings VALUES ('web', 'linear', 'ENG', '2026-11-21')`;
         yield* runMigrations();
         const bindings = yield* IssueTrackerBindings.IssueTrackerBindingsRepository.pipe(

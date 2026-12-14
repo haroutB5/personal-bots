@@ -4,6 +4,10 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../Migrations.ts";
+import { UPSTREAM_MIGRATION_IDS } from "../upstreamMigrationIds.ts";
+
+// Upstream numbers this migration 134; hbots registers it at its own id.
+const MIGRATION_ID = UPSTREAM_MIGRATION_IDS["134_RefreshLinkLabelSearchText"]!;
 
 const createdAt = "2026-12-01T00:00:00.000Z";
 
@@ -13,7 +17,7 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))(
     it.effect("re-indexes messages stored before link labels decoded every escape", () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 133 });
+        yield* runMigrations({ toMigrationInclusive: MIGRATION_ID - 1 });
         // As the previous release stored them: escapes it did not decode left search_text NULL.
         const insertMessage = (messageId: string, text: string, searchText: string | null) => sql`
           INSERT INTO orchestration_v2_projection_messages (
@@ -41,7 +45,7 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))(
         assert.deepEqual(yield* indexed('"v1.2 #3"'), []);
         assert.deepEqual(yield* indexed('"posts.$postId_x.tsx"'), []);
 
-        yield* runMigrations({ toMigrationInclusive: 134 });
+        yield* runMigrations({ toMigrationInclusive: MIGRATION_ID });
 
         assert.deepEqual(yield* indexed('"v1.2 #3"'), ["escaped"]);
         assert.deepEqual(yield* indexed('"posts.$postId_x.tsx"'), ["partly-decoded"]);

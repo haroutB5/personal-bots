@@ -4,6 +4,10 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../Migrations.ts";
+import { UPSTREAM_MIGRATION_IDS } from "../upstreamMigrationIds.ts";
+
+// Upstream numbers this migration 086; hbots registers it at its own id.
+const MIGRATION_ID = UPSTREAM_MIGRATION_IDS["086_QueuedTurnInputIndex"]!;
 
 const layer = it.layer(NodeSqliteClient.layer({ filename: ":memory:" }));
 
@@ -11,7 +15,7 @@ layer("086_QueuedTurnInputIndex", (it) => {
   it.effect("keeps a user message with a malformed payload migratable and writable", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 85 });
+      yield* runMigrations({ toMigrationInclusive: MIGRATION_ID - 1 });
       const insertUserMessage = (id: string) => sql`
         INSERT INTO orchestration_v2_projection_turn_items (
           turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json

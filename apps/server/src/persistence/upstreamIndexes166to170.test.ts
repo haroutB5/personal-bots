@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { DEFERRED_COMMAND_MESSAGE_CONDITION } from "../orchestration-v2/deferredCommandMessage.ts";
-import { migrationManifest, runMigrations } from "./Migrations.ts";
+import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 import { UPSTREAM_MIGRATION_IDS } from "./upstreamMigrationIds.ts";
 
 // hbots 1.67.88 takes five upstream index migrations (093, 094, 098, 100, 132) at fork ids
@@ -98,7 +98,19 @@ it.effect(
       assert.isFalse(after.has("idx_orch_command_receipts_sequence"));
       // No table was created, rebuilt or altered.
       assert.deepEqual(yield* tableSql, tablesBefore);
-      // The read forces the deferred-command index, so its predicate must still be the one it spells.
+      // Later writes of malformed payloads still succeed, and the reads the indexes serve skip them.
+      yield* insertMalformedRows("after");
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items SET payload_json = '{still not json'
+        WHERE turn_item_id = 'item:before'
+      `;
+      assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 170 }), []);
+      // 171 (upstream 133) and the later upstream migrations run over the malformed rows too.
+      const later = (yield* runMigrations()).map(([id]) => id);
+      assert.strictEqual(later[0], 171);
+      assert.strictEqual(later.at(-1), BUILD_MIGRATION_HEAD);
+      // The read forces the deferred-command index, so its predicate must be the one it spells
+      // once every migration ran (185, upstream 107, rebuilds it with the current predicate).
       const [deferredIndex] = yield* sql<{ readonly sql: string }>`
         SELECT sql FROM sqlite_master
         WHERE name = 'orchestration_v2_projection_messages_deferred_command_idx'
@@ -107,18 +119,6 @@ it.effect(
         deferredIndex?.sql.trimEnd().endsWith(`WHERE ${DEFERRED_COMMAND_MESSAGE_CONDITION}`),
       );
 
-      // Later writes of malformed payloads still succeed, and the reads the indexes serve skip them.
-      yield* insertMalformedRows("after");
-      yield* sql`
-        UPDATE orchestration_v2_projection_turn_items SET payload_json = '{still not json'
-        WHERE turn_item_id = 'item:before'
-      `;
-      assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 170 }), []);
-      // 171 (upstream 133) runs over the malformed rows too: json_valid keeps it off them.
-      assert.deepEqual(
-        (yield* runMigrations()).map(([id]) => id),
-        [171],
-      );
       const integrity = yield* sql<{ readonly integrity_check: string }>`PRAGMA integrity_check`;
       assert.deepEqual(integrity, [{ integrity_check: "ok" }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),

@@ -5,6 +5,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { DEFERRED_COMMAND_MESSAGE_CONDITION } from "../../orchestration-v2/deferredCommandMessage.ts";
 import { runMigrations } from "../Migrations.ts";
+import { UPSTREAM_MIGRATION_IDS } from "../upstreamMigrationIds.ts";
+
+// Upstream numbers this migration 100; hbots registers it at its own id.
+const MIGRATION_ID = UPSTREAM_MIGRATION_IDS["100_TurnStartReadIndexes"]!;
 
 const layer = it.layer(NodeSqliteClient.layer({ filename: ":memory:" }));
 
@@ -12,7 +16,7 @@ layer("100_TurnStartReadIndexes", (it) => {
   it.effect("keeps a user message with a malformed payload migratable", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 99 });
+      yield* runMigrations({ toMigrationInclusive: MIGRATION_ID - 1 });
       yield* sql`
         INSERT INTO orchestration_v2_projection_messages (
           message_id, thread_id, role, streaming, created_at, updated_at, payload_json
