@@ -355,11 +355,10 @@ const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessInfo")(f
 });
 
 /**
- * What `t3 serve` prints once it is ready. A terminal gets pairing details. The background
- * service's output is its log file, so it gets the address and the command that pairs a device.
- * hbots: credentials are printed only when `printToken` says so (an interactive console or the
- * T3CODE_STARTUP_PRINT_TOKEN=on override, see `shouldPrintStartupToken`); with output going to a
- * file nothing is minted. Without `printToken`, only the background service withholds them.
+ * What `t3 serve` prints once it is ready. A terminal gets pairing details; the background
+ * service's log gets the address and pairing command. hbots: credentials print only when
+ * `printToken` says so (see `shouldPrintStartupToken`); with output going to a file nothing is
+ * minted. Without `printToken`, only the background service withholds them.
  */
 export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (options: {
   readonly serviceManaged: boolean;

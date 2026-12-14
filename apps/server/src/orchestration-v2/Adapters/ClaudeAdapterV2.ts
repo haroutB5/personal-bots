@@ -200,7 +200,6 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
-import { warmSpawnImage } from "../../process/spawnImageWarmup.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import {
   claudeProgramReader,
@@ -325,6 +324,7 @@ import { claudeLimitResetFromText } from "./claudeLimitResetText.ts";
 // call, so every bypassPermissions session logged the harmless
 // CLAUDE_SDK_CAN_USE_TOOL_SHADOWED warning and the release runner rolled back.
 installClaudeSdkWarningFilter();
+// oxlint-disable-next-line effecttsgo/global-console -- Runs at module load, before any Effect runtime or logger exists.
 console.info("claude sdk warning filter installed");
 
 export const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
@@ -3027,9 +3027,7 @@ export function makeClaudeQueryOptions(input: {
       : input.environment;
   const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
   const queryEnvironment =
-    input.personal?.env === undefined
-      ? environment
-      : { ...environment, ...input.personal.env };
+    input.personal?.env === undefined ? environment : { ...environment, ...input.personal.env };
   const personalHooks = input.personal?.hooks;
   const subagentHooks =
     deviceInstructions || browserInstructions

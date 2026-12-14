@@ -89,7 +89,7 @@ export function getProviderSummary(
     const apiKeyField = providerApiKeyField(provider.driver);
     if (apiKeyField?.required === true) {
       return {
-        headline: `Add your ${apiKeyField.label}`,
+        headline: resolve(msg`Add your ${{ label: apiKeyField.label }}`),
         detail: provider.message ?? null,
       };
     }

@@ -145,7 +145,7 @@ const pumpFrames =
 const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
   request: HttpServerRequest.HttpServerRequest,
   upstreamUrl: string,
-  until: Effect.Effect<void, unknown>,
+  until: Effect.Effect<void, SessionStore.SessionCredentialVerificationError>,
   extraHeaders: Readonly<Record<string, string>> = {},
   watch: Effect.Effect<void, never, Scope.Scope> = Effect.void,
 ) {

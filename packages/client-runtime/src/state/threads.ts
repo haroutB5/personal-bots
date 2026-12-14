@@ -1214,6 +1214,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             : Effect.fail(
                 new ThreadHistoryPageLoadError({ detail: "Environment is not connected." }),
               );
+        // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- The loader and the HTTP client fail with different error types, and the failure is only formatted for display.
         const pageResult = yield* loadPage.pipe(Effect.result);
         if (Result.isFailure(pageResult))
           return yield* failLoad(formatHistoryError(pageResult.failure));

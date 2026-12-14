@@ -321,6 +321,8 @@ describe("ThreadTitleRegenerationService", () => {
             false,
           ],
           ["placeholder", placeholderThreadTitle("Parent", 0), false, false, seed, true],
+          // hbots hold personal-titles: a new bot chat is "New chat" until its first message names it.
+          ["personal new chat", "New chat", false, false, seed, true],
           ["named like a placeholder", "Release thread 2", true, false, undefined, false],
           ["named, then compacted", "Release notes", true, true, undefined, false],
           ["draft titled by its /compact", "/compact", false, true, seed, true],

@@ -742,7 +742,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
                     usable_now: true,
                     ...(input.endsAtMs === undefined
                       ? {}
-                      : { ends_at: new Date(input.endsAtMs).toISOString() }),
+                      : { ends_at: DateTime.formatIso(DateTime.makeUnsafe(input.endsAtMs)) }),
                   },
                 ],
               },
@@ -963,7 +963,9 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
             id: "grant_a",
             resets_left: 1,
             usable_now: true,
-            ...(endsAtMs === undefined ? {} : { ends_at: new Date(endsAtMs).toISOString() }),
+            ...(endsAtMs === undefined
+              ? {}
+              : { ends_at: DateTime.formatIso(DateTime.makeUnsafe(endsAtMs)) }),
           },
         ],
       },

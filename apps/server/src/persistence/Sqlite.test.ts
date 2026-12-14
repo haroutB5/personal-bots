@@ -9,6 +9,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -132,22 +133,19 @@ it("syncs the WAL only at checkpoints unless the kill switch asks for FULL", () 
 const readSynchronous = (envValue: string | undefined) => {
   const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-sync-"));
   const dbPath = NodePath.join(tempDir, "state.sqlite");
-  const previous = process.env.T3CODE_SQLITE_SYNCHRONOUS;
-  if (envValue === undefined) delete process.env.T3CODE_SQLITE_SYNCHRONOUS;
-  else process.env.T3CODE_SQLITE_SYNCHRONOUS = envValue;
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const [row] = yield* sql<{ readonly synchronous: number }>`PRAGMA synchronous`;
     return row!.synchronous;
   }).pipe(
     Effect.provide(SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer))),
-    Effect.ensuring(
-      Effect.sync(() => {
-        if (previous === undefined) delete process.env.T3CODE_SQLITE_SYNCHRONOUS;
-        else process.env.T3CODE_SQLITE_SYNCHRONOUS = previous;
-        NodeFS.rmSync(tempDir, { recursive: true, force: true });
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromEnv({
+        env: envValue === undefined ? {} : { T3CODE_SQLITE_SYNCHRONOUS: envValue },
       }),
     ),
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
   );
 };
 
@@ -183,22 +181,19 @@ it("sizes the page cache at 64 MiB unless the kill switch or a valid size says o
 const readCacheSize = (envValue: string | undefined) => {
   const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-cache-"));
   const dbPath = NodePath.join(tempDir, "state.sqlite");
-  const previous = process.env.T3CODE_SQLITE_CACHE_MB;
-  if (envValue === undefined) delete process.env.T3CODE_SQLITE_CACHE_MB;
-  else process.env.T3CODE_SQLITE_CACHE_MB = envValue;
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const [row] = yield* sql<{ readonly cache_size: number }>`PRAGMA cache_size`;
     return row!.cache_size;
   }).pipe(
     Effect.provide(SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer))),
-    Effect.ensuring(
-      Effect.sync(() => {
-        if (previous === undefined) delete process.env.T3CODE_SQLITE_CACHE_MB;
-        else process.env.T3CODE_SQLITE_CACHE_MB = previous;
-        NodeFS.rmSync(tempDir, { recursive: true, force: true });
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromEnv({
+        env: envValue === undefined ? {} : { T3CODE_SQLITE_CACHE_MB: envValue },
       }),
     ),
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
   );
 };
 

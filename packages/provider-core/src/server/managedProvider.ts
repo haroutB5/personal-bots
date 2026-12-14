@@ -769,7 +769,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             planned.usageLimits,
             yield* Clock.currentTimeMillis,
           );
-          // @effect-diagnostics-next-line raceFirstWithSleepToTimeout:off - races the interval against a settings-change signal, not a timeout
+          // oxlint-disable-next-line effecttsgo/race-first-with-sleep-to-timeout -- races the interval against a settings-change signal, not a timeout.
           const intervalElapsed = yield* Effect.raceFirst(
             Effect.sleep(wait).pipe(Effect.as(true)),
             Queue.take(refreshIntervalChanges).pipe(Effect.as(false)),

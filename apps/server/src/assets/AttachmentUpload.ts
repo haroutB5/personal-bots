@@ -436,7 +436,7 @@ export const storeAttachmentUploadChunk = Effect.fn("AttachmentUpload.storeChunk
     );
     if (chunkBytes !== length) {
       // Drop the torn tail so the next attempt can resume at this offset.
-      yield* Effect.tryPromise(() => NodeFSP.truncate(partPath, offset)).pipe(Effect.ignore);
+      yield* Effect.promise(() => NodeFSP.truncate(partPath, offset).catch(() => undefined));
       return {
         ok: false,
         status: 400,

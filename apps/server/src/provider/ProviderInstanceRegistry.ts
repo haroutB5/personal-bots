@@ -419,7 +419,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
 
   const childScope = yield* Scope.fork(parentScope);
   // hbots hold provider-usage-access: an unanswered instance keeps reading usage as before; only an
-  // explicit "denied" stops it. Upstream (#43948) reads nothing until the user allows it.
+  // explicit "denied" stops it. Upstream reads nothing until the user allows it.
   let usageAccess = entry.usageAccess !== "denied";
 
   const createResult = yield* driver

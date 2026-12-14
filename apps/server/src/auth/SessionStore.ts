@@ -1455,20 +1455,20 @@ const make = Effect.gen(function* () {
           read: Effect.Effect<A, SessionCredentialVerificationError>,
         ) =>
           read.pipe(
-            Effect.map(Option.some),
+            Effect.asSome,
             Effect.catchTags({
               SessionCredentialVerificationError: (error) => {
                 failedReads += 1;
                 return failedReads >= SESSION_RECHECK_MAX_FAILED_READS
                   ? Effect.fail(error)
-                  : Effect.succeed(Option.none());
+                  : Effect.succeedNone;
               },
             }),
           );
         while (true) {
           const read = yield* tolerateFailedRead(Effect.forEach(chain, readRow));
           if (Option.isNone(read)) {
-            yield* Effect.raceFirst(nextRemoval, Effect.sleep(SESSION_RECHECK_INTERVAL));
+            yield* nextRemoval.pipe(Effect.timeoutOption(SESSION_RECHECK_INTERVAL));
             continue;
           }
           const rows = read.value;
@@ -1480,9 +1480,8 @@ const make = Effect.gen(function* () {
           const remaining = current.expiresAt.epochMilliseconds - now.epochMilliseconds;
           if (remaining > 0) {
             failedReads = 0;
-            yield* Effect.raceFirst(
-              nextRemoval,
-              Effect.sleep(
+            yield* nextRemoval.pipe(
+              Effect.timeoutOption(
                 Duration.millis(Math.min(remaining, Duration.toMillis(SESSION_RECHECK_INTERVAL))),
               ),
             );
@@ -1502,7 +1501,7 @@ const make = Effect.gen(function* () {
           if (successorId === undefined || successorId === current.sessionId) return;
           const read2 = yield* tolerateFailedRead(readRow(successorId));
           if (Option.isNone(read2)) {
-            yield* Effect.raceFirst(nextRemoval, Effect.sleep(SESSION_RECHECK_INTERVAL));
+            yield* nextRemoval.pipe(Effect.timeoutOption(SESSION_RECHECK_INTERVAL));
             continue;
           }
           failedReads = 0;

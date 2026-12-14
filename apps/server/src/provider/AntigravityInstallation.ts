@@ -1870,7 +1870,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   // hbots: the fork's own managed-update surface (auto-update and rollback) on upstream's installer.
   const lookupLatestVersion = refreshRelease(true).pipe(
     Effect.map((result) => result.eligibleVersion),
-    Effect.catch(() => Effect.succeed(null)),
+    Effect.orElseSucceed(() => null),
   );
 
   const updateToLatest = Effect.fn("AntigravityInstallation.updateToLatest")(function* (

@@ -396,7 +396,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     snapshot.getSnapshot,
     resolveRuntime,
   );
-  const protect = <A>(operation: string, effect: Effect.Effect<A, TextGenerationError>) =>
+  const protect = <A, R>(operation: string, effect: Effect.Effect<A, TextGenerationError, R>) =>
     runtime.auth.controller.withAccess!(effect).pipe(
       Effect.scoped,
       Effect.mapError(
@@ -431,14 +431,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
             readonly prompt: string;
             readonly outputSchema: S;
             readonly modelSelection: ModelSelection;
-          }) =>
-            protect(
-              "generateStructured",
-              nativeGeneration.generateStructured!(value) as Effect.Effect<
-                S["Type"],
-                TextGenerationError
-              >,
-            ) as Effect.Effect<S["Type"], TextGenerationError, S["DecodingServices"]>,
+          }) => protect("generateStructured", nativeGeneration.generateStructured!(value)),
         }),
   };
   return {

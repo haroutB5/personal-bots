@@ -208,8 +208,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       providerStatusCacheDir,
       "claude-model-discovery.json",
     );
-    const resolveInstalledModelCatalog = (cliVersion: string) =>
-      Effect.fn("ClaudeDriver.resolveInstalledModelCatalog")(function* () {
+    const resolveInstalledModelCatalog = Effect.fn("ClaudeDriver.resolveInstalledModelCatalog")(
+      function* (cliVersion: string) {
         const claudeEnvironment = yield* makeClaudeEnvironment(effectiveConfig, processEnv);
         const sdkExecutablePath = yield* resolveClaudeSdkExecutablePath(
           effectiveConfig.binaryPath,
@@ -228,10 +228,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         });
         yield* Ref.set(discoveredModelSlugs, slugs);
         return yield* modelCatalog;
-      })().pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-      );
+      },
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
     // The SDK's user source is the host's home, not a custom one; same rule as the adapter.
     const customHome =
       effectiveConfig.homePath.trim().length > 0 ||
@@ -451,16 +451,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           ),
           // A failed probe cannot report the account, but the on-disk login still
           // names it. Without this, managedProvider keeps the previous account's usage.
-          Effect.flatMap((provider) =>
-            provider.auth.workspaceId !== undefined
-              ? Effect.succeed(provider)
-              : readOrganizationId.pipe(
-                  Effect.map((workspaceId) =>
-                    workspaceId === undefined
-                      ? provider
-                      : { ...provider, auth: { ...provider.auth, workspaceId } },
-                  ),
+          Effect.filterOrElse(
+            (provider) => provider.auth.workspaceId !== undefined,
+            (provider) =>
+              readOrganizationId.pipe(
+                Effect.map((workspaceId) =>
+                  workspaceId === undefined
+                    ? provider
+                    : { ...provider, auth: { ...provider.auth, workspaceId } },
                 ),
+              ),
           ),
           Effect.tap((provider) =>
             provider.auth.status === "unauthenticated"

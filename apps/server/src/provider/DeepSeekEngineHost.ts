@@ -39,7 +39,7 @@ export const layer = Layer.effect(
     const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
 
     return DeepSeekEngineHost.of({
-      createClaudeAdapter: (input) =>
+      createClaudeAdapter: Effect.fn("DeepSeekEngineHost.createClaudeAdapter")((input) =>
         ClaudeAdapterV2.createClaudeAdapterV2(input.create, {
           modelCatalog: Effect.map(input.providerCatalog, resolveClaudeModelCatalog),
         }).pipe(
@@ -61,7 +61,8 @@ export const layer = Layer.effect(
             installationGate,
           ),
         ),
-      createTextGeneration: (input) =>
+      ),
+      createTextGeneration: Effect.fn("DeepSeekEngineHost.createTextGeneration")((input) =>
         makeClaudeTextGeneration(
           input.settings,
           input.environment,
@@ -72,6 +73,7 @@ export const layer = Layer.effect(
           Effect.provideService(Path.Path, path),
           Effect.provideService(ServerConfig.ServerConfig, serverConfig),
         ),
+      ),
       registerProcess: (input) => {
         registerBotProviderProcess(input);
       },

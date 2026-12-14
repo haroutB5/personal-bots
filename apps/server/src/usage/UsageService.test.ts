@@ -3186,6 +3186,7 @@ describe("DeepSeek usage", () => {
           buckets.every((bucket) => bucket.costSource === "modelPriced"),
           true,
         );
+        // oxlint-disable-next-line effecttsgo/global-console-in-effect -- Prints the real-usage proof line for a manual run.
         console.log(
           `DEEPSEEK_USAGE_PROOF ${JSON.stringify({
             provider: source.fingerprint.provider,

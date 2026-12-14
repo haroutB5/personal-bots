@@ -106,6 +106,7 @@ import {
   scheduledRunTaskId,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
+import { PERSONAL_THREAD_TITLE } from "../personal/personalThreadTitles.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
@@ -879,6 +880,8 @@ function hasTitleSetBeforeFirstMessage(
     thread.lineage.sideChat !== true &&
     title.length > 0 &&
     title !== "New thread" &&
+    // hbots hold personal-titles: a new bot chat is "New chat" until its first message names it.
+    title !== PERSONAL_THREAD_TITLE &&
     !isPlaceholderThreadTitle(title) &&
     title !== titleSeed?.trim()
   );
@@ -19772,7 +19775,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
     dispatch: dispatchWithReceipt,
-    getCommandReceipt: (commandId) => readThreadReceipt(commandReceipts, commandId),
+    getCommandReceipt: Effect.fn("OrchestratorV2.getCommandReceipt")((commandId) =>
+      readThreadReceipt(commandReceipts, commandId),
+    ),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

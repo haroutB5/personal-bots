@@ -20,16 +20,19 @@ import { ResetCredits } from "./UsageLimits";
 const state = vi.hoisted(() => ({ consume: vi.fn(), allowed: true }));
 
 // Upstream gates consume behind AuthProvidersManageScope; the owner holds it.
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Component test stubs the session scope and the redeem RPC, which must never spend a real banked reset.
 vi.mock(import("../../state/session"), async (importOriginal) => ({
   ...(await importOriginal()),
   useEnvironmentScope: () => state.allowed,
   readEnvironmentScope: () => state.allowed,
 }));
 // Never the real RPC: a redeem spends a real banked reset.
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Component test stubs the session scope and the redeem RPC, which must never spend a real banked reset.
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => state.consume,
 }));
 // The dialog is not what these tests prove; a closed one renders nothing.
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Component test stubs the session scope and the redeem RPC, which must never spend a real banked reset.
 vi.mock("~/components/ui/alert-dialog", async () => {
   const { createElement, Fragment } = await import("react");
   const passthrough = ({ children }: { readonly children?: unknown }) =>

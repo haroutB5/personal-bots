@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - real temp program files and a real worker launch back these tests.
+// oxlint-disable effecttsgo/node-builtin-import -- real temp program files and a real worker launch back these tests.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -254,9 +254,7 @@ describe("withSpawnImageWarmupLayer", () => {
   });
 });
 
-const currentSpawner = Effect.gen(function* () {
-  return yield* ChildProcessSpawner.ChildProcessSpawner;
-});
+const currentSpawner = Effect.service(ChildProcessSpawner.ChildProcessSpawner);
 
 describe("SpawnImageWarmupLive", () => {
   it.effect("re-wraps a plain spawner that a layer in between brings back", () => {

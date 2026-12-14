@@ -1690,13 +1690,14 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
  * merge 29b9d2fb99 registered the upstream toolkits and the hand-registered
  * image tools without it, which 1.66.0 (d1c297e84b) had put on every tool.
  */
-const withSecretGuard = <A, E, R>(registration: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    return yield* registration.pipe(
-      Effect.provideService(McpServer.McpServer, guardMcpServer(server)),
-    );
-  });
+const withSecretGuard = Effect.fn("withSecretGuard")(function* <A, E, R>(
+  registration: Effect.Effect<A, E, R>,
+) {
+  const server = yield* McpServer.McpServer;
+  return yield* registration.pipe(
+    Effect.provideService(McpServer.McpServer, guardMcpServer(server)),
+  );
+});
 
 /** Hands each call the services its registration was built with; the request's own still win. */
 const provideRegistrationServices = <Services>() =>
@@ -1750,9 +1751,7 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
 ) =>
   Layer.effectDiscard(
     withSecretGuard(withToolAnalytics(withToolResultCapture(withToolSpans(register)))),
-  ).pipe(
-    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
-  );
+  ).pipe(Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)));
 
 export const layerHtmlToolkit = registers(
   [HtmlRenderToolkit, HtmlPreviewToolkit],

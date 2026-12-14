@@ -2872,7 +2872,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             personalSecretEnvironment,
           );
         });
-  const readMcpContext = (threadId: ThreadId | null) => readBaseMcpContext(threadId);
   const driver = flavor.driver;
   const continuationRequests = options.continuationRequests;
 

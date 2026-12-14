@@ -4,6 +4,7 @@ import * as NodeWorkerThreads from "node:worker_threads";
 
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -1232,7 +1233,14 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const useThreadWorker =
     isFileDatabase &&
     !writerWorker &&
-    (options.worker ?? sqliteWorkerEnabled(process.env[SQLITE_WORKER_ENV]));
+    (options.worker ??
+      sqliteWorkerEnabled(
+        yield* Config.String(SQLITE_WORKER_ENV).pipe(
+          Config.option,
+          Effect.map(Option.getOrUndefined),
+          Effect.orElseSucceed(() => undefined),
+        ),
+      ));
   let checkpointAfterWrite: (() => void) | undefined;
   const writerConnection: Effect.Effect<Connection, SqlError> = writerWorker
     ? yield* makeWorkerConnection({

@@ -3,7 +3,7 @@
  * desktop host (`apps/desktop/src/preview/Manager.ts` snapshot/click/type) but
  * uses Playwright locators directly instead of injected selector engines.
  */
-// @effect-diagnostics globalTimers:off -- performEvaluate races a non-Effect Playwright promise against a plain timer and clears it in `finally` on every path.
+// oxlint-disable effecttsgo/global-timers -- performEvaluate races a non-Effect Playwright promise against a plain timer and clears it in `finally` on every path.
 import type {
   PreviewAutomationActionEvent,
   PreviewAutomationClickInput,

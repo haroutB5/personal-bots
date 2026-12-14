@@ -5,6 +5,7 @@
  */
 import { ProviderSetupError, type ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import type * as PlatformError from "effect/PlatformError";
 import type * as Stream from "effect/Stream";
 
 export const ANTIGRAVITY_LOGIN_LINK_PROMPT = "Open this link in a browser to log in with Google:";
@@ -22,10 +23,10 @@ export interface AntigravityLoginLink {
 /** A running `acp --login` child. Closing its scope stops it. */
 export interface AntigravityLoginProcess {
   /** Text the child prints, stdout and stderr together, in the order it arrives. */
-  readonly output: Stream.Stream<string, unknown>;
+  readonly output: Stream.Stream<string, PlatformError.PlatformError>;
   /** Writes one answer line to the child's stdin. */
-  readonly answer: (text: string) => Effect.Effect<void, unknown>;
-  readonly exitCode: Effect.Effect<number, unknown>;
+  readonly answer: (text: string) => Effect.Effect<void, PlatformError.PlatformError>;
+  readonly exitCode: Effect.Effect<number, PlatformError.PlatformError>;
 }
 
 const LOOPBACK_REDIRECT = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/[^\s]*$/;
@@ -114,14 +115,12 @@ export const validateAntigravityLoginAnswer = Effect.fn("validateAntigravityLogi
       }
       return text;
     }
-    let landing: URL;
-    try {
-      landing = new URL(text);
-    } catch {
+    if (!URL.canParse(text)) {
       return yield* invalid(
         "Paste the code Google shows, or the whole address of the page you land on.",
       );
     }
+    const landing = new URL(text);
     const expected = new URL(link.redirectUri);
     if (
       landing.origin !== expected.origin ||
@@ -137,12 +136,10 @@ export const validateAntigravityLoginAnswer = Effect.fn("validateAntigravityLogi
     }
     const codes = landing.searchParams.getAll("code");
     const errors = landing.searchParams.getAll("error");
-    if (
-      !(
-        (codes.length === 1 && Boolean(codes[0]) && errors.length === 0) ||
-        (errors.length === 1 && Boolean(errors[0]) && codes.length === 0)
-      )
-    ) {
+    if (!(
+      (codes.length === 1 && Boolean(codes[0]) && errors.length === 0) ||
+      (errors.length === 1 && Boolean(errors[0]) && codes.length === 0)
+    )) {
       return yield* invalid("The address must contain one Google sign-in response.");
     }
     return text;

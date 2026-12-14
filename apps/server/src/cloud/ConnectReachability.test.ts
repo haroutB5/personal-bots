@@ -148,7 +148,7 @@ describe("ConnectReachability no_connector log level", () => {
         const reachability = yield* ConnectReachability.ConnectReachability;
         expect(yield* reachability.check).toMatchObject({ cause: "no_connector" });
         expect(logs.map(({ level }) => level)).toEqual(["Warn"]);
-      }).pipe(Effect.provide(layer), Effect.provide(loggerLayer));
+      }).pipe(Effect.provide(Layer.mergeAll(layer, loggerLayer)));
     }),
   );
 
@@ -164,7 +164,7 @@ describe("ConnectReachability no_connector log level", () => {
         yield* TestClock.adjust(Duration.minutes(2));
         yield* reachability.check;
         expect(logs.map(({ level }) => level)).toEqual(["Warn", "Error"]);
-      }).pipe(Effect.provide(layer), Effect.provide(loggerLayer));
+      }).pipe(Effect.provide(Layer.mergeAll(layer, loggerLayer)));
     }),
   );
 
@@ -186,7 +186,7 @@ describe("ConnectReachability no_connector log level", () => {
         status = noConnector.status;
         yield* reachability.check;
         expect(logs.map(({ level }) => level)).toEqual(["Warn", "Error", "Info", "Warn"]);
-      }).pipe(Effect.provide(layer), Effect.provide(loggerLayer));
+      }).pipe(Effect.provide(Layer.mergeAll(layer, loggerLayer)));
     }),
   );
 });

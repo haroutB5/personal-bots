@@ -420,7 +420,6 @@ export function PersonalComposer({
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const offlineRef = useRef(offlineNotice !== null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a send's retry loop spans renders and awaits, and reads this ref to stop when the connection drops mid-loop
   useEffect(() => {
     offlineRef.current = offlineNotice !== null;
   }, [offlineNotice]);
@@ -542,7 +541,6 @@ export function PersonalComposer({
   // and puts the caret back where an insertion left it. Both belong to the same
   // "the draft text changed" moment, and both must happen before paint: an
   // inserted mention that lost the caret would drop it to the end of the line.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sizes the textarea DOM node to its text and places its caret before paint
   useLayoutEffect(() => {
     resizeTextarea(textareaRef.current, prompt);
     const at = pendingCaret.current;
@@ -556,7 +554,6 @@ export function PersonalComposer({
 
   // The owner switched chats with a chat chip while typing: this composer is
   // the new chat's, and takes the focus over so the keyboard stays up.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands DOM focus to the textarea on mount when a chat switch asked for it
   useLayoutEffect(() => {
     if (consumeComposerRefocus()) textareaRef.current?.focus({ preventScroll: true });
   }, []);
@@ -669,7 +666,9 @@ export function PersonalComposer({
         slots -= 1;
       }
       const acceptedImages = new Set(images.length > 0 ? addImages(threadRef, images) : []);
-      const acceptedFiles = new Set(files.length > 0 ? addFiles(threadRef, files).committedIds : []);
+      const acceptedFiles = new Set(
+        files.length > 0 ? addFiles(threadRef, files).committedIds : [],
+      );
       for (const image of images) {
         if (!acceptedImages.has(image.id)) URL.revokeObjectURL(image.previewUrl);
       }
@@ -1025,7 +1024,6 @@ export function PersonalComposer({
   };
 
   // The screen's tapped choices send through this composer's own path.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the screen's imperative send handle while mounted and clears it on unmount
   useEffect(() => {
     if (quickSendRef === undefined) return;
     quickSendRef.current = (text) => send(text);
@@ -1036,7 +1034,6 @@ export function PersonalComposer({
 
   // Picking Reply puts the cursor in the field, after the menu has handed focus back.
   const replyMessageId = replyTo?.messageId ?? null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer moves DOM focus to the textarea after the reply menu returns focus
   useEffect(() => {
     if (replyMessageId === null) return;
     const timer = setTimeout(() => textareaRef.current?.focus({ preventScroll: true }), 120);

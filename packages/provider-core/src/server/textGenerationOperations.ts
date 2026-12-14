@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Temporary cwd for tool-less structured smoke calls.
 import * as NodeOS from "node:os";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

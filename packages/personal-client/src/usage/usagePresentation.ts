@@ -9,6 +9,7 @@ import {
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Schema from "effect/Schema";
 import { usageResetSinceReading, windowHasReset } from "@t3tools/shared/usageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 
@@ -312,6 +313,8 @@ const KNOWN_RESET_CREDIT_FAILURES: ReadonlySet<string> = new Set([
   "The reset was applied, but Codex could not confirm the new limits. Refresh to check.",
 ]);
 
+const isEnvironmentAuthorizationError = Schema.is(EnvironmentAuthorizationError);
+
 /**
  * Only a known server sentence is repeated. A transport error, a defect or an
  * unknown shape cannot say whether a credit was spent, and its text can carry
@@ -319,7 +322,7 @@ const KNOWN_RESET_CREDIT_FAILURES: ReadonlySet<string> = new Set([
  */
 export function resetCreditFailureText(cause: Cause.Cause<unknown>): string {
   const error = Cause.hasInterruptsOnly(cause) ? undefined : Cause.squash(cause);
-  if (error instanceof EnvironmentAuthorizationError) {
+  if (isEnvironmentAuthorizationError(error)) {
     return error.requiredPermission === AuthProvidersManageScope
       ? RESET_CREDIT_NO_SCOPE_TEXT
       : RESET_CREDIT_REFUSED_TEXT;
@@ -334,7 +337,9 @@ export function formatResetTime(resetsAt: string | undefined, now: number): stri
   if (resetsAt === undefined) return null;
   const at = Date.parse(resetsAt);
   if (!Number.isFinite(at)) return null;
+  // oxlint-disable-next-line effecttsgo/global-date -- Local calendar fields (day, month, year) for display.
   const reset = new Date(at);
+  // oxlint-disable-next-line effecttsgo/global-date -- Local calendar fields (day, month, year) for display.
   const today = new Date(now);
   const sameDay =
     reset.getFullYear() === today.getFullYear() &&
@@ -706,8 +711,10 @@ const SPENT_MONTHS = [
 
 /** "10 Oct", or "10 Oct 2025" when not the current year: the Team card's own day style. */
 function formatSpentSince(sinceMs: number, nowMs: number): string {
+  // oxlint-disable-next-line effecttsgo/global-date -- Local calendar fields (day, month, year) for display.
   const since = new Date(sinceMs);
   const label = `${since.getDate()} ${SPENT_MONTHS[since.getMonth()] ?? ""}`;
+  // oxlint-disable-next-line effecttsgo/global-date -- Local calendar fields (day, month, year) for display.
   return since.getFullYear() === new Date(nowMs).getFullYear()
     ? label
     : `${label} ${since.getFullYear()}`;

@@ -2661,6 +2661,7 @@ const devServerPinFixture = Effect.fnUntraced(function* (fixtureName: string) {
 });
 
 const listeningPortDiscovery = (probes: Queue.Queue<boolean>) =>
+  // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Port-discovery seam has no Story harness yet; migrate when this suite moves to Story.
   Layer.mock(PortScanner.PortDiscovery)({
     trackAgent: () => () => undefined,
     hasAgentServerForThreads: () => Queue.offer(probes, true).pipe(Effect.as(true)),
@@ -2742,6 +2743,7 @@ it.effect(
             maxIdlePinMs: 2 * 60_000,
             backgroundTasksEndWithProcess: false,
             hasPendingBackgroundWork: Queue.offer(pendingChecks, undefined).pipe(Effect.as(true)),
+            // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Port-discovery seam has no Story harness yet; migrate when this suite moves to Story.
             portDiscoveryLayer: Layer.mock(PortScanner.PortDiscovery)({
               trackAgent: () => () => undefined,
               hasAgentServerForThreads: () =>
@@ -2765,6 +2767,7 @@ it.effect(
       const listeningThreads = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
       const probes = yield* Queue.unbounded<boolean>();
       const unloads = yield* Queue.unbounded<string>();
+      // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Port-discovery seam has no Story harness yet; migrate when this suite moves to Story.
       const portDiscoveryLayer = Layer.mock(PortScanner.PortDiscovery)({
         trackAgent: () => () => undefined,
         hasAgentServerForThreads: (threadIds) =>

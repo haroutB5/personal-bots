@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - the fixture needs a real directory for statfs.
 import * as NodeOS from "node:os";
 
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";

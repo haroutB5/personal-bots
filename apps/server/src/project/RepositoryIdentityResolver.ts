@@ -13,6 +13,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -265,7 +266,10 @@ class RepositoryIdentityCacheKey extends Data.Class<{
   readonly isBare: boolean;
 }> {}
 
-class GitRootUnavailable extends Data.TaggedError("GitRootUnavailable") {}
+class GitRootUnavailable extends Schema.TaggedError<GitRootUnavailable>()(
+  "GitRootUnavailable",
+  {},
+) {}
 
 const GIT_NOT_A_REPOSITORY_EXIT_CODE = 128;
 const gitEnv = (platform: NodeJS.Platform): NodeJS.ProcessEnv => ({

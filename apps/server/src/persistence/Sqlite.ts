@@ -1,5 +1,7 @@
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
@@ -94,6 +96,14 @@ const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")
   yield* runMigrations();
 }, Effect.scoped);
 
+// Unset or unreadable settings fall back to each flag's default.
+const readEnv = (name: string) =>
+  Config.String(name).pipe(
+    Config.option,
+    Effect.map(Option.getOrUndefined),
+    Effect.orElseSucceed(() => undefined),
+  );
+
 const layerSetup = <E = never, R = never>(
   dbPath?: string,
   migrate?: Effect.Effect<unknown, E, R>,
@@ -111,17 +121,16 @@ const layerSetup = <E = never, R = never>(
       }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
       if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
       yield* sql`PRAGMA journal_mode = WAL;`;
+      const synchronousEnv = yield* readEnv("T3CODE_SQLITE_SYNCHRONOUS");
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
       // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.
-      yield* sql.unsafe(
-        `PRAGMA synchronous = ${sqliteSynchronousFromEnv(process.env.T3CODE_SQLITE_SYNCHRONOUS)};`,
-      );
+      yield* sql.unsafe(`PRAGMA synchronous = ${sqliteSynchronousFromEnv(synchronousEnv)};`);
       // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
       yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
       // Keep statement journals and sort spills off the disk.
       // Large statements and open savepoints can increase peak memory use.
       yield* sql`PRAGMA temp_store = MEMORY;`;
-      const cacheMb = sqliteCacheMbFromEnv(process.env.T3CODE_SQLITE_CACHE_MB);
+      const cacheMb = sqliteCacheMbFromEnv(yield* readEnv("T3CODE_SQLITE_CACHE_MB"));
       if (cacheMb !== null) {
         // Negative = KiB, so the size does not depend on the page size.
         yield* sql.unsafe(`PRAGMA cache_size = -${cacheMb * 1024};`);
@@ -133,7 +142,7 @@ const layerSetup = <E = never, R = never>(
       if (latest < BUILD_MIGRATION_HEAD) yield* migrate ?? runMigrations();
       if (
         dbPath !== undefined &&
-        sqliteCheckpointWorkerEnabled(process.env.T3CODE_SQLITE_CHECKPOINT_WORKER)
+        sqliteCheckpointWorkerEnabled(yield* readEnv("T3CODE_SQLITE_CHECKPOINT_WORKER"))
       ) {
         const restore = sql`PRAGMA wal_autocheckpoint = 1000`.pipe(
           Effect.tap(() =>
@@ -145,20 +154,21 @@ const layerSetup = <E = never, R = never>(
             Effect.logError("Failed to restore SQLite auto-checkpoints", cause),
           ),
         );
+        const runFork = Effect.runForkWith(yield* Effect.context<never>());
         const checkpoint = yield* Effect.acquireRelease(
           Effect.promise(() =>
             startSqliteCheckpointWorker({
               filename: dbPath,
-              synchronous: sqliteSynchronousFromEnv(process.env.T3CODE_SQLITE_SYNCHRONOUS),
+              synchronous: sqliteSynchronousFromEnv(synchronousEnv),
               onFailure: () => {
-                Effect.runFork(restore);
+                runFork(restore);
               },
               onWarning: (message) => {
-                Effect.runFork(Effect.logWarning(message));
+                runFork(Effect.logWarning(message));
               },
               onCheckpoint: (result) => {
                 if (result.ms >= 1000)
-                  Effect.runFork(Effect.logWarning("SQLite background checkpoint", result));
+                  runFork(Effect.logWarning("SQLite background checkpoint", result));
               },
             }),
           ),
@@ -187,7 +197,7 @@ const makeLayerFromPath = <E = never, R = never>(migrate?: Effect.Effect<unknown
     yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
     // Read once at startup: one serialized worker owns the writer unless the
     // kill switch is set, and `off` restores the in-thread bridge exactly.
-    const worker = sqliteWorkerEnabled(process.env.T3CODE_SQLITE_WORKER);
+    const worker = sqliteWorkerEnabled(yield* readEnv("T3CODE_SQLITE_WORKER"));
     yield* Effect.logInfo(
       `SQLite connection mode: ${worker ? "worker" : "inline"} (${path.basename(dbPath)})`,
     );

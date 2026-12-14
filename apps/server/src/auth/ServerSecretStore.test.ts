@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the lock tests inspect real files in the store folder.
+// oxlint-disable effecttsgo/node-builtin-import -- the lock tests inspect real files in the store folder.
 import * as NodeFS from "node:fs";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";

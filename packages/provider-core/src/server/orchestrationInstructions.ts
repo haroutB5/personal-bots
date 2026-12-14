@@ -81,11 +81,9 @@ export const t3OrchestrationInstructionsFor = (personalBot: boolean): string =>
   personalBot ? T3_CODE_PERSONAL_ORCHESTRATION_INSTRUCTIONS : T3_CODE_ORCHESTRATION_INSTRUCTIONS;
 
 /**
- * hbots hold bot-upstream-guidance: upstream's newer session guidance (Claude's
- * `send_to_user` section and the T3 Code browser section on Claude and prompt-borne
- * harnesses) reaches personal bots only when PERSONAL_BOT_UPSTREAM_GUIDANCE=on. Off by
- * default, so bots keep their 1.67.95 instructions; a later opt-in (HANDOFF-1680).
- * Desktop (non-bot) sessions always get upstream's text.
+ * hbots hold bot-upstream-guidance: upstream's newer session guidance reaches personal bots
+ * only when PERSONAL_BOT_UPSTREAM_GUIDANCE=on (off by default, HANDOFF-1680). Desktop
+ * sessions always get upstream's text.
  */
 export const personalBotUpstreamGuidanceEnabled = (): boolean =>
   process.env.PERSONAL_BOT_UPSTREAM_GUIDANCE === "on";

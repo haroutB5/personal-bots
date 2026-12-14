@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the CLI integration reads the state database it wrote.
+// oxlint-disable effecttsgo/node-builtin-import -- the CLI integration reads the state database it wrote.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

@@ -837,6 +837,7 @@ describe("AntigravityAdapterV2 flavor", () => {
         withProcess: (_stop, task) => task,
         defaultModel: Effect.undefined,
       });
+      // oxlint-disable effecttsgo/process-env-in-effect -- The flavor reads the real process environment, so the test sets and restores it.
       const previous = process.env.T3CODE_PERSONAL_MCP_DEFER;
       try {
         delete process.env.T3CODE_PERSONAL_MCP_DEFER;
@@ -850,6 +851,7 @@ describe("AntigravityAdapterV2 flavor", () => {
           process.env.T3CODE_PERSONAL_MCP_DEFER = previous;
         }
       }
+      // oxlint-enable effecttsgo/process-env-in-effect
     }).pipe(Effect.provide(layerSession)),
   );
 });

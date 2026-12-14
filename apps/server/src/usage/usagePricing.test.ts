@@ -1,6 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { cursorRateModel } from "@t3tools/provider-cursor/server/accountUsage";
 import { parseDeepSeekRecord } from "@t3tools/provider-deepseek/server/usage";
 import type { UsageProviderKind } from "@t3tools/contracts";
 import type { UsageSpeed } from "@t3tools/provider-core/server/usage";

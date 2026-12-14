@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the maintenance script against real child processes and a real temp folder.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { describe, it, assert } from "@effect/vitest";

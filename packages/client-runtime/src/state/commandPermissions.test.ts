@@ -14,7 +14,6 @@ import {
   AuthTerminalOperateScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
-  AuthRelayReadScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   ThreadId,
@@ -31,7 +30,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { EnvironmentRegistry } from "../connection/registry.ts";
-import { createCommandPermissions, KnownSessionGrants } from "./commandPermissions.ts";
+import { createCommandPermissions } from "./commandPermissions.ts";
 import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connection/model.ts";
 import { createPeerLinkEnvironmentAtoms } from "./peerLinks.ts";
 

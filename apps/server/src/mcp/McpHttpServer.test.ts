@@ -2702,6 +2702,7 @@ it("personal-bot deferred tools/list significantly reduces tool count and JSON b
   const eagerBytes = Buffer.byteLength(JSON.stringify(eagerTools), "utf8");
   const deferredBytes = Buffer.byteLength(JSON.stringify(deferredTools), "utf8");
   if (process.env.HBOTS_PRINT_DEFER_STATS === "1") {
+    // oxlint-disable-next-line effecttsgo/global-console -- Opt-in stats printout for a manual run (HBOTS_PRINT_DEFER_STATS), not test output.
     console.log(
       "PERSONAL_BOT_DEFER_STATS",
       JSON.stringify({

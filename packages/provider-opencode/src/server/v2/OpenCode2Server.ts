@@ -212,7 +212,9 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
           Effect.flatMap(use),
         );
       }),
-      withBotConnection: () => refuseBotOnExternalServer,
+      withBotConnection: Effect.fn("OpenCode2Server.withBotConnection")(
+        () => refuseBotOnExternalServer,
+      ),
       forget: Effect.sync(() => {
         latest = undefined;
       }),
@@ -259,8 +261,9 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     const botOwner = yield* OpenCodeServerOwner.make({
       binaryPath: input.binaryPath,
       directory: input.directory,
-      environment: Effect.map(input.disableBackgroundCompaction ?? Effect.succeed(false), (disable) =>
-        serverEnvironment(environment, botPassword, disable),
+      environment: Effect.map(
+        input.disableBackgroundCompaction ?? Effect.succeed(false),
+        (disable) => serverEnvironment(environment, botPassword, disable),
       ),
       verify: (url) =>
         connectTo(url, botPassword, false).pipe(Effect.map((connection) => connection.version)),

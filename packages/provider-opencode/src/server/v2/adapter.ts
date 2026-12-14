@@ -479,11 +479,9 @@ const userMcpServerPrefix = Effect.fn("userMcpServerPrefix")(function* (threadId
 });
 
 /**
- * The rules that keep T3's MCP servers to their own thread, after the mode's:
- * the last matching rule wins, so every thread's T3 server is denied and then
- * this thread's own is allowed again, in every mode. A subagent's session
- * inherits the thread's. hbots: `extraMcpNames` are the personal external MCP
- * servers (extraMcpServers) the thread may call, allowed as `<name>_*`.
+ * Rules keeping T3's MCP servers to their own thread, after the mode's: the last match wins,
+ * so every T3 server is denied and this thread's own allowed again. hbots: `extraMcpNames`
+ * are the personal external MCP servers the thread may call, allowed as `<name>_*`.
  */
 export const mcpRules = (
   mcpServerName: string | null,

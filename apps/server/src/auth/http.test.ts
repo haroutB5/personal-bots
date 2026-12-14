@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- DPoP test proofs need Node's key signing.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- DPoP test proofs need Node's key signing.
 import * as NodeCrypto from "node:crypto";
 
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
@@ -339,9 +339,9 @@ it.effect("renews direct sessions over HTTP and refuses fixed, cookie or revoked
       (environment) =>
         Effect.gen(function* () {
           const call = (request: Request) =>
-            Effect.tryPromise(() => environment.handler(request, requestContext));
+            Effect.promise(() => environment.handler(request, requestContext));
           const readJson = <T>(response: Response) =>
-            Effect.tryPromise(() => response.json() as Promise<T>);
+            Effect.promise(() => response.json() as Promise<T>);
           const nowSeconds = () =>
             Clock.currentTimeMillis.pipe(Effect.map((millis) => Math.floor(millis / 1_000)));
 
@@ -566,9 +566,9 @@ it.effect("revokes only the calling session and every token renewed from it", ()
       (environment) =>
         Effect.gen(function* () {
           const call = (request: Request) =>
-            Effect.tryPromise(() => environment.handler(request, requestContext));
+            Effect.promise(() => environment.handler(request, requestContext));
           const readJson = <T>(response: Response) =>
-            Effect.tryPromise(() => response.json() as Promise<T>);
+            Effect.promise(() => response.json() as Promise<T>);
           const nowSeconds = () =>
             Clock.currentTimeMillis.pipe(Effect.map((millis) => Math.floor(millis / 1_000)));
 
@@ -750,9 +750,9 @@ it.effect("requires a key for a phone exchange and keeps the refused link spenda
       (environment) =>
         Effect.gen(function* () {
           const call = (request: Request) =>
-            Effect.tryPromise(() => environment.handler(request, requestContext));
+            Effect.promise(() => environment.handler(request, requestContext));
           const readJson = <T>(response: Response) =>
-            Effect.tryPromise(() => response.json() as Promise<T>);
+            Effect.promise(() => response.json() as Promise<T>);
           const nowSeconds = () =>
             Clock.currentTimeMillis.pipe(Effect.map((millis) => Math.floor(millis / 1_000)));
 
@@ -824,9 +824,9 @@ it.effect("signing out deletes that session's phone push tokens and no other ses
       (environment) =>
         Effect.gen(function* () {
           const call = (request: Request) =>
-            Effect.tryPromise(() => environment.handler(request, requestContext));
+            Effect.promise(() => environment.handler(request, requestContext));
           const readJson = <T>(response: Response) =>
-            Effect.tryPromise(() => response.json() as Promise<T>);
+            Effect.promise(() => response.json() as Promise<T>);
           const owner = yield* call(
             postJson("/api/auth/browser-session", { credential: DEV_TOKEN }),
           );

@@ -226,7 +226,7 @@ export const PROVIDER_DISPLAY_NAMES: Partial<Record<ProviderDriverKind, string>>
   [ProviderDriverKind.make("antigravity")]: "Antigravity",
   [CODEX_DRIVER_KIND]: "Codex",
   [CLAUDE_DRIVER_KIND]: "Claude",
-  // hbots hold grok-build-labels: upstream #46363 labels the cursor driver "Grok Build" and grok "Grok Build (legacy ACP)".
+  // hbots hold grok-build-labels: upstream labels the cursor driver "Grok Build" and grok "Grok Build (legacy ACP)".
   [CURSOR_DRIVER_KIND]: "Cursor",
   [ProviderDriverKind.make("deepseek")]: "DeepSeek",
   [GROK_DRIVER_KIND]: "Grok",

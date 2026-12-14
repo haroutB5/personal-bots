@@ -44,7 +44,7 @@ export interface PersonalEngineHarness {
 
 export const makePersonalEngineHarness = (): PersonalEngineHarness => ({ dispatched: [] });
 
-const nowIso = () => DateTime.formatIso(DateTime.makeUnsafe(Date.now()));
+const nowIso = () => DateTime.formatIso(DateTime.nowUnsafe());
 
 const threadPayload = (thread: OrchestrationV2AppThread) => JSON.stringify(thread);
 

@@ -101,6 +101,7 @@ const fastDeepSeekPricing = process.env.T3CODE_DEEPSEEK_PRICING_FAST !== "off";
 /** Peak is 01:00-04:00 and 06:00-10:00 UTC on weekdays; weekends and unreadable times are off-peak. */
 function isDeepSeekPeakTime(timestampMs: number): boolean {
   if (fastDeepSeekPricing) return deepSeekPeakWindowEndMs(timestampMs) !== null;
+  // oxlint-disable-next-line effecttsgo/global-date -- UTC weekday and hour read straight from the epoch value; a DateTime round trip adds nothing.
   const at = new Date(timestampMs);
   if (!Number.isFinite(at.getTime())) return false;
   const day = at.getUTCDay();

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - the profile-reset test seeds a throwaway profile folder on disk.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -450,6 +449,7 @@ interface TaskHarness {
 }
 
 const taskServiceLayer = (harness: TaskHarness) =>
+  // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Personal browser has no Story harness yet; migrate when this suite moves to Story.
   Layer.mock(PersonalTaskService.PersonalTaskService)({
     rootTaskIdForThread: (thread) =>
       Effect.succeed(
@@ -609,10 +609,12 @@ const AWAIT_CONDITION_MS = 10_000;
  */
 const awaitCondition = <R>(check: Effect.Effect<boolean, never, R>) =>
   Effect.gen(function* () {
+    // oxlint-disable-next-line effecttsgo/global-date-in-effect -- The restore runs on real wall time; a test clock would never reach the deadline.
     const deadline = Date.now() + AWAIT_CONDITION_MS;
     do {
       if (yield* check) return;
       yield* Effect.yieldNow;
+      // oxlint-disable-next-line effecttsgo/global-date-in-effect -- Same wall-time deadline as above.
     } while (Date.now() < deadline);
     return yield* Effect.die(new Error("condition never became true"));
   });
@@ -2259,7 +2261,7 @@ describe("PersonalBrowser", () => {
           if (step._tag === "Send") items.push(step.frame);
           else if (step._tag === "Wait") {
             // Real time: the flow paces by the wall clock, which the TestClock cannot move.
-            // @effect-diagnostics-next-line globalTimers:off
+            // oxlint-disable-next-line effecttsgo/global-timers -- Real wall-clock delay in a test that runs outside the Effect clock.
             yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, step.ms)));
           }
         }
@@ -2346,7 +2348,7 @@ describe("PersonalBrowser", () => {
       const sharpJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x53]);
       const settle = Effect.promise(
         () =>
-          // @effect-diagnostics-next-line globalTimers:off
+          // oxlint-disable-next-line effecttsgo/global-timers -- Real wall-clock delay in a test that runs outside the Effect clock.
           new Promise<void>((resolve) => setTimeout(resolve, 450)),
       );
       const isFrame = (item: Uint8Array | string) => item instanceof Uint8Array;
@@ -2392,7 +2394,7 @@ describe("PersonalBrowser", () => {
                 yield* browser.handleViewerMessage(viewer, wheel);
                 yield* Effect.promise(
                   () =>
-                    // @effect-diagnostics-next-line globalTimers:off
+                    // oxlint-disable-next-line effecttsgo/global-timers -- Real wall-clock delay in a test that runs outside the Effect clock.
                     new Promise<void>((resolve) => setTimeout(resolve, 20)),
                 );
               }
@@ -2547,7 +2549,7 @@ describe("PersonalBrowser", () => {
     const until = (check: () => boolean) =>
       Effect.promise(async () => {
         for (let turn = 0; turn < 100 && !check(); turn++) {
-          // @effect-diagnostics-next-line globalTimers:off
+          // oxlint-disable-next-line effecttsgo/global-timers -- Real wall-clock delay in a test that runs outside the Effect clock.
           await new Promise<void>((resolve) => setTimeout(resolve, 10));
         }
       });
@@ -2804,7 +2806,7 @@ describe("PersonalBrowser", () => {
           yield* until(() => looked);
           // A line that was going to be written would be written within this wait.
           yield* Effect.promise(async () => {
-            // @effect-diagnostics-next-line globalTimers:off
+            // oxlint-disable-next-line effecttsgo/global-timers -- Real wall-clock delay in a test that runs outside the Effect clock.
             await new Promise<void>((resolve) => setTimeout(resolve, 60));
           });
         }),
@@ -3106,7 +3108,7 @@ describe("PersonalBrowser", () => {
   describe("adaptive JPEG while the phone scrolls", () => {
     const wheel = '{"_tag":"Wheel","x":12,"y":34,"deltaX":0,"deltaY":56}';
     const pause = (ms: number) =>
-      // @effect-diagnostics-next-line globalTimers:off
+      // oxlint-disable-next-line effecttsgo/global-timers -- Real wall-clock delay in a test that runs outside the Effect clock.
       Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
     const scroll = (steps: number, extra?: { readonly adaptiveJpeg?: boolean }) => {
@@ -3263,7 +3265,7 @@ describe("PersonalBrowser", () => {
       page.mouseWheelAt = async (_x, _y, _dx, dy) => {
         seen.target += dy;
         const target = seen.target;
-        // @effect-diagnostics-next-line globalTimers:off
+        // oxlint-disable-next-line effecttsgo/global-timers -- Real wall-clock delay in a test that runs outside the Effect clock.
         setTimeout(() => {
           seen.applied = target;
         }, lagMs);
@@ -3276,7 +3278,7 @@ describe("PersonalBrowser", () => {
         seen.settleCalls += 1;
         // The in-page wait: returns once the offset has caught up.
         while (seen.applied !== seen.target) {
-          // @effect-diagnostics-next-line globalTimers:off
+          // oxlint-disable-next-line effecttsgo/global-timers -- Real wall-clock delay in a test that runs outside the Effect clock.
           await new Promise((resolve) => setTimeout(resolve, 5));
         }
         return 45;
@@ -3532,7 +3534,7 @@ describe("PersonalBrowser", () => {
   describe("viewer flow control", () => {
     // Real time: the flow paces by the wall clock, which the TestClock cannot move.
     const later = (ms: number) =>
-      // @effect-diagnostics-next-line globalTimers:off
+      // oxlint-disable-next-line effecttsgo/global-timers -- Real wall-clock delay in a test that runs outside the Effect clock.
       Effect.promise(() => new Promise((resolve) => setTimeout(resolve, ms)));
 
     it.effect("keeps every control message while frames flood a stalled phone", () => {
@@ -3767,7 +3769,7 @@ describe("PersonalBrowser", () => {
         expect(queued.message).toBe(QUEUED_HELP_NOTE);
       });
     const later = (ms: number) =>
-      // @effect-diagnostics-next-line globalTimers:off
+      // oxlint-disable-next-line effecttsgo/global-timers -- Real wall-clock delay in a test that runs outside the Effect clock.
       Effect.promise(() => new Promise((resolve) => setTimeout(resolve, ms)));
 
     it.effect(
@@ -5535,6 +5537,7 @@ describe("preview automation host composition", () => {
         }),
       ),
       Layer.provideMerge(
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Personal browser has no Story harness yet; migrate when this suite moves to Story.
         Layer.mock(ServerEnvironment.ServerEnvironment)({
           getEnvironmentId: Effect.succeed(environmentId),
           getDescriptor: Effect.succeed({
@@ -5689,7 +5692,7 @@ describe("preview automation host composition", () => {
         yield* browser.status("session-1");
         const error = yield* browser
           .handleAutomationRequest(request("click", { locator: "text=Delete" }))
-          .pipe(Effect.flip);
+          .pipe(Effect.asVoid, Effect.flip);
         expect(error.message).toBe("No open browser tab for this thread. Call preview_open first.");
         expect(mail.closed).toBe(false);
         expect(mail.gotos).toEqual([]);
@@ -5831,7 +5834,7 @@ describe("preview automation host composition", () => {
           const browser = yield* PersonalBrowser.PersonalBrowser;
           const error = yield* browser
             .handleAutomationRequest(request("navigate", { url: "example.com" }))
-            .pipe(Effect.flip);
+            .pipe(Effect.asVoid, Effect.flip);
           expect(error.message).toBe(sharedAttachSentence(reason));
           expect(fake.state.attaches).toBe(1);
           expect(fake.state.launches).toBe(0);
@@ -5879,7 +5882,7 @@ describe("preview automation host composition", () => {
         );
         const scripted = yield* browser
           .handleAutomationRequest(request("evaluate", { expression: "1 + 1" }))
-          .pipe(Effect.flip);
+          .pipe(Effect.asVoid, Effect.flip);
         expect(scripted.message).toContain("Page scripts are disabled");
         expect(loaded).toEqual(["shared"]);
       }).pipe(
@@ -5935,7 +5938,7 @@ describe("preview automation host composition", () => {
         const browser = yield* PersonalBrowser.PersonalBrowser;
         const error = yield* browser
           .handleAutomationRequest(request("navigate", { url: "example.com" }))
-          .pipe(Effect.flip);
+          .pipe(Effect.asVoid, Effect.flip);
         expect(error.message).toBe(
           `This browser folder was imported from a real browser and must not be launched by hbots: ${profileDir} holds hbots-import.json. Use the shared browser setting, or point hbots at a different folder.`,
         );

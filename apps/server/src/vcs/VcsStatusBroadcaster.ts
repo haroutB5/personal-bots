@@ -1547,8 +1547,6 @@ export const make = Effect.gen(function* () {
         );
         if (input.includeRemote !== false) yield* acquireBranchChangesDemand(cwd);
         const subscription = yield* PubSub.subscribe(changesPubSub);
-        // Every change published after the subscription follows the snapshot, as before.
-        const sinceRevision = statusRevision;
         // Watch before reading so a checkout in between still publishes.
         yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
         // Nothing reconciled index or worktree edits while no subscriber was open, so totals
