@@ -1656,7 +1656,9 @@ describe("UsageService", () => {
     }),
   );
 
-  it.effect("asks before reading an enabled instance's history and reads it once allowed", () =>
+  // hbots hold provider-usage-access: an agent with no usageAccess setting is read without asking;
+  // only an explicit "denied" stops it (upstream asks first).
+  it.effect("reads an enabled instance's history unless its usage access is denied", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;
       yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
@@ -1678,17 +1680,9 @@ describe("UsageService", () => {
         // layerService grants every initial instance, so the grant is withdrawn here.
         yield* setClaude({ ...claude, enabled: true });
         const service = yield* UsageService.make;
-        const asked = yield* service.readSummary(WINDOW);
-        assert.isFalse(asked.buckets.some((bucket) => bucket.provider === "claude"));
-        assert.isFalse(asked.sources.some((source) => source.fingerprint.provider === "claude"));
-        assert.deepStrictEqual(asked.accessRequests, [
-          {
-            instanceId: ProviderInstanceId.make("claudeAgent"),
-            driver: ProviderDriverKind.make("claudeAgent"),
-            provider: "claude",
-            paths: [NodePath.join(home, "claude", "projects")],
-          },
-        ]);
+        const unset = yield* service.readSummary(WINDOW);
+        assert.strictEqual(totalOutputTokens(unset), 5);
+        assert.deepStrictEqual(unset.accessRequests, []);
 
         yield* setClaude({ ...claude, enabled: true, usageAccess: "allowed" });
         const allowed = yield* service.readSummary(WINDOW);

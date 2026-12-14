@@ -2613,6 +2613,7 @@ it.effect("refuses t3_background_wait to a bot whose session does not list it, w
               (line) =>
                 JSON.parse(line.replace(/^data: /u, "")) as {
                   id?: number;
+                  error?: { message?: string };
                   result?: {
                     isError?: boolean;
                     content?: ReadonlyArray<{ text?: string }>;
@@ -2621,6 +2622,11 @@ it.effect("refuses t3_background_wait to a bot whose session does not list it, w
                 },
             )
             .find((entry) => entry.id === 2);
+          // Upstream's MCP server registers only the tools a session lists, so a direct call
+          // to an unlisted tool is a JSON-RPC error before any handler runs.
+          if (message?.error !== undefined) {
+            return { isError: true, body: { rpcError: message.error.message } };
+          }
           const result = message?.result;
           return {
             isError: result?.isError === true,
@@ -2630,15 +2636,11 @@ it.effect("refuses t3_background_wait to a bot whose session does not list it, w
                 : result?.structuredContent,
           };
         });
-      const refused = {
-        isError: true,
-        body: expect.objectContaining({
-          code: "capability_denied",
-          message: "Tool 't3_background_wait' is not available to this bot.",
-        }),
-      };
       const args = { taskIds: ["task-1"] };
-      expect(yield* call("codexBot", "t3_background_wait", args)).toEqual(refused);
+      expect(yield* call("codexBot", "t3_background_wait", args)).toEqual({
+        isError: true,
+        body: { rpcError: "Tool 't3_background_wait' not found" },
+      });
       expect(
         yield* call("codexBot", "tool_call", { name: "t3_background_wait", arguments: args }),
       ).toEqual({
@@ -2649,16 +2651,17 @@ it.effect("refuses t3_background_wait to a bot whose session does not list it, w
         }),
       });
       expect(waited).toEqual([]);
-      // A bot with the capability (Claude), and a thread that is no bot, reach the wait.
+      // A bot with the capability (Claude) reaches the wait. Upstream hides the tool from any
+      // thread without the capability, so a Codex thread that is no bot gets it no longer.
       expect(yield* call("claudeBot", "t3_background_wait", args)).toEqual({
         isError: false,
         body: { matched: ["task-1"], unmatched: [] },
       });
       expect(yield* call("codexThread", "t3_background_wait", args)).toEqual({
-        isError: false,
-        body: { matched: ["task-1"], unmatched: [] },
+        isError: true,
+        body: { rpcError: "Tool 't3_background_wait' not found" },
       });
-      expect(waited).toEqual(["thread-claudeBot", "thread-codexThread"]);
+      expect(waited).toEqual(["thread-claudeBot"]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

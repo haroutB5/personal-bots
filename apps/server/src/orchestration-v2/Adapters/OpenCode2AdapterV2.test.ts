@@ -3209,6 +3209,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         [
           ...reqData("session.get", { sessionID: OTHER }, sessionInfo({ id: OTHER })),
           ...openRequests([], [], OTHER),
+          // Another app thread has its own T3 tool namespace, so upstream re-scopes that
+          // session's tool permissions when it opens, before either turn is sent.
+          ...req("session.update", { sessionID: OTHER, permissions: "<any>" }),
           ...promptSeq("<any>", "msg_recorded_turn_a", SESSION),
           ...req("session.instructions.entry.put", {
             sessionID: OTHER,
