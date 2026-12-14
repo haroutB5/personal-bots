@@ -1071,7 +1071,8 @@ const typeKeys = async (page: Page, text: string, timeoutMs: number, deadline: n
           detail: { timeoutMs, reason },
         });
       }
-      if (index % 2 === 1) await page.keyboard.insertText(piece);
+      // hbots hold: Chromium 148 (playwright-core 1.60) keeps a typed CR in a textarea; newer ones drop it.
+      if (index % 2 === 1) await page.keyboard.insertText(piece.replace(/\r\n?/gu, "\n"));
       else await page.keyboard.type(piece);
       typed += piece.length;
     }

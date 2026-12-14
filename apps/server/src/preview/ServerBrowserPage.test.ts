@@ -613,6 +613,8 @@ describe("recording encoder cursor", () => {
     }
     const sandbox = NodeVM.createContext({
       Uint8Array,
+      // hbots hold: the encoder falls back to atob where Uint8Array.fromBase64 is missing (Node 24).
+      atob,
       Blob,
       Promise,
       Math,
