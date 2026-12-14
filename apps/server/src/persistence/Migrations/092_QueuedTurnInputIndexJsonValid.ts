@@ -5,9 +5,11 @@ export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
   // Databases that ran migration 86 before its json_valid guard reject malformed user messages.
-  yield* sql`DROP INDEX IF EXISTS orchestration_v2_projection_turn_items_queued_input_idx`;
+  // hbots hold rollback-index-names: upstream rebuilds the old name, which 1.67.95 forces with
+  // INDEXED BY on a read without json_valid ("no query solution" after a rollback). Keep it and
+  // build the guarded index under its own name, which ProjectionStore forces.
   yield* sql`
-    CREATE INDEX orchestration_v2_projection_turn_items_queued_input_idx
+    CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_queued_input_valid_idx
     ON orchestration_v2_projection_turn_items(run_id)
     WHERE type = 'user_message'
       AND json_valid(payload_json)

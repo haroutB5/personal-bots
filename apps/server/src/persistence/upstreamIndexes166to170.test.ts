@@ -3,7 +3,10 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { DEFERRED_COMMAND_MESSAGE_CONDITION } from "../orchestration-v2/deferredCommandMessage.ts";
+import {
+  DEFERRED_COMMAND_MESSAGE_CONDITION,
+  JAVASCRIPT_TRIM_WHITESPACE,
+} from "../orchestration-v2/deferredCommandMessage.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 import { UPSTREAM_MIGRATION_IDS } from "./upstreamMigrationIds.ts";
 
@@ -109,17 +112,99 @@ it.effect(
       const later = (yield* runMigrations()).map(([id]) => id);
       assert.strictEqual(later[0], 171);
       assert.strictEqual(later.at(-1), BUILD_MIGRATION_HEAD);
-      // The read forces the deferred-command index, so its predicate must be the one it spells
-      // once every migration ran (185, upstream 107, rebuilds it with the current predicate).
-      const [deferredIndex] = yield* sql<{ readonly sql: string }>`
+      // The read forces the slash-command index, so its predicate must be the one it spells once
+      // every migration ran (185, upstream 107, builds it with the current predicate).
+      const [slashIndex] = yield* sql<{ readonly sql: string }>`
         SELECT sql FROM sqlite_master
-        WHERE name = 'orchestration_v2_projection_messages_deferred_command_idx'
+        WHERE name = 'orchestration_v2_projection_messages_slash_command_idx'
       `;
       assert.isTrue(
-        deferredIndex?.sql.trimEnd().endsWith(`WHERE ${DEFERRED_COMMAND_MESSAGE_CONDITION}`),
+        slashIndex?.sql.trimEnd().endsWith(`WHERE ${DEFERRED_COMMAND_MESSAGE_CONDITION}`),
       );
 
       const integrity = yield* sql<{ readonly integrity_check: string }>`PRAGMA integrity_check`;
       assert.deepEqual(integrity, [{ integrity_check: "ok" }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+// hbots hold rollback-index-names: 1.67.95 (schema 171) forces two indexes by name that upstream
+// 092 and 107 rebuild with predicates its reads do not spell. SQLite then refuses the read ("no
+// query solution"), so 1.67.95 on a 215 database would fail its shell counts and turn starts.
+// The upstream rebuilds take their own names instead, and both releases' forced reads still plan.
+const PREVIOUS_RELEASE_TEXT = `json_extract(payload_json, '$.text')`;
+const PREVIOUS_RELEASE_DEFERRED_CONDITION = `role = 'user' AND CASE WHEN json_valid(payload_json) THEN (
+  lower(trim(${PREVIOUS_RELEASE_TEXT}, '${JAVASCRIPT_TRIM_WHITESPACE}')) = '/compact'
+  OR trim(${PREVIOUS_RELEASE_TEXT}, '${JAVASCRIPT_TRIM_WHITESPACE}') GLOB '/goal*'
+) ELSE 0 END`;
+
+it.effect("keeps the indexes 1.67.95 forces, so a rollback onto the new schema still reads", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 171 });
+    // A database 1.67.95 made: migration 154 (upstream 086) shipped without the json_valid guard.
+    yield* sql`DROP INDEX orchestration_v2_projection_turn_items_queued_input_idx`;
+    yield* sql`
+      CREATE INDEX orchestration_v2_projection_turn_items_queued_input_idx
+      ON orchestration_v2_projection_turn_items(run_id)
+      WHERE type = 'user_message' AND json_extract(payload_json, '$.inputIntent') = 'queued_turn'
+    `;
+    const before = yield* sql<{ readonly name: string; readonly sql: string }>`
+      SELECT name, sql FROM sqlite_master WHERE name IN (
+        'orchestration_v2_projection_turn_items_queued_input_idx',
+        'orchestration_v2_projection_messages_deferred_command_idx'
+      ) ORDER BY name
+    `;
+    assert.strictEqual(before.length, 2);
+    const later = (yield* runMigrations()).map(([id]) => id);
+    assert.strictEqual(later.at(-1), BUILD_MIGRATION_HEAD);
+    const after = yield* sql<{ readonly name: string; readonly sql: string }>`
+      SELECT name, sql FROM sqlite_master WHERE name IN (
+        'orchestration_v2_projection_turn_items_queued_input_idx',
+        'orchestration_v2_projection_messages_deferred_command_idx'
+      ) ORDER BY name
+    `;
+    assert.deepEqual(after, before);
+
+    const plan = (statement: string) =>
+      sql
+        .unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${statement}`)
+        .pipe(Effect.map((rows) => rows.map((row) => row.detail).join("\n")));
+    // 1.67.95's reads, as it spells them.
+    assert.include(
+      yield* plan(`
+        SELECT payload_json FROM orchestration_v2_projection_messages
+          INDEXED BY orchestration_v2_projection_messages_deferred_command_idx
+        WHERE thread_id = 'thread:a' AND ${PREVIOUS_RELEASE_DEFERRED_CONDITION}
+      `),
+      "orchestration_v2_projection_messages_deferred_command_idx",
+    );
+    assert.include(
+      yield* plan(`
+        SELECT COUNT(*) FROM orchestration_v2_projection_turn_items AS held
+          INDEXED BY orchestration_v2_projection_turn_items_queued_input_idx
+        WHERE held.run_id = 'run:a' AND held.type = 'user_message'
+          AND json_extract(held.payload_json, '$.inputIntent') = 'queued_turn'
+      `),
+      "orchestration_v2_projection_turn_items_queued_input_idx",
+    );
+    // This release's reads, on the indexes upstream 107 and 092 build.
+    assert.include(
+      yield* plan(`
+        SELECT payload_json FROM orchestration_v2_projection_messages
+          INDEXED BY orchestration_v2_projection_messages_slash_command_idx
+        WHERE thread_id = 'thread:a' AND ${DEFERRED_COMMAND_MESSAGE_CONDITION}
+      `),
+      "orchestration_v2_projection_messages_slash_command_idx",
+    );
+    assert.include(
+      yield* plan(`
+        SELECT COUNT(*) FROM orchestration_v2_projection_turn_items AS held
+          INDEXED BY orchestration_v2_projection_turn_items_queued_input_valid_idx
+        WHERE held.run_id = 'run:a' AND held.type = 'user_message'
+          AND json_valid(held.payload_json)
+          AND json_extract(held.payload_json, '$.inputIntent') = 'queued_turn'
+      `),
+      "orchestration_v2_projection_turn_items_queued_input_valid_idx",
+    );
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

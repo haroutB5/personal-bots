@@ -7124,7 +7124,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 SELECT payload_json, created_at, message_id FROM orchestration_v2_projection_messages
                   -- hbots: migration 148's (thread_id, role) index would otherwise win and read
                   -- every user message of a long thread; the partial index holds only commands.
-                  INDEXED BY orchestration_v2_projection_messages_deferred_command_idx
+                  INDEXED BY orchestration_v2_projection_messages_slash_command_idx
                 WHERE thread_id = ${threadId} AND ${sql.literal(DEFERRED_COMMAND_MESSAGE_CONDITION)}
               ) ORDER BY created_at ASC, message_id ASC
             `.pipe(Effect.flatMap(decodeRows(decodeMessagePayload, threadId)));
@@ -9435,7 +9435,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           : sql<HiddenCandidate>`
               SELECT ${candidateColumns}
               FROM orchestration_v2_projection_turn_items AS item
-                INDEXED BY orchestration_v2_projection_turn_items_queued_input_idx
+                INDEXED BY orchestration_v2_projection_turn_items_queued_input_valid_idx
               WHERE item.thread_id = ${threadId}
                 AND item.type = 'user_message' AND json_valid(item.payload_json)
                 AND json_extract(item.payload_json, '$.inputIntent') = 'queued_turn'
@@ -11361,7 +11361,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const undeliveredInputCount = sql`(
       SELECT COUNT(*)
       FROM orchestration_v2_projection_turn_items held
-        INDEXED BY orchestration_v2_projection_turn_items_queued_input_idx
+        INDEXED BY orchestration_v2_projection_turn_items_queued_input_valid_idx
       WHERE held.run_id = counts.run_key
         AND held.type = 'user_message'
         AND json_valid(held.payload_json)
