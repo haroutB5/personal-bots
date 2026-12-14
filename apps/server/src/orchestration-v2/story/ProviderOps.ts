@@ -25,6 +25,7 @@ interface OpenSessionCallView extends CallViewBase {
   readonly providerSessionId: ProviderSessionId;
   readonly model: string;
   readonly cwd: string | null;
+  readonly systemInstructions: string | undefined;
 }
 
 interface ResumeThreadCallView extends CallViewBase {

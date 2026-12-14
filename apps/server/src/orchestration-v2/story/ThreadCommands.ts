@@ -3,6 +3,7 @@ import {
   type CommandId,
   type MessageId,
   type ModelSelection,
+  type OrchestrationMessageContext,
   type OrchestrationV2Command,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Notification,
@@ -103,6 +104,7 @@ interface SendOptions {
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly deliveryIntent?: "auto" | "steer" | "restart";
   readonly freshContext?: boolean;
+  readonly context?: OrchestrationMessageContext;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly notification?: OrchestrationV2Notification;
 }
@@ -129,6 +131,7 @@ const dispatchMessage = (
   ...(options.linkedSender === undefined ? {} : { linkedSender: options.linkedSender }),
   ...(options.deliveryIntent === undefined ? {} : { deliveryIntent: options.deliveryIntent }),
   ...(options.freshContext === undefined ? {} : { freshContext: options.freshContext }),
+  ...(options.context === undefined ? {} : { context: options.context }),
   ...(options.scheduledTaskId === undefined ? {} : { scheduledTaskId: options.scheduledTaskId }),
   ...(options.notification === undefined ? {} : { notification: options.notification }),
   dispatchMode,

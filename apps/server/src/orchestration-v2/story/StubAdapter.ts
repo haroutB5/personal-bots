@@ -101,6 +101,7 @@ export const make = (input: {
           providerSessionId: session.providerSessionId,
           model: session.modelSelection.model,
           cwd: session.runtimePolicy.cwd,
+          systemInstructions: session.systemInstructions,
         });
       }
       const now = yield* DateTime.now;

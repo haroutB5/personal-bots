@@ -48,6 +48,7 @@ import * as ProviderTurnStartServiceTestkit from "../ProviderTurnStartService.te
 import * as RuntimeLayer from "../runtimeLayer.ts";
 import * as RuntimePolicy from "../RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
+import { PersonalTurnContext } from "../../personal/turnContext/PersonalTurnContext.ts";
 import * as CommandOutputRecorder from "./CommandOutputRecorder.ts";
 import {
   runOrchestratorV2Scenario,
@@ -218,6 +219,8 @@ export interface ProviderReplayLayerOptions {
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
   readonly continuationRequests?: Layer.Layer<never>;
+  /** hbots: the personal layer a bot or task chat turn reads; absent for a plain chat. */
+  readonly personalTurnContext?: PersonalTurnContext["Service"];
 }
 
 export function runOrchestratorV2ProviderReplayScenario<
@@ -400,6 +403,9 @@ export function layerWithRegistry<Error>(
           options.providerInstances ?? { getInstance: () => Effect.undefined },
         ),
         layerMcpProviderSessions,
+        options.personalTurnContext === undefined
+          ? Layer.empty
+          : Layer.succeed(PersonalTurnContext, options.personalTurnContext),
         McpSessionRegistryTestkit.layer,
         layerServerSettings,
         layerServerConfig,
