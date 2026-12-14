@@ -126,7 +126,11 @@ function prepare(sql) {
 function hasRows(statement) {
   const cached = readerCache.get(statement);
   if (cached !== undefined) return cached;
-  const value = statement.columns().length > 0;
+  // hbots hold sqlite-writer-worker: incremental_vacuum yields one zero-column row per freed
+  // page, and DatabaseStorage counts them (as upstream's in-thread client returns them).
+  const value =
+    statement.columns().length > 0 ||
+    /^\s*PRAGMA\s+incremental_vacuum\s*\(\s*[1-9]\d{0,3}\s*\)/i.test(statement.sourceSQL);
   readerCache.set(statement, value);
   return value;
 }
