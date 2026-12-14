@@ -62,6 +62,7 @@ describe("extraMcpServers provider adapter wiring", () => {
     const params = CodexAdapterV2.codexThreadRuntimeParams({
       threadId: session.threadId,
       mcpSession: session,
+      backgroundCompaction: false,
     });
     expect(params.config["mcp_servers.t3-code"]).toBeDefined();
     expect(params.config["mcp_servers.ext-executor"]).toEqual({
@@ -72,10 +73,11 @@ describe("extraMcpServers provider adapter wiring", () => {
   });
 
   it("provider-opencode mcpRules allows <name>_* for extra MCP servers", () => {
-    const rules = openCodeMcpRules("t3-code-thread-1", ["ext-executor", "ext-docs"]);
+    const rules = openCodeMcpRules("t3-code-thread-1", [], [], ["ext-executor", "ext-docs"]);
     expect(rules).toEqual([
       { action: "t3-code-*", resource: "*", effect: "deny" },
       { action: "t3-code-thread-1_*", resource: "*", effect: "allow" },
+      { action: "t3u-*", resource: "*", effect: "deny" },
       { action: "ext-executor_*", resource: "*", effect: "allow" },
       { action: "ext-docs_*", resource: "*", effect: "allow" },
     ]);
@@ -99,7 +101,7 @@ describe("extraMcpServers provider adapter wiring", () => {
       ],
     };
 
-    const withHttp = acpMcpContext(session, self, true, false);
+    const withHttp = acpMcpContext(session, self, true, false, undefined);
     expect(withHttp.httpServers).toEqual([
       {
         type: "http",
@@ -128,11 +130,11 @@ describe("extraMcpServers provider adapter wiring", () => {
       expectedExtraStdioServer,
     ]);
 
-    const withoutHttp = acpMcpContext(session, self, false, false);
+    const withoutHttp = acpMcpContext(session, self, false, false, undefined);
     expect(withoutHttp.httpServers).toEqual([]);
     expect(withoutHttp.servers).toEqual(withHttp.servers);
 
-    const withDeferredNoHttp = acpMcpContext(session, self, false, true);
+    const withDeferredNoHttp = acpMcpContext(session, self, false, "proxy", undefined);
     expect(withDeferredNoHttp.httpServers).toEqual([]);
     expect(withDeferredNoHttp.servers).toEqual([
       {
@@ -143,13 +145,13 @@ describe("extraMcpServers provider adapter wiring", () => {
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
           { name: "T3_ACP_MCP_ENDPOINT", value: "http://127.0.0.1:43123/mcp" },
           { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer thread-mcp-secret-token" },
-          { name: "T3_ACP_MCP_TOOL_EXPOSURE", value: "deferred" },
+          { name: "T3_ACP_MCP_TOOL_EXPOSURE", value: "deferred-proxy" },
         ],
       },
       expectedExtraStdioServer,
     ]);
 
-    const withDeferredAndHttp = acpMcpContext(session, self, true, true);
+    const withDeferredAndHttp = acpMcpContext(session, self, true, "proxy", undefined);
     expect(withDeferredAndHttp.servers).toEqual(withDeferredNoHttp.servers);
   });
 });

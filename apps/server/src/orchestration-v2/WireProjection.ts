@@ -1,3 +1,4 @@
+import { isIntermediateCheckpointBaseline } from "@t3tools/contracts";
 import type {
   CheckpointId,
   MessageId,
@@ -20,26 +21,31 @@ import {
 } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import {
+  commandIndicatesFailure,
   compactDynamicToolOutput,
   omitToolOutputImageData,
   toolOutputImages,
-  toolOutputIndicatesFailure,
 } from "@t3tools/shared/toolOutput";
+
+import { graphemePrefix } from "../utils/graphemePrefix.ts";
 
 // A checkpoint over vendored or generated trees can list 15k+ files; the card needs a prefix.
 const MAX_WIRE_CHECKPOINT_FILES = 200;
 const MAX_DETAIL_STRING_BYTES = 32_768;
 const MAX_DYNAMIC_VALUE_BYTES = 16_384;
 const MAX_ON_DEMAND_BYTES = 256 * 1024;
-const TRUNCATION_MARKER = "\n… output truncated for transport";
-const TRUNCATION_MARKER_BYTES = Buffer.byteLength(TRUNCATION_MARKER, "utf8");
-
-// Phone history pages (1.67.90, opt-in `compactItemBodies`, from upstream f2da69d4fd): settled
-// thoughts, subagents and checkpoints go out as short previews.
 const COMPACT_REASONING_THRESHOLD_CHARS = 240;
 const COMPACT_REASONING_PREVIEW_CHARS = 200;
 const COMPACT_SUBAGENT_PROMPT_PREVIEW_CHARS = 280;
 const COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS = 320;
+// Same link shape clients strip from subagent card text.
+const MARKDOWN_LINK = /!?\[([^\]]+)\]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)/g;
+const TRUNCATION_MARKER = "\n… output truncated for transport";
+const TRUNCATION_MARKER_BYTES = Buffer.byteLength(TRUNCATION_MARKER, "utf8");
+
+interface WireProjectionOptions {
+  readonly compactItemBodies?: boolean;
+}
 
 function isSettledTurnItemStatus(status: OrchestrationV2TurnItemStatus): boolean {
   return (
@@ -53,7 +59,6 @@ function isSettledTurnItemStatus(status: OrchestrationV2TurnItemStatus): boolean
 function compactSingleLinePreview(value: string, maxChars: number): string {
   let out = "";
   let pendingSpace = false;
-  let truncated = false;
   for (let index = 0; index < value.length; index += 1) {
     const ch = value[index]!;
     if (/\s/u.test(ch)) {
@@ -61,28 +66,13 @@ function compactSingleLinePreview(value: string, maxChars: number): string {
       continue;
     }
     if (pendingSpace) {
-      if (out.length >= maxChars) {
-        truncated = true;
-        break;
-      }
       out += " ";
       pendingSpace = false;
     }
-    if (out.length >= maxChars) {
-      truncated = true;
-      break;
-    }
     out += ch;
+    if (out.length > maxChars) break;
   }
-  if (!truncated) return out;
-  let end = Math.min(out.length, Math.max(0, maxChars - 1));
-  if (end > 0) {
-    const prev = out.charCodeAt(end - 1);
-    if (prev >= 0xd800 && prev <= 0xdbff) {
-      end -= 1;
-    }
-  }
-  return `${out.slice(0, end).trimEnd()}…`;
+  return out.length <= maxChars ? out : `${graphemePrefix(out, maxChars - 1).trimEnd()}…`;
 }
 
 // Preserve a leading `**Heading**\n` boundary so `liveThoughtLine` still extracts the heading.
@@ -147,7 +137,11 @@ function compactSettledSubagentBodies<T extends CompactableSubagent>(value: T): 
     value.result !== null &&
     value.result.length > COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS
   ) {
-    nextResult = compactSingleLinePreview(value.result, COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS);
+    // A long link destination would otherwise fill the preview and cut the text after it.
+    nextResult = compactSingleLinePreview(
+      value.result.replace(MARKDOWN_LINK, "$1"),
+      COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS,
+    );
     nextResultOmitted = true;
   }
 
@@ -172,6 +166,27 @@ function compactSubagentRecordForWire(subagent: OrchestrationV2Subagent): Orches
   return compactSettledSubagentBodies(subagent);
 }
 
+function omitCheckpointRecordFiles(
+  checkpoint: OrchestrationV2Checkpoint,
+): OrchestrationV2Checkpoint {
+  if (checkpoint.files.length === 0) return checkpoint;
+  return {
+    ...checkpoint,
+    files: [],
+    filesTotal: checkpoint.filesTotal ?? computeCheckpointFilesTotal(checkpoint.files),
+  };
+}
+
+function omitCheckpointTurnItemFiles(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  if (item.type !== "checkpoint" || item.files.length === 0) return item;
+  return {
+    ...item,
+    files: [],
+    filesTotal: item.filesTotal ?? computeCheckpointFilesTotal(item.files),
+    filesOmitted: true,
+  };
+}
+
 function compactTurnItemBodyForWire(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "reasoning": {
@@ -194,21 +209,84 @@ function compactTurnItemBodyForWire(item: OrchestrationV2TurnItem): Orchestratio
     }
     case "subagent":
       return compactSettledSubagentBodies(item);
-    case "checkpoint": {
-      if (item.files.length === 0) return item;
-      return {
-        ...item,
-        files: [],
-        filesTotal: item.filesTotal ?? computeCheckpointFilesTotal(item.files),
-        filesOmitted: true,
-      };
-    }
+    case "checkpoint":
+      return omitCheckpointTurnItemFiles(item);
     default:
       return item;
   }
 }
 
+export function omitProjectionCheckpointFilesForWire(
+  projection: OrchestrationV2ThreadProjection,
+): OrchestrationV2ThreadProjection {
+  let checkpointsChanged = false;
+  const checkpoints = projection.checkpoints.map((checkpoint) => {
+    const next = omitCheckpointRecordFiles(checkpoint);
+    if (next !== checkpoint) checkpointsChanged = true;
+    return next;
+  });
+
+  const mapped = new Map<OrchestrationV2TurnItem, OrchestrationV2TurnItem>();
+  let itemsChanged = false;
+  const once = (item: OrchestrationV2TurnItem) => {
+    let next = mapped.get(item);
+    if (next === undefined) {
+      next = omitCheckpointTurnItemFiles(item);
+      mapped.set(item, next);
+      if (next !== item) itemsChanged = true;
+    }
+    return next;
+  };
+  const visibleTurnItems = projection.visibleTurnItems.map((row) => {
+    const item = once(row.item);
+    return item === row.item ? row : { ...row, item };
+  });
+  const turnItems = projection.turnItems.map(once);
+
+  if (!checkpointsChanged && !itemsChanged) return projection;
+  return {
+    ...projection,
+    ...(checkpointsChanged ? { checkpoints } : {}),
+    ...(itemsChanged ? { turnItems, visibleTurnItems } : {}),
+  };
+}
+
 /** Keeps shared `turnItems`/`visibleTurnItems` object identity so snapshot compaction still applies. */
+export function compactProjectionItemBodiesForWire(
+  projection: OrchestrationV2ThreadProjection,
+): OrchestrationV2ThreadProjection {
+  let subagentsChanged = false;
+  const subagents = projection.subagents.map((subagent) => {
+    const next = compactSubagentRecordForWire(subagent);
+    if (next !== subagent) subagentsChanged = true;
+    return next;
+  });
+
+  const mapped = new Map<OrchestrationV2TurnItem, OrchestrationV2TurnItem>();
+  let itemsChanged = false;
+  const once = (item: OrchestrationV2TurnItem) => {
+    let next = mapped.get(item);
+    if (next === undefined) {
+      next = compactTurnItemBodyForWire(item);
+      mapped.set(item, next);
+      if (next !== item) itemsChanged = true;
+    }
+    return next;
+  };
+  const visibleTurnItems = projection.visibleTurnItems.map((row) => {
+    const item = once(row.item);
+    return item === row.item ? row : { ...row, item };
+  });
+  const turnItems = projection.turnItems.map(once);
+
+  if (!subagentsChanged && !itemsChanged) return projection;
+  return {
+    ...projection,
+    ...(subagentsChanged ? { subagents } : {}),
+    ...(itemsChanged ? { turnItems, visibleTurnItems } : {}),
+  };
+}
+
 export function compactHistoryPageForWire<
   T extends {
     readonly items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
@@ -236,6 +314,25 @@ export function compactHistoryPageForWire<
   };
 }
 
+export function compactThreadStreamItemForWire(
+  item: OrchestrationV2ThreadStreamItem,
+): OrchestrationV2ThreadStreamItem {
+  if (item.kind !== "event") return item;
+  const { event } = item;
+  switch (event.type) {
+    case "turn-item.updated": {
+      const payload = compactTurnItemBodyForWire(event.payload);
+      return payload === event.payload ? item : { ...item, event: { ...event, payload } };
+    }
+    case "subagent.updated": {
+      const payload = compactSubagentRecordForWire(event.payload);
+      return payload === event.payload ? item : { ...item, event: { ...event, payload } };
+    }
+    default:
+      return item;
+  }
+}
+
 function truncateDetail(
   value: string | undefined,
   maxBytes = MAX_DETAIL_STRING_BYTES,
@@ -249,10 +346,11 @@ function truncateDetail(
   // The marker counts toward the cap, so projecting truncated text again leaves it unchanged.
   const budget = maxBytes - TRUNCATION_MARKER_BYTES;
   // UTF-8 needs at least one byte per UTF-16 unit; encode only a potentially fitting prefix.
-  const prefix = Buffer.from(value.slice(0, budget), "utf8")
-    .subarray(0, budget)
-    .toString("utf8")
-    .replace(/\uFFFD$/u, "");
+  // Streaming without a flush drops only a split final sequence, not a literal U+FFFD.
+  const prefix = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    Buffer.from(value.slice(0, budget), "utf8").subarray(0, budget),
+    { stream: true },
+  );
   return `${prefix}${TRUNCATION_MARKER}`;
 }
 
@@ -322,26 +420,29 @@ function capCheckpointFiles<T extends CheckpointFiles>(value: T): T {
   }
   const cached = cappedCheckpointFiles.get(value);
   if (cached !== undefined) return cached as T;
-  let additions = 0;
-  let deletions = 0;
-  for (const file of value.files) {
-    additions += file.additions;
-    deletions += file.deletions;
-  }
   const capped = {
     ...value,
     files: value.files.slice(0, MAX_WIRE_CHECKPOINT_FILES),
-    filesTotal: { count: value.files.length, additions, deletions },
+    filesTotal: computeCheckpointFilesTotal(value.files),
   };
   cappedCheckpointFiles.set(value, capped);
   return capped;
+}
+
+// Older servers interpret every runless checkpoint as ordinal zero. Only advertise a
+// positive baseline to clients when this server honors its conversation boundary.
+function projectRewindCheckpoint(checkpoint: OrchestrationV2Checkpoint) {
+  const capped = capCheckpointFiles(checkpoint);
+  return isIntermediateCheckpointBaseline(capped) && !capped.conversationOnly
+    ? { ...capped, conversationOnly: true as const }
+    : capped;
 }
 
 /** Idempotent; bounded snapshots that skip `projectThreadProjectionForWire` still need it. */
 export function capProjectionCheckpointFilesForWire(
   projection: OrchestrationV2ThreadProjection,
 ): OrchestrationV2ThreadProjection {
-  const checkpoints = projection.checkpoints.map(capCheckpointFiles);
+  const checkpoints = projection.checkpoints.map(projectRewindCheckpoint);
   const turnItems = projection.turnItems.map(capCheckpointItemFiles);
   const visibleTurnItems = projection.visibleTurnItems.map((row) => {
     const item = capCheckpointItemFiles(row.item);
@@ -360,8 +461,13 @@ function capCheckpointItemFiles(item: OrchestrationV2TurnItem): OrchestrationV2T
   return item.type === "checkpoint" ? capCheckpointFiles(item) : item;
 }
 
-export function projectTurnItemForWire(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
+    case "notification": {
+      if (item.source.kind !== "command") return item;
+      const detail = truncateDetail(item.detail);
+      return detail === item.detail ? item : { ...item, detail, detailTruncated: true };
+    }
     case "checkpoint":
       return capCheckpointFiles(item);
     case "handoff": {
@@ -372,12 +478,7 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
       const { output, ...projected } = item;
       // A successful search can print "ENOENT" or "exit code 2", so output text
       // decides only when the provider reported no exit code.
-      const failed =
-        item.exitCode === undefined
-          ? item.outputIndicatesFailure === true ||
-            (output !== undefined &&
-              toolOutputIndicatesFailure(output.slice(0, MAX_DETAIL_STRING_BYTES)))
-          : item.exitCode !== 0;
+      const failed = commandIndicatesFailure(item);
       return {
         ...projected,
         ...(failed ? { outputIndicatesFailure: true } : {}),
@@ -399,7 +500,7 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
       };
     case "dynamic_tool": {
       const { output: rawOutput, ...projected } = item;
-      const output = compactDynamicToolOutput(rawOutput);
+      const output = compactDynamicToolOutput(rawOutput, item.toolName);
       return {
         ...projected,
         input: summarizeDynamicValue(item.input),
@@ -410,6 +511,14 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
     default:
       return item;
   }
+}
+
+export function projectTurnItemForWire(
+  item: OrchestrationV2TurnItem,
+  options?: WireProjectionOptions,
+): OrchestrationV2TurnItem {
+  const projected = projectTurnItemForWireBase(item);
+  return options?.compactItemBodies === true ? compactTurnItemBodyForWire(projected) : projected;
 }
 
 function hasDynamicValue(value: unknown): boolean {
@@ -464,6 +573,10 @@ function boundToolOutput(output: unknown): unknown {
 
 export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
+    case "notification":
+      return item.source.kind === "command" && item.detail !== undefined
+        ? { ...item, detail: truncateDetail(item.detail, MAX_ON_DEMAND_BYTES) ?? "" }
+        : item;
     case "command_execution":
       return {
         ...item,
@@ -476,14 +589,26 @@ export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): Orchest
         input: boundDynamicValue(item.input),
         output: boundToolOutput(item.output),
       };
-    case "subagent":
+    case "reasoning": {
+      if (item.textOmitted === undefined) return item;
+      const { textOmitted: _textOmitted, ...detail } = item;
+      return detail;
+    }
+    case "checkpoint": {
+      if (item.filesOmitted === undefined) return item;
+      const { filesOmitted: _filesOmitted, ...detail } = item;
+      return detail;
+    }
+    case "subagent": {
+      const { promptOmitted: _promptOmitted, resultOmitted: _resultOmitted, ...detail } = item;
       return {
-        ...item,
+        ...detail,
         prompt: truncateDetail(item.prompt, MAX_ON_DEMAND_BYTES) ?? "",
         progress: truncateDetail(item.progress, MAX_ON_DEMAND_BYTES),
         result:
           item.result === null ? null : (truncateDetail(item.result, MAX_ON_DEMAND_BYTES) ?? null),
       };
+    }
     case "file_change":
       return {
         ...projectTurnItemForWire(item),
@@ -507,26 +632,43 @@ export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): Orchest
 export function projectContextHandoffForWire(
   handoff: OrchestrationV2ContextHandoff,
 ): OrchestrationV2ContextHandoff {
-  const { history: _history, delivery: _delivery, ...projected } = handoff;
-  return { ...projected, summaryText: "" };
+  const { history: _history, delivery, ...projected } = handoff;
+  // Clients read the delivery status to offer a rewind the server accepts; item ids stay server-side.
+  return {
+    ...projected,
+    summaryText: "",
+    ...(delivery === undefined
+      ? {}
+      : {
+          delivery: {
+            nativeThreadId: delivery.nativeThreadId,
+            status: delivery.status,
+            itemIds: [],
+          },
+        }),
+  };
 }
 
 export function projectThreadProjectionForWire(
   projection: OrchestrationV2ThreadProjection,
+  options?: WireProjectionOptions,
 ): OrchestrationV2ThreadProjection {
   const projectedById = new Map<string, OrchestrationV2TurnItem>();
   const project = (item: OrchestrationV2TurnItem) => {
     const key = `${item.threadId}:${item.id}`;
     const existing = projectedById.get(key);
     if (existing !== undefined) return existing;
-    const projected = projectTurnItemForWire(item);
+    const projected = projectTurnItemForWire(item, options);
     projectedById.set(key, projected);
     return projected;
   };
   return {
     ...projection,
-    checkpoints: projection.checkpoints.map(capCheckpointFiles),
+    checkpoints: projection.checkpoints.map(projectRewindCheckpoint),
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
+    ...(options?.compactItemBodies === true
+      ? { subagents: projection.subagents.map(compactSubagentRecordForWire) }
+      : {}),
     turnItems: projection.turnItems.map(project),
     visibleTurnItems: projection.visibleTurnItems.map((row) => ({
       ...row,
@@ -543,7 +685,7 @@ export function projectDomainEventForWire(
     : event.type === "context-handoff.updated"
       ? { ...event, payload: projectContextHandoffForWire(event.payload) }
       : event.type === "checkpoint.captured"
-        ? { ...event, payload: capCheckpointFiles(event.payload) }
+        ? { ...event, payload: projectRewindCheckpoint(event.payload) }
         : event;
 }
 

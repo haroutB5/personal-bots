@@ -160,6 +160,7 @@ const promptsFor = (
       interactionMode: "default",
       hasT3Mcp: true,
       hasDeviceTools: kind.hasDevice,
+      hasBrowserTools: kind.hasPreview,
       personalBot: true,
     },
   });
@@ -172,7 +173,7 @@ const promptsFor = (
       .map((entry) => entry.value)
       .join("\n\n"),
     opencode: [
-      t3OrchestrationSystemPrompt(true, kind.hasDevice, true) ?? "",
+      t3OrchestrationSystemPrompt(true, kind.hasDevice, kind.hasPreview, true) ?? "",
       runtime("OpenCode"),
       persona,
     ].join("\n\n"),
@@ -181,8 +182,10 @@ const promptsFor = (
         prompt: "hi",
         hasT3Mcp: true,
         hasDeviceTools: kind.hasDevice,
+        hasBrowserTools: kind.hasPreview,
         orchestrationDelivered: false,
         deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
         personalBot: true,
       }),
       runtime("Cursor"),
@@ -199,7 +202,7 @@ const promptsFor = (
         }),
         persona,
       ),
-      t3OrchestrationSystemPrompt(true, kind.hasDevice, true) ?? "",
+      t3OrchestrationSystemPrompt(true, kind.hasDevice, kind.hasPreview, true) ?? "",
     ].join("\n\n"),
     // ACP always adds the browser section, so it is checked with the browser on.
     ...(kind.hasPreview

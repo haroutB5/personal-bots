@@ -1,8 +1,9 @@
 import {
   AuthSessionId,
-  CheckpointId,
-  CheckpointScopeId,
   type AuthEnvironmentScope,
+  CheckpointId,
+  CheckpointRef,
+  CheckpointScopeId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
@@ -19,6 +20,7 @@ import {
   OrchestrationV2ShellHttpSnapshot,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadBoundedSnapshot,
+  OrchestrationV2ThreadDetailSnapshot,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2TurnItem,
   OrchestrationV2ThreadTranscript,
@@ -32,6 +34,7 @@ import {
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
+import { restoreHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
@@ -44,6 +47,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as Etag from "effect/http/Etag";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -53,11 +57,16 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import * as OrchestrationHttp from "./http.ts";
+import { OrchestratorProjectionError } from "./Orchestrator.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import {
+  encodeThreadHistoryCursor,
+  THREAD_HISTORY_DETACH_MIN_ROWS,
+} from "./threadHistoryPaging.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 
 class TranscriptTestApi extends HttpApi.make("environment").add(
@@ -137,7 +146,10 @@ const rolledBackRun = Schema.decodeSync(OrchestrationV2Run)({
 });
 
 // Serves the orchestration HTTP routes over real stores; `allowed` gates the read scope.
-const serveOrchestrationHttp = (allowed: () => boolean) =>
+const serveOrchestrationHttp = (
+  allowed: () => boolean,
+  getThreadSnapshot?: ThreadManagementService.ThreadManagementServiceShape["getThreadSnapshot"],
+) =>
   Effect.gen(function* () {
     const runtime = ProviderReplayHarness.layerWithRegistry(
       { name: "thread-transcript" },
@@ -189,11 +201,20 @@ const serveOrchestrationHttp = (allowed: () => boolean) =>
           ),
         ),
       ),
-      Layer.provide(Layer.succeedContext(services)),
+      Layer.provide(
+        Layer.succeedContext(
+          getThreadSnapshot === undefined
+            ? services
+            : Context.add(services, ThreadManagementService.ThreadManagementService, {
+                ...Context.get(services, ThreadManagementService.ThreadManagementService),
+                getThreadSnapshot,
+              }),
+        ),
+      ),
       Layer.provide(Layer.mock(ProjectEnrichmentService)({})),
       Layer.provide(HttpPlatform.layer),
       Layer.provide(Etag.layerWeak),
-      Layer.provide(NodeServices.layer),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest)),
     );
     const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
     yield* Effect.addFinalizer(() => Effect.promise(dispose));
@@ -359,6 +380,81 @@ it.effect("exports full history with size, scope, and missing-thread checks", ()
   }),
 );
 
+const decodeThreadSnapshot = Schema.decodeUnknownSync(
+  Schema.toCodecJson(OrchestrationV2ThreadDetailSnapshot),
+);
+
+it.effect("streams the full snapshot with the endpoint's errors", () =>
+  Effect.gen(function* () {
+    const { services, eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+    yield* eventSink.write({
+      events: items.map((item) => ({
+        id: EventId.make(`create-${item.id}`),
+        type: "turn-item.updated" as const,
+        threadId: thread.id,
+        occurredAt: now,
+        payload: item,
+      })),
+    });
+    const read = (serve: typeof handler, threadId: ThreadId) =>
+      Effect.promise(() =>
+        serve(
+          new Request(`http://localhost/api/orchestration/threads/${threadId}`, {
+            headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+          }),
+        ),
+      );
+    const snapshot = yield* Context.get(
+      services,
+      ThreadManagementService.ThreadManagementService,
+    ).getThreadSnapshot(thread.id);
+
+    const response = yield* read(handler, thread.id);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/json");
+    const body = decodeThreadSnapshot(yield* Effect.promise(() => response.json()));
+    expect(body.snapshotSequence).toBe(snapshot.snapshotSequence);
+    expect(body.projection.turnItems).toHaveLength(snapshot.projection.turnItems.length);
+
+    const missing = yield* read(handler, ThreadId.make("missing"));
+    expect(missing.status).toBe(404);
+    expect(yield* Effect.promise(() => missing.json())).toMatchObject({
+      _tag: "EnvironmentResourceNotFoundError",
+      reason: "thread_not_found",
+    });
+    const failing = yield* serveOrchestrationHttp(
+      () => true,
+      (threadId) =>
+        Effect.fail(new OrchestratorProjectionError({ threadId, cause: new Error("disk I/O") })),
+    );
+    const failed = yield* read(failing.handler, thread.id);
+    expect(failed.status).toBe(500);
+    expect(yield* Effect.promise(() => failed.json())).toMatchObject({
+      _tag: "EnvironmentInternalError",
+      reason: "orchestration_thread_snapshot_failed",
+    });
+    // A projection its schema rejects is an empty 500, as a failed response encoding is.
+    const [first, ...rest] = snapshot.projection.turnItems;
+    const unencodable = yield* serveOrchestrationHttp(
+      () => true,
+      () =>
+        Effect.succeed({
+          ...snapshot,
+          projection: {
+            ...snapshot.projection,
+            turnItems: [
+              { ...first!, status: "unknown" } as unknown as OrchestrationV2TurnItem,
+              ...rest,
+            ],
+          },
+        }),
+    );
+    const rejected = yield* read(unencodable.handler, thread.id);
+    expect(rejected.status).toBe(500);
+    expect(yield* Effect.promise(() => rejected.text())).toBe("");
+  }),
+);
+
 it.effect("leaves older settled threads out of the HTTP shell only when asked", () =>
   Effect.gen(function* () {
     const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
@@ -519,6 +615,273 @@ it.effect("returns weak ETag and 304 Not Modified for unchanged bounded thread s
   }),
 );
 
+const decodeHistoryPage = Schema.decodeUnknownSync(
+  Schema.toCodecJson(OrchestrationV2ThreadHistoryPage),
+);
+
+it.effect(
+  "compacts item bodies on /bounded and /history only when opted in and serves full detail on getTurnItem",
+  () =>
+    Effect.gen(function* () {
+      const { services, eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+      const fullReasoning = "Detailed settled reasoning trace across paragraphs.\n".repeat(12);
+      const fullPrompt = "Deeply inspect all subagent findings in the repo. ".repeat(14);
+      const fullResult = "Subagent completed inspection with detailed notes. ".repeat(14);
+      const checkpointFiles = [
+        { path: "src/one.ts", kind: "modified", additions: 14, deletions: 3 },
+        { path: "src/two.ts", kind: "added", additions: 21, deletions: 0 },
+      ];
+      const oldSubagentId = NodeId.make("node:old-subagent");
+      const newSubagentId = NodeId.make("node:new-subagent");
+      const oldCheckpointId = CheckpointId.make("checkpoint:old");
+      const newCheckpointId = CheckpointId.make("checkpoint:new");
+      const scopeId = CheckpointScopeId.make("scope:http-compact");
+      const baseFields = {
+        threadId: thread.id,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        status: "completed" as const,
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      };
+      const makeSubagentRecord = (id: NodeId) => ({
+        id,
+        threadId: thread.id,
+        runId: null,
+        parentNodeId: NodeId.make("node:root"),
+        origin: "app_owned" as const,
+        createdBy: "agent" as const,
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerThreadId: null,
+        childThreadId: null,
+        nativeTaskRef: null,
+        prompt: fullPrompt,
+        title: "Audit repo",
+        model: null,
+        status: "completed" as const,
+        result: fullResult,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      });
+      const makeSubagentTurnItem = (id: string, ordinal: number, subagentId: NodeId) =>
+        ({
+          ...baseFields,
+          id: TurnItemId.make(id),
+          ordinal,
+          type: "subagent" as const,
+          subagentId,
+          origin: "app_owned" as const,
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          childThreadId: null,
+          title: "Audit repo",
+          prompt: fullPrompt,
+          result: fullResult,
+        }) satisfies OrchestrationV2TurnItem;
+      const makeCheckpointItem = (id: string, ordinal: number, checkpointId: CheckpointId) =>
+        ({
+          ...baseFields,
+          id: TurnItemId.make(id),
+          ordinal,
+          type: "checkpoint" as const,
+          checkpointId,
+          scopeId,
+          files: checkpointFiles,
+        }) satisfies OrchestrationV2TurnItem;
+      const makeReasoningItem = (
+        id: string,
+        ordinal: number,
+        running = false,
+      ): OrchestrationV2TurnItem => ({
+        ...baseFields,
+        id: TurnItemId.make(id),
+        ordinal,
+        type: "reasoning",
+        status: running ? "running" : "completed",
+        completedAt: running ? null : now,
+        text: fullReasoning,
+        streaming: running,
+      });
+      const fillerItems = Array.from({ length: 80 }, (_, index) => ({
+        ...baseFields,
+        id: TurnItemId.make(`filler-${index}`),
+        ordinal: 10 + index,
+        type: "command_execution" as const,
+        title: `Command ${index}`,
+        input: `echo ${index}`,
+        output: "ok",
+      })) satisfies ReadonlyArray<OrchestrationV2TurnItem>;
+
+      const oldReasoning = makeReasoningItem("old-reasoning", 1);
+      const oldSubagentItem = makeSubagentTurnItem("old-subagent", 2, oldSubagentId);
+      const oldCheckpointItem = makeCheckpointItem("old-checkpoint", 3, oldCheckpointId);
+      const recentReasoning = makeReasoningItem("recent-reasoning", 100);
+      const liveReasoning = makeReasoningItem("live-reasoning", 101, true);
+      const recentSubagentItem = makeSubagentTurnItem("recent-subagent", 102, newSubagentId);
+      const recentCheckpointItem = makeCheckpointItem("recent-checkpoint", 103, newCheckpointId);
+
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("subagent-old"),
+            type: "subagent.updated" as const,
+            threadId: thread.id,
+            occurredAt: now,
+            payload: makeSubagentRecord(oldSubagentId),
+          },
+          {
+            id: EventId.make("subagent-new"),
+            type: "subagent.updated" as const,
+            threadId: thread.id,
+            occurredAt: now,
+            payload: makeSubagentRecord(newSubagentId),
+          },
+          {
+            id: EventId.make("checkpoint-new"),
+            type: "checkpoint.captured" as const,
+            threadId: thread.id,
+            occurredAt: now,
+            payload: {
+              id: newCheckpointId,
+              threadId: thread.id,
+              scopeId,
+              runId: null,
+              nodeId: NodeId.make("node:root"),
+              parentCheckpointId: null,
+              ordinalWithinScope: 1,
+              appRunOrdinal: 1,
+              ref: CheckpointRef.make("refs/t3/checkpoints/new"),
+              status: "ready" as const,
+              files: checkpointFiles,
+              capturedAt: now,
+            },
+          },
+          ...[
+            oldReasoning,
+            oldSubagentItem,
+            oldCheckpointItem,
+            ...fillerItems,
+            recentReasoning,
+            liveReasoning,
+            recentSubagentItem,
+            recentCheckpointItem,
+          ].map((item) => ({
+            id: EventId.make(`item-${item.id}`),
+            type: "turn-item.updated" as const,
+            threadId: thread.id,
+            occurredAt: now,
+            payload: item,
+          })),
+        ],
+      });
+
+      const getJson = (path: string) =>
+        Effect.promise(async () => {
+          const response = await handler(
+            new Request(`http://localhost${path}`, {
+              headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+            }),
+          );
+          expect(response.status).toBe(200);
+          return response.json();
+        });
+
+      const legacyBounded = decodeBoundedThreadSnapshot(
+        yield* getJson(`/api/orchestration/threads/${thread.id}/bounded?compactTurnItems=1`),
+      );
+      const compactBounded = decodeBoundedThreadSnapshot(
+        yield* getJson(
+          `/api/orchestration/threads/${thread.id}/bounded?compactTurnItems=1&compactItemBodies=1`,
+        ),
+      );
+      const findVisible = (snapshot: typeof legacyBounded, id: TurnItemId) =>
+        snapshot.projection.visibleTurnItems.find((row) => row.item.id === id)?.item;
+
+      expect(findVisible(legacyBounded, recentReasoning.id)).toMatchObject({ text: fullReasoning });
+      expect("textOmitted" in (findVisible(legacyBounded, recentReasoning.id) ?? {})).toBe(false);
+      expect(findVisible(legacyBounded, recentSubagentItem.id)).toMatchObject({
+        prompt: fullPrompt,
+        result: fullResult,
+      });
+      expect(findVisible(legacyBounded, recentCheckpointItem.id)).toMatchObject({
+        files: checkpointFiles,
+      });
+
+      expect(findVisible(compactBounded, recentReasoning.id)).toMatchObject({ textOmitted: true });
+      expect(findVisible(compactBounded, liveReasoning.id)).toMatchObject({ text: fullReasoning });
+      expect("textOmitted" in (findVisible(compactBounded, liveReasoning.id) ?? {})).toBe(false);
+      expect(findVisible(compactBounded, recentSubagentItem.id)).toMatchObject({
+        prompt: "",
+        promptOmitted: true,
+        resultOmitted: true,
+      });
+      expect(findVisible(compactBounded, recentCheckpointItem.id)).toMatchObject({
+        files: [],
+        filesOmitted: true,
+        filesTotal: { count: 2, additions: 35, deletions: 3 },
+      });
+      expect(compactBounded.projection.checkpoints[0]?.files).toEqual(checkpointFiles);
+
+      expect(compactBounded.historyCursor).not.toBeNull();
+      const cursor = encodeURIComponent(compactBounded.historyCursor!);
+      const legacyHistory = decodeHistoryPage(
+        yield* getJson(`/api/orchestration/threads/${thread.id}/history?cursor=${cursor}`),
+      );
+      const compactHistory = decodeHistoryPage(
+        yield* getJson(
+          `/api/orchestration/threads/${thread.id}/history?cursor=${cursor}&compactItemBodies=1`,
+        ),
+      );
+      const findPageItem = (page: typeof legacyHistory, id: TurnItemId) =>
+        page.items.find((row) => row.item.id === id)?.item;
+
+      expect(findPageItem(legacyHistory, oldReasoning.id)).toMatchObject({ text: fullReasoning });
+      expect(findPageItem(compactHistory, oldReasoning.id)).toMatchObject({ textOmitted: true });
+      expect(findPageItem(compactHistory, oldSubagentItem.id)).toMatchObject({
+        prompt: "",
+        promptOmitted: true,
+        resultOmitted: true,
+      });
+      expect(findPageItem(compactHistory, oldCheckpointItem.id)).toMatchObject({
+        files: [],
+        filesOmitted: true,
+        filesTotal: { count: 2, additions: 35, deletions: 3 },
+      });
+
+      const threadManagement = Context.get(
+        services,
+        ThreadManagementService.ThreadManagementService,
+      );
+      const reasoningDetail = yield* threadManagement.getTurnItem({
+        threadId: thread.id,
+        itemId: recentReasoning.id,
+      });
+      const subagentDetail = yield* threadManagement.getTurnItem({
+        threadId: thread.id,
+        itemId: recentSubagentItem.id,
+      });
+      const checkpointDetail = yield* threadManagement.getTurnItem({
+        threadId: thread.id,
+        itemId: recentCheckpointItem.id,
+      });
+      expect(reasoningDetail.item).toMatchObject({ text: fullReasoning });
+      expect("textOmitted" in (reasoningDetail.item ?? {})).toBe(false);
+      expect(subagentDetail.item).toMatchObject({ prompt: fullPrompt, result: fullResult });
+      expect("promptOmitted" in (subagentDetail.item ?? {})).toBe(false);
+      expect("resultOmitted" in (subagentDetail.item ?? {})).toBe(false);
+      expect(checkpointDetail.item).toMatchObject({ files: checkpointFiles });
+      expect("filesOmitted" in (checkpointDetail.item ?? {})).toBe(false);
+    }),
+);
+
 const decodeRun = Schema.decodeEffect(OrchestrationV2Run);
 const decodeProviderThread = Schema.decodeEffect(OrchestrationV2ProviderThread);
 const decodeConversationMessage = Schema.decodeEffect(OrchestrationV2ConversationMessage);
@@ -526,9 +889,6 @@ const decodeSubagent = Schema.decodeEffect(OrchestrationV2Subagent);
 const decodeTurnItem = Schema.decodeUnknownEffect(OrchestrationV2TurnItem);
 const decodeBoundedSnapshot = Schema.decodeUnknownEffect(
   Schema.toCodecJson(OrchestrationV2ThreadBoundedSnapshot),
-);
-const decodeHistoryPage = Schema.decodeUnknownSync(
-  Schema.toCodecJson(OrchestrationV2ThreadHistoryPage),
 );
 
 it.effect(
@@ -971,43 +1331,527 @@ it.effect(
         expect(historySubagent.prompt).toBe(subagentRecord.prompt);
         expect(historySubagent.result).toBe(subagentRecord.result);
       }
+    }),
+);
 
-      // 1.67.90: the phone opts in to compact item bodies; the same rows come back, smaller.
-      const historyPath = `/api/orchestration/threads/${thread.id}/history?cursor=${encodeURIComponent(cursor)}&compactIds=1`;
-      const compactHistory = yield* getJson(`${historyPath}&compactItemBodies=1`);
-      const decodedCompact = decodeHistoryPage(compactHistory.json);
-      expect(decodedCompact.items.map((row) => row.sourceItemId)).toEqual(
-        decodedHistory.items.map((row) => row.sourceItemId),
+it.effect(
+  "gates turn deferral behind additive deferWork=1&deferTurns=1 for old/new client compatibility",
+  () =>
+    Effect.gen(function* () {
+      const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+      const driver = ProviderDriverKind.make("codex");
+      const runId = "run:compat-turn" as OrchestrationV2Run["id"];
+      const nodeId = "node:compat-turn" as never;
+      const promptMsgId = "msg:compat-prompt" as never;
+      const midMsgId = "msg:compat-mid" as never;
+      const finalMsgId = "msg:compat-final" as never;
+      const events: Parameters<typeof eventSink.write>[0]["events"] = [
+        {
+          id: EventId.make("compat-run"),
+          type: "run.created",
+          threadId: thread.id,
+          runId,
+          nodeId,
+          driver,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId: thread.id,
+            ordinal: 1,
+            providerInstanceId: thread.providerInstanceId,
+            modelSelection: thread.modelSelection,
+            providerThreadId: null,
+            userMessageId: promptMsgId,
+            rootNodeId: nodeId,
+            activeAttemptId: null,
+            status: "completed",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+        {
+          id: EventId.make("compat-prompt"),
+          type: "turn-item.updated",
+          threadId: thread.id,
+          runId,
+          nodeId,
+          driver,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: "item:compat:u" as never,
+            type: "user_message",
+            threadId: thread.id,
+            runId,
+            nodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: null,
+            createdBy: "user",
+            creationSource: "web",
+            messageId: promptMsgId,
+            inputIntent: "turn_start",
+            text: "Do work",
+            attachments: [],
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        },
+        ...Array.from({ length: 80 }, (_, index) => ({
+          id: EventId.make(`compat-work-a-${index}`),
+          type: "turn-item.updated" as const,
+          threadId: thread.id,
+          runId,
+          nodeId,
+          driver,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: `item:compat:wa:${index}` as never,
+            type: "command_execution" as const,
+            threadId: thread.id,
+            runId,
+            nodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2 + index,
+            status: "completed" as const,
+            title: `step ${index}`,
+            input: `echo ${index}`,
+            output: "ok",
+            exitCode: 0,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        })),
+        {
+          id: EventId.make("compat-mid-msg"),
+          type: "message.updated",
+          threadId: thread.id,
+          runId,
+          nodeId,
+          driver,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: midMsgId,
+            threadId: thread.id,
+            runId,
+            nodeId,
+            role: "assistant",
+            text: "Mid-turn progress update",
+            attachments: [],
+            streaming: false,
+            createdAt: now,
+            updatedAt: now,
+            createdBy: "agent",
+            creationSource: "web",
+          },
+        },
+        {
+          id: EventId.make("compat-mid"),
+          type: "turn-item.updated",
+          threadId: thread.id,
+          runId,
+          nodeId,
+          driver,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: "item:compat:mid" as never,
+            type: "assistant_message",
+            threadId: thread.id,
+            runId,
+            nodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 82,
+            status: "completed",
+            title: null,
+            messageId: midMsgId,
+            text: "Mid-turn progress update",
+            streaming: false,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        },
+        ...Array.from({ length: 80 }, (_, index) => ({
+          id: EventId.make(`compat-work-b-${index}`),
+          type: "turn-item.updated" as const,
+          threadId: thread.id,
+          runId,
+          nodeId,
+          driver,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: `item:compat:wb:${index}` as never,
+            type: "command_execution" as const,
+            threadId: thread.id,
+            runId,
+            nodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 83 + index,
+            status: "completed" as const,
+            title: `step b ${index}`,
+            input: `echo b ${index}`,
+            output: "ok",
+            exitCode: 0,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        })),
+        {
+          id: EventId.make("compat-final"),
+          type: "turn-item.updated",
+          threadId: thread.id,
+          runId,
+          nodeId,
+          driver,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: "item:compat:final" as never,
+            type: "assistant_message",
+            threadId: thread.id,
+            runId,
+            nodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 163,
+            status: "completed",
+            title: null,
+            messageId: finalMsgId,
+            text: "All done.",
+            streaming: false,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        },
+      ];
+      yield* eventSink.write({ events });
+
+      const bounded = (query: string) =>
+        Effect.promise(async () => {
+          const response = await handler(
+            new Request(`http://localhost/api/orchestration/threads/${thread.id}/bounded${query}`, {
+              headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+            }),
+          );
+          expect(response.status).toBe(200);
+          return (await response.json()) as {
+            readonly projection: {
+              readonly visibleTurnItems: ReadonlyArray<{
+                readonly sourceItemId: string;
+                readonly item: { readonly deferredWork?: { readonly deferredTurn?: true } };
+              }>;
+            };
+          };
+        });
+
+      // Old client (deferWork=1 only): defers work items, keeps mid-turn reply inline, no deferredTurn.
+      const workOnly = yield* bounded("?deferWork=1");
+      expect(
+        workOnly.projection.visibleTurnItems.some((r) => r.sourceItemId === "item:compat:mid"),
+      ).toBe(true);
+      const workOnlyAnchor = workOnly.projection.visibleTurnItems.find(
+        (r) => r.item.deferredWork !== undefined,
       );
-      expect(decodedCompact.nextCursor).toBe(decodedHistory.nextCursor);
-      expect(decodedCompact.hasMoreHistory).toBe(decodedHistory.hasMoreHistory);
-      expect(compactHistory.text.length).toBeLessThan(historyPage.text.length);
-      const compactSubagent = decodedCompact.items.find(
-        (row) => row.item.type === "subagent",
+      expect(workOnlyAnchor?.item.deferredWork).toBeDefined();
+      expect(workOnlyAnchor?.item.deferredWork?.deferredTurn).toBeUndefined();
+
+      // New client (deferWork=1&deferTurns=1): defers work + mid-turn reply with deferredTurn=true.
+      const turnDefer = yield* bounded("?deferWork=1&deferTurns=1");
+      expect(
+        turnDefer.projection.visibleTurnItems.some((r) => r.sourceItemId === "item:compat:mid"),
+      ).toBe(false);
+      const turnAnchor = turnDefer.projection.visibleTurnItems.find(
+        (r) => r.item.deferredWork !== undefined,
+      ) as
+        | {
+            readonly sourceItemId: string;
+            readonly item: {
+              readonly deferredWork?: { readonly cursor: string; readonly deferredTurn?: true };
+            };
+          }
+        | undefined;
+      expect(turnAnchor?.item.deferredWork?.deferredTurn).toBe(true);
+
+      // view=work&dedupeBodies=1 marks deferredTurn=true and omits duplicated assistant_message.text
+      // in page.items while preserving full text in page.messages and restoring losslessly.
+      const fetchWorkPage = (extraQuery: string) =>
+        Effect.promise(async () => {
+          const response = await handler(
+            new Request(
+              `http://localhost/api/orchestration/threads/${thread.id}/history?cursor=${encodeURIComponent(turnAnchor!.item.deferredWork!.cursor)}&view=work&throughEntryId=${encodeURIComponent(turnAnchor!.sourceItemId)}${extraQuery}`,
+              {
+                headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+              },
+            ),
+          );
+          expect(response.status).toBe(200);
+          return decodeHistoryPage(await response.json());
+        });
+      const dedupedWork = yield* fetchWorkPage("&dedupeBodies=1");
+      expect(dedupedWork.deferredTurn).toBe(true);
+      const dedupedMid = dedupedWork.items.find((r) => r.sourceItemId === "item:compat:mid")?.item;
+      expect(dedupedMid?.type === "assistant_message" && dedupedMid.text).toBe("");
+      expect(dedupedMid?.type === "assistant_message" && dedupedMid.textOmitted).toBe(true);
+      expect(dedupedWork.messages?.find((m) => m.id === midMsgId)?.text).toBe(
+        "Mid-turn progress update",
+      );
+      const restoredMid = restoreHistoryPageBodies(dedupedWork).items.find(
+        (r) => r.sourceItemId === "item:compat:mid",
       )?.item;
-      expect(compactSubagent?.type).toBe("subagent");
-      if (compactSubagent?.type === "subagent") {
-        expect(compactSubagent.title).toBe(subagentRecord.title);
-        expect(compactSubagent.prompt.length).toBeLessThanOrEqual(280);
-        expect(compactSubagent.promptOmitted).toBe(true);
-        expect(compactSubagent.result!.length).toBeLessThanOrEqual(320);
-        expect(compactSubagent.resultOmitted).toBe(true);
+      expect(restoredMid?.type === "assistant_message" && restoredMid.text).toBe(
+        "Mid-turn progress update",
+      );
+      expect(restoredMid?.type === "assistant_message" && restoredMid.textOmitted).toBeUndefined();
+      // Without dedupeBodies=1, older parsers still receive inline text on both items and messages.
+      const legacyWork = yield* fetchWorkPage("");
+      expect(legacyWork.deferredTurn).toBe(true);
+      const legacyMid = legacyWork.items.find((r) => r.sourceItemId === "item:compat:mid")?.item;
+      expect(legacyMid?.type === "assistant_message" && legacyMid.text).toBe(
+        "Mid-turn progress update",
+      );
+      expect(legacyMid?.type === "assistant_message" && legacyMid.textOmitted).toBeUndefined();
+
+      // Without deferWork=1, deferTurns=1 alone does not defer.
+      const turnsAlone = yield* bounded("?deferTurns=1");
+      expect(
+        turnsAlone.projection.visibleTurnItems.some((r) => r.item.deferredWork !== undefined),
+      ).toBe(false);
+
+      const historyCursor = encodeThreadHistoryCursor({
+        snapshotSequence: 0,
+        sourceThreadId: thread.id,
+        sourceItemId: "item:compat:final",
+        position: 162,
+        ordinal: 163,
+      });
+      const historyPage = (query: string, cursor = historyCursor) =>
+        Effect.promise(async () => {
+          const response = await handler(
+            new Request(
+              `http://localhost/api/orchestration/threads/${thread.id}/history?cursor=${encodeURIComponent(cursor)}${query}`,
+              {
+                headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+              },
+            ),
+          );
+          expect(response.status).toBe(200);
+          return (await response.json()) as {
+            readonly detached?: true;
+            readonly items: ReadonlyArray<{
+              readonly sourceItemId: string;
+              readonly item: {
+                readonly runId?: string | null;
+                readonly deferredWork?: { readonly deferredTurn?: true };
+              };
+            }>;
+          };
+        });
+
+      // Conversation history must use work-only folding even when deferTurns=1 (and detach=1) are set,
+      // because the conversation filter strips command anchors needed to expand deferred replies.
+      for (const extra of ["", "&detach=1"]) {
+        const conversation = yield* historyPage(
+          `&view=conversation&deferWork=1&deferTurns=1${extra}`,
+        );
+        expect(conversation.items.some((r) => r.sourceItemId === "item:compat:mid")).toBe(true);
+        expect(conversation.items.some((r) => r.item.deferredWork !== undefined)).toBe(false);
+
+        const activity = yield* historyPage(`&deferWork=1&deferTurns=1${extra}`);
+        expect(activity.items.some((r) => r.sourceItemId === "item:compat:mid")).toBe(false);
+        const activityAnchor = activity.items.find((r) => r.item.deferredWork !== undefined);
+        expect(activityAnchor?.item.deferredWork?.deferredTurn).toBe(true);
       }
-      const compactCheckpoint = decodedCompact.items.find(
-        (row) => row.sourceItemId === checkpointTurnItem.id,
-      )?.item;
-      expect(compactCheckpoint?.type).toBe("checkpoint");
-      if (compactCheckpoint?.type === "checkpoint") {
-        expect(compactCheckpoint.files).toEqual([]);
-        expect(compactCheckpoint.filesOmitted).toBe(true);
-        expect(compactCheckpoint.filesTotal).toEqual({ count: 10, additions: 20, deletions: 10 });
-      }
-      // Any value but "1" leaves bodies whole, and a key the server does not know is ignored:
-      // that is how a server before 1.67.90 answers the phone's new key.
-      const notOptedIn = yield* getJson(`${historyPath}&compactItemBodies=0`);
-      expect(notOptedIn.text).toBe(historyPage.text);
-      expect(decodeHistoryPage(notOptedIn.json)).toEqual(decodedHistory);
-      const unknownKey = yield* getJson(`${historyPath}&someFutureOptIn=1`);
-      expect(unknownKey.text).toBe(historyPage.text);
+
+      // Detached conversation history (throughEntryId past THREAD_HISTORY_DETACH_MIN_ROWS)
+      // must also stay work-only so intermediate replies are not dropped behind stripped anchors.
+      const tailRunId = "run:compat-detached-tail" as OrchestrationV2Run["id"];
+      const tailNodeId = "node:compat-detached-tail" as never;
+      const tailPromptMsgId = "msg:compat-detached-tail-prompt" as never;
+      const tailFinalMsgId = "msg:compat-detached-tail-final" as never;
+      const detachedGapRows = THREAD_HISTORY_DETACH_MIN_ROWS + 20;
+      const tailBaseOrdinal = 164;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("compat-detached-tail-run"),
+            type: "run.created",
+            threadId: thread.id,
+            runId: tailRunId,
+            nodeId: tailNodeId,
+            driver,
+            providerInstanceId: thread.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: tailRunId,
+              threadId: thread.id,
+              ordinal: 2,
+              providerInstanceId: thread.providerInstanceId,
+              modelSelection: thread.modelSelection,
+              providerThreadId: null,
+              userMessageId: tailPromptMsgId,
+              rootNodeId: tailNodeId,
+              activeAttemptId: null,
+              status: "completed",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: now,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+          {
+            id: EventId.make("compat-detached-tail-prompt"),
+            type: "turn-item.updated",
+            threadId: thread.id,
+            runId: tailRunId,
+            nodeId: tailNodeId,
+            driver,
+            providerInstanceId: thread.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: "item:compat:tail-u" as never,
+              type: "user_message",
+              threadId: thread.id,
+              runId: tailRunId,
+              nodeId: tailNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: tailBaseOrdinal,
+              status: "completed",
+              title: null,
+              createdBy: "user",
+              creationSource: "web",
+              messageId: tailPromptMsgId,
+              inputIntent: "turn_start",
+              text: "Later work",
+              attachments: [],
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+          ...Array.from({ length: detachedGapRows }, (_, index) => ({
+            id: EventId.make(`compat-detached-tail-w-${index}`),
+            type: "turn-item.updated" as const,
+            threadId: thread.id,
+            runId: tailRunId,
+            nodeId: tailNodeId,
+            driver,
+            providerInstanceId: thread.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: `item:compat:tail-w:${index}` as never,
+              type: "command_execution" as const,
+              threadId: thread.id,
+              runId: tailRunId,
+              nodeId: tailNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: tailBaseOrdinal + 1 + index,
+              status: "completed" as const,
+              title: `later step ${index}`,
+              input: `echo later ${index}`,
+              output: "ok",
+              exitCode: 0,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          })),
+          {
+            id: EventId.make("compat-detached-tail-final"),
+            type: "turn-item.updated",
+            threadId: thread.id,
+            runId: tailRunId,
+            nodeId: tailNodeId,
+            driver,
+            providerInstanceId: thread.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: "item:compat:tail-final" as never,
+              type: "assistant_message",
+              threadId: thread.id,
+              runId: tailRunId,
+              nodeId: tailNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: tailBaseOrdinal + 1 + detachedGapRows,
+              status: "completed",
+              title: null,
+              messageId: tailFinalMsgId,
+              text: "Later done.",
+              streaming: false,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+      const detachedCursor = encodeThreadHistoryCursor({
+        snapshotSequence: 0,
+        sourceThreadId: thread.id,
+        sourceItemId: "item:compat:tail-final",
+        position: tailBaseOrdinal + detachedGapRows,
+        ordinal: tailBaseOrdinal + 1 + detachedGapRows,
+      });
+      const detachedQuery = `&deferWork=1&deferTurns=1&detach=1&throughEntryId=${encodeURIComponent(promptMsgId)}`;
+      const detachedConversation = yield* historyPage(
+        `&view=conversation${detachedQuery}`,
+        detachedCursor,
+      );
+      expect(detachedConversation.detached).toBe(true);
+      expect(detachedConversation.items.some((r) => r.sourceItemId === "item:compat:mid")).toBe(
+        true,
+      );
+      expect(detachedConversation.items.some((r) => r.item.deferredWork !== undefined)).toBe(false);
+
+      const detachedActivity = yield* historyPage(detachedQuery, detachedCursor);
+      expect(detachedActivity.detached).toBe(true);
+      expect(detachedActivity.items.some((r) => r.sourceItemId === "item:compat:mid")).toBe(false);
+      const detachedActivityAnchor = detachedActivity.items.find(
+        (r) => r.item.runId === runId && r.item.deferredWork !== undefined,
+      );
+      expect(detachedActivityAnchor?.item.deferredWork?.deferredTurn).toBe(true);
+
+      const start = yield* historyPage(
+        "&deferWork=1&deferTurns=1&detach=1&throughStart=1",
+        detachedCursor,
+      );
+      expect(start.detached).toBe(true);
+      expect(start.items[0]?.sourceItemId).toBe("item:compat:u");
     }),
 );

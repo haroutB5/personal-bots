@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { isSvgAttachment } from "@t3tools/shared/image";
 
+import { attachmentStoragePaths, extractedTextPath } from "../attachmentPaths.ts";
 import {
   parseThreadSegmentFromAttachmentId,
   PENDING_ATTACHMENT_THREAD_SEGMENT,
@@ -49,19 +50,8 @@ export const releaseClaimedAttachments = Effect.fn("AttachmentClaims.releaseClai
     if (claimedPaths.length === 0) return;
     const fileSystem = yield* FileSystem.FileSystem;
     yield* Effect.forEach(
-      claimedPaths,
-      (path) =>
-        fileSystem
-          .remove(path)
-          .pipe(
-            Effect.ignore,
-            Effect.andThen(fileSystem.remove(`${path}.txt`, { force: true }).pipe(Effect.ignore)),
-            Effect.andThen(
-              fileSystem
-                .remove(videoFramesDir(path), { recursive: true, force: true })
-                .pipe(Effect.ignore),
-            ),
-          ),
+      claimedPaths.flatMap((path) => [...attachmentStoragePaths(path), videoFramesDir(path)]),
+      (path) => fileSystem.remove(path, { recursive: true, force: true }).pipe(Effect.ignore),
       {
         concurrency: 1,
         discard: true,
@@ -156,12 +146,13 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
             Effect.andThen(Effect.sync(() => claimedPaths.push(claim.finalPath))),
             Effect.uninterruptible,
           );
-          const sidecar = `${claim.currentPath}.txt`;
+          const sidecar = extractedTextPath(claim.currentPath);
           if (yield* fileSystem.exists(sidecar).pipe(Effect.orElseSucceed(() => false))) {
-            yield* fileSystem.copyFile(sidecar, `${claim.finalPath}.txt`).pipe(
-              Effect.andThen(Effect.sync(() => claimedPaths.push(`${claim.finalPath}.txt`))),
+            const finalSidecar = extractedTextPath(claim.finalPath);
+            yield* fileSystem.copyFile(sidecar, finalSidecar).pipe(
+              Effect.andThen(Effect.sync(() => claimedPaths.push(finalSidecar))),
               Effect.onError(() =>
-                fileSystem.remove(`${claim.finalPath}.txt`, { force: true }).pipe(Effect.ignore),
+                fileSystem.remove(finalSidecar, { force: true }).pipe(Effect.ignore),
               ),
               Effect.uninterruptible,
               Effect.ignore,

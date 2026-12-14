@@ -26,7 +26,15 @@ const fixture = (
   authError?: EnvironmentAuth.ServerAuthCredentialError | EnvironmentAuth.ServerAuthInternalError,
   upstream?: DeviceHost.DeviceHostReady["upstream"],
   upstreamResponse: () => Response = () =>
-    new Response("frame", { headers: { "set-cookie": "upstream=1" } }),
+    new Response("frame", {
+      headers: {
+        "set-cookie": "upstream=1",
+        "clear-site-data": '"*"',
+        "content-type": "text/html",
+        "content-security-policy": "script-src *",
+      },
+    }),
+  invalidated?: Promise<void>,
 ) => {
   let finalized = 0;
   let revokeWatches = 0;
@@ -62,10 +70,14 @@ const fixture = (
         }),
       ),
       Layer.provideMerge(
-        Layer.succeed(SessionStore.SessionStore, {
+        Layer.mock(SessionStore.SessionStore, {
+          cookieName: "test",
+          legacyCookieName: undefined,
           awaitInvalidation: () =>
-            Effect.sync(() => void revokeWatches++).pipe(Effect.andThen(Effect.never)),
-        } as unknown as SessionStore.SessionStore["Service"]),
+            Effect.sync(() => void revokeWatches++).pipe(
+              Effect.andThen(invalidated ? Effect.promise(() => invalidated) : Effect.never),
+            ),
+        }),
       ),
       Layer.provideMerge(
         Layer.mock(DeviceService.DeviceService)({
@@ -73,7 +85,7 @@ const fixture = (
             Effect.succeed({
               hostId: hostId ?? LOCAL_DEVICE_HOST_ID,
               nodePath: "node",
-              hub: { origin: "http://hub.test" },
+              hub: { origin: "http://hub.test", token: "hub-token" },
               devices: {
                 list: unexpectedOperation,
                 boot: () => unexpectedOperation,
@@ -126,6 +138,11 @@ describe("device hub proxy", () => {
     );
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("frame");
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.headers.get("clear-site-data")).toBeNull();
+    // Opened as a page, a hub response gets an opaque origin and no script.
+    expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(requests).toEqual(["http://hub.test/api/devices"]);
     expect(finalized()).toBe(1);
   });
@@ -147,7 +164,31 @@ describe("device hub proxy", () => {
     expect(revokeWatches()).toBe(0);
   });
 
-  it.each(["/vendor/serve-sim/helper/ws", "/vendor/serve-emu/ws"])(
+  it("stops an open HTTP stream and releases its upstream on session invalidation", async () => {
+    const invalidated = Promise.withResolvers<void>();
+    const stream = new ReadableStream<Uint8Array>({
+      start: (controller) => controller.enqueue(new Uint8Array([1])),
+    });
+    const { handler, finalized } = fixture(
+      [AuthOrchestrationReadScope],
+      false,
+      undefined,
+      undefined,
+      () => new Response(stream, { headers: { "content-type": "text/html" } }),
+      invalidated.promise,
+    );
+    const response = await handler(
+      new Request("http://t3.test/api/device-hub/vendor/serve-sim/helper/device/stream.avcc"),
+    );
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    expect(await reader.read()).toEqual({ done: false, value: new Uint8Array([1]) });
+    invalidated.resolve();
+    expect((await reader.read()).done).toBe(true);
+    expect(finalized()).toBe(1);
+  });
+
+  it.each(["/vendor/serve-sim/helper/ws"])(
     "rejects input socket %s for a read-only session",
     async (path) => {
       const { handler, requests } = fixture([AuthOrchestrationReadScope]);
@@ -167,51 +208,6 @@ describe("device hub proxy", () => {
     const response = await operator.handler(new Request(path, { method: "POST" }));
     expect(response.status).toBe(200);
     await response.text();
-  });
-
-  it("reads Android fold state but requires operate scope to change it", async () => {
-    const path = "http://t3.test/api/device-hub/vendor/serve-emu/api/fold?device=emulator-5554";
-    const reader = fixture([AuthOrchestrationReadScope]);
-    const read = await reader.handler(new Request(path));
-    expect(read.status).toBe(200);
-    await read.text();
-    expect(reader.requests).toEqual([
-      "http://hub.test/vendor/serve-emu/api/fold?device=emulator-5554",
-    ]);
-    const denied = await reader.handler(
-      new Request(path, { method: "POST", body: '{"posture":"closed"}' }),
-    );
-    expect(denied.status).toBe(403);
-    expect(reader.requests).toHaveLength(1);
-
-    const operator = fixture([AuthOrchestrationOperateScope]);
-    const changed = await operator.handler(
-      new Request(path, { method: "POST", body: '{"posture":"closed"}' }),
-    );
-    expect(changed.status).toBe(200);
-    await changed.text();
-    expect(operator.requests).toEqual([
-      "http://hub.test/vendor/serve-emu/api/fold?device=emulator-5554",
-    ]);
-  });
-
-  it("presents fold changes from an HTTPS client as same-origin hub requests", async () => {
-    const { handler, headers } = fixture([AuthOrchestrationOperateScope]);
-    const response = await handler(
-      new Request(
-        "https://relay.test/api/device-hub/vendor/serve-emu/api/fold?device=emulator-5554",
-        {
-          method: "POST",
-          headers: { origin: "https://relay.test", "x-forwarded-proto": "https" },
-          body: '{"posture":"opened"}',
-        },
-      ),
-    );
-    expect(response.status).toBe(200);
-    await response.text();
-    expect(headers).toHaveLength(1);
-    expect(headers[0]?.origin).toBe("http://hub.test");
-    expect(headers[0]).not.toHaveProperty("x-forwarded-proto");
   });
 
   it("lets a viewer negotiate a WebRTC stream with read scope", async () => {
@@ -300,7 +296,7 @@ describe("device hub proxy", () => {
     expect(requests).toEqual([]);
   });
 
-  it.each(["serve-sim", "serve-emu"])(
+  it.each(["serve-sim"])(
     "captures %s screenshots through hosts with their own stream routing",
     async (vendor) => {
       const { handler, requests, screenshots } = fixture(

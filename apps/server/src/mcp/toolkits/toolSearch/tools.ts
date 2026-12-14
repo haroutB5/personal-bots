@@ -1,6 +1,6 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolExposure from "../../McpToolExposure.ts";
@@ -22,7 +22,7 @@ const ToolSearchTool = Tool.make(McpToolExposure.TOOL_SEARCH, {
       Schema.Struct({
         name: Schema.String,
         description: Schema.String,
-        inputSchema: Schema.Unknown,
+        inputSchema: Schema.optional(Schema.Unknown),
       }),
     ),
   }),
@@ -31,8 +31,12 @@ const ToolSearchTool = Tool.make(McpToolExposure.TOOL_SEARCH, {
   dependencies: [McpInvocationContext.McpInvocationContext, McpToolExposure.McpToolExposure],
 })
   .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false);
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+// hbots hold G5a-tool-call: upstream registers tool_call by hand in McpHttpServer.ts and passes the
+// target's raw result (images included) through; hbots keeps its own toolkit tool, which wraps the
+// result and refuses targets a bot cannot list, lacks the capability for, or the read-only mode bars.
 const ToolCallTool = Tool.make(McpToolExposure.TOOL_CALL, {
   description:
     "Call any tool discovered with tool_search by name and JSON arguments. Use this fallback when your client cannot invoke newly discovered tools directly.",
@@ -49,6 +53,7 @@ const ToolCallTool = Tool.make(McpToolExposure.TOOL_CALL, {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies: [McpInvocationContext.McpInvocationContext, McpToolExposure.McpToolExposure],
-});
+})
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const ToolSearchToolkit = Toolkit.make(ToolSearchTool, ToolCallTool);

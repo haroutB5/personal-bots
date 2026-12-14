@@ -669,7 +669,7 @@ export function PersonalComposer({
         slots -= 1;
       }
       const acceptedImages = new Set(images.length > 0 ? addImages(threadRef, images) : []);
-      const acceptedFiles = new Set(files.length > 0 ? addFiles(threadRef, files) : []);
+      const acceptedFiles = new Set(files.length > 0 ? addFiles(threadRef, files).committedIds : []);
       for (const image of images) {
         if (!acceptedImages.has(image.id)) URL.revokeObjectURL(image.previewUrl);
       }

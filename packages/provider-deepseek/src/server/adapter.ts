@@ -242,12 +242,18 @@ const wrapSession = (
     ...(inner.subscribeEvents === undefined
       ? {}
       : {
-          subscribeEvents: inner.subscribeEvents.pipe(
-            Effect.map((subscription) => ({
-              ...subscription,
-              events: mapAdapterStream(subscription.events),
-            })),
-          ),
+          subscribeEvents: (accept?: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+            inner
+              .subscribeEvents!(
+                // The caller filters the events it will see: stamped as DeepSeek.
+                accept === undefined ? undefined : (event) => accept(stampDeepSeekEvent(event)),
+              )
+              .pipe(
+                Effect.map((subscription) => ({
+                  ...subscription,
+                  events: mapAdapterStream(subscription.events),
+                })),
+              ),
         }),
     ...(inner.injectHistory === undefined
       ? {}

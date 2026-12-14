@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { EnvironmentId, ProviderAuthState, ProviderInstanceId } from "@t3tools/contracts";
 import { ClipboardPaste, Copy, ExternalLink, Lock } from "lucide-react";
 
-import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
+import { namedClipboardTarget, writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 
@@ -164,7 +164,7 @@ export function SignInRedirect({
   const copyLink = async () => {
     if (url === null) return;
     try {
-      await writeTextToClipboard(url, "Sign-in link");
+      await writeTextToClipboard(url, namedClipboardTarget("Sign-in link"));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {

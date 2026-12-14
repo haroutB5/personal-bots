@@ -34,56 +34,14 @@ export class HostOperationError extends Error {
 }
 
 const MAX_VISIBLE_TEXT_LENGTH = 20_000;
-const MAX_INTERACTIVE_ELEMENTS = 200;
-const MAX_INTERACTIVE_ELEMENT_NAME_LENGTH = 200;
-
-const SNAPSHOT_SCRIPT = `(() => {
-  const selectorFor = (element) => {
-    if (element.id) return "#" + CSS.escape(element.id);
-    for (const attribute of ["data-testid", "name"]) {
-      const value = element.getAttribute(attribute);
-      if (value) return element.tagName.toLowerCase() + "[" + attribute + "=" + JSON.stringify(value) + "]";
-    }
-    const parts = [];
-    let current = element;
-    while (current && current.nodeType === Node.ELEMENT_NODE && parts.length < 8) {
-      const parent = current.parentElement;
-      const siblings = parent ? Array.from(parent.children).filter((child) => child.tagName === current.tagName) : [];
-      const base = current.tagName.toLowerCase();
-      parts.unshift(siblings.length > 1 ? base + ":nth-of-type(" + (siblings.indexOf(current) + 1) + ")" : base);
-      current = parent;
-    }
-    return parts.join(" > ");
-  };
-  const visible = (element) => {
-    const style = getComputedStyle(element);
-    const rect = element.getBoundingClientRect();
-    return style.visibility !== "hidden" && style.display !== "none" && rect.width > 0 && rect.height > 0;
-  };
-  const elements = Array.from(document.querySelectorAll("a[href],button,input,textarea,select,[role],[tabindex]"))
-    .filter(visible)
-    .slice(0, ${MAX_INTERACTIVE_ELEMENTS})
-    .map((element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        tag: element.tagName.toLowerCase(),
-        role: element.getAttribute("role"),
-        name: (element.getAttribute("aria-label") || element.innerText || element.getAttribute("name") || "").slice(0, ${MAX_INTERACTIVE_ELEMENT_NAME_LENGTH}),
-        selector: selectorFor(element),
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height
-      };
-    });
-  return {
-    url: location.href,
-    title: document.title,
-    loading: document.readyState !== "complete",
-    visibleText: (document.body?.innerText || "").slice(0, ${MAX_VISIBLE_TEXT_LENGTH}),
-    interactiveElements: elements
-  };
-})()`;
+// Upstream dropped `interactiveElements` from preview snapshots (c3fb01dc053, #40520): the
+// accessibility tree and preview_evaluate replace it, so the page no longer collects them.
+const SNAPSHOT_SCRIPT = `(() => ({
+  url: location.href,
+  title: document.title,
+  loading: document.readyState !== "complete",
+  visibleText: (document.body?.innerText || "").slice(0, ${MAX_VISIBLE_TEXT_LENGTH})
+}))()`;
 
 /** Inputs that may target an element; both fields are optional in every op schema. */
 export interface SelectorInput {
@@ -556,7 +514,7 @@ export async function captureSnapshot(
 ): Promise<PreviewAutomationSnapshot> {
   const summary = (await page.evaluate(SNAPSHOT_SCRIPT)) as Pick<
     PreviewAutomationSnapshot,
-    "url" | "title" | "loading" | "visibleText" | "interactiveElements"
+    "url" | "title" | "loading" | "visibleText"
   >;
   const [accessibilityTree, png, viewport] = await Promise.all([
     page.accessibilityTree(),

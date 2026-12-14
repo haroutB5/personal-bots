@@ -13,7 +13,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { resetCreditFailureText } from "~/features/personal/usagePresentation";
 
-import { ResetCredits, useResetCredit } from "./UsageLimits";
+import { usePersonalResetCredit as useResetCredit } from "~/features/personal/usePersonalResetCredit";
+
+import { ResetCredits } from "./UsageLimits";
 
 const state = vi.hoisted(() => ({ consume: vi.fn(), allowed: true }));
 

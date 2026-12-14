@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   DEFAULT_RUNTIME_MODE,
   MessageId,
@@ -86,7 +87,10 @@ const projectsLayer = Layer.succeed(ProjectService, {
   listShells: () => Effect.succeed([]),
 } as never);
 
-const base = Layer.mergeAll(layerEventSink, ProjectionStoreLayer).pipe(
+const base = Layer.mergeAll(
+  layerEventSink,
+  ProjectionStoreLayer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+).pipe(
   Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
 );
 
@@ -95,6 +99,7 @@ const threadsProvided = threadsLayer.pipe(Layer.provideMerge(base));
 const testLayer = PersonalEngineV2Live.pipe(
   Layer.provideMerge(threadsProvided),
   Layer.provide(projectsLayer),
+  Layer.provideMerge(NodeCrypto.layerDigest),
 );
 
 describe("v2 assistant notice", () => {

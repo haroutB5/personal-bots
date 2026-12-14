@@ -1,4 +1,5 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type { McpSchema } from "effect/ai";
@@ -98,6 +99,38 @@ const PERSONAL_BOT_HIDDEN_DESKTOP_TOOLS: ReadonlySet<string> = new Set([
   "unwatch_pull_request",
   "write_pull_request_guides",
   "read_pull_request_guide",
+  // Added by upstream after 1.67: T3 desktop IDE tools (forge issues and pull
+  // requests, workflows, theme, feedback, MCP server settings, group/handoff/
+  // import, user messages). No bot lists them, so the bot context budget holds.
+  "ci_logs",
+  "ci_rerun",
+  "comment_on_issue",
+  "create_issue",
+  "link_issue",
+  "list_issues",
+  "list_thread_issues",
+  "read_issue",
+  "set_issue_state",
+  "unlink_issue",
+  "pull_request_create",
+  "pull_request_list",
+  "pull_request_merge",
+  "pull_request_read",
+  "pull_request_respond",
+  "pull_request_review",
+  "pull_request_update",
+  "send_to_user",
+  "t3_feedback",
+  "t3_mcp_server_update",
+  "t3_mcp_servers_read",
+  "t3_submit_output",
+  "t3_theme_read",
+  "t3_theme_set",
+  "t3_thread_force_stop",
+  "t3_thread_group",
+  "t3_thread_handoff",
+  "t3_thread_import",
+  "t3_workflow",
 ]);
 
 const TEAM_LEAD_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
@@ -201,28 +234,44 @@ export const isPersonalBotDirectTool = (toolName: string, bot: McpPersonalBotSco
   (bot.isGroup && GROUP_CHAT_ONLY_MCP_TOOLS.has(toolName)) ||
   (bot.isLead && toolName === "update_project");
 
+const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...DIRECT_TOOLS, TOOL_CALL]);
+
 const MAX_RESULTS = 10;
+// Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
+const MAX_PROXY_SCHEMA_BYTES = 8_000;
 // Sessions that ended are never reported here, so keep only the newest.
 export const MAX_SESSIONS = 1024;
 
 export interface ListedTool {
   readonly name: string;
   readonly description: string;
+  readonly inputSchema?: unknown;
+}
+
+export interface SearchableTool {
+  readonly name: string;
+  readonly description: string;
   readonly inputSchema: unknown;
+  readonly isEnabled?: () => boolean;
 }
 
 export class McpToolExposure extends Context.Service<
   McpToolExposure,
   {
-    /** Finds tools for the query and lists them to the session from now on. */
+    /** Finds tools for the query and, in dynamic mode, lists them to the session from now on. */
     readonly search: (
       providerSessionId: string,
       query: string,
-      filter?: (toolName: string) => boolean,
+      options?: {
+        readonly mode?: McpToolExposureMode | undefined;
+        /** A personal bot's tools/list filter: only tools it can list are found. */
+        readonly filter?: ((toolName: string) => boolean) | undefined;
+      },
     ) => Effect.Effect<ReadonlyArray<ListedTool>>;
     readonly isListed: (
       providerSessionId: string,
       tool: string,
+      mode?: McpToolExposureMode,
       personalBot?: McpPersonalBotScope,
     ) => boolean;
     /** Whether the registered tool declares `readOnlyHint: true`. */
@@ -235,7 +284,10 @@ export class McpToolExposure extends Context.Service<
   }
 >()("t3/mcp/McpToolExposure") {}
 
-const score = (tool: ListedTool, terms: ReadonlyArray<string>) => {
+const score = (
+  tool: Pick<SearchableTool, "name" | "description">,
+  terms: ReadonlyArray<string>,
+) => {
   const name = tool.name.toLowerCase();
   const description = tool.description.toLowerCase();
   let total = 0;
@@ -252,8 +304,16 @@ export interface McpToolExposureOptions {
   readonly isReadOnly?: ((name: string) => boolean) | undefined;
 }
 
+const utf8Bytes = (value: unknown): number => {
+  try {
+    return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+};
+
 export const make = (
-  tools: () => ReadonlyArray<ListedTool>,
+  tools: () => ReadonlyArray<SearchableTool>,
   announceListChanged: () => Effect.Effect<void>,
   callTool: (
     name: string,
@@ -275,23 +335,57 @@ export const make = (
     }
   };
   return McpToolExposure.of({
-    search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, filter) {
+    search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, searchOptions) {
       const terms = query
         .toLowerCase()
         .split(/[^a-z0-9_]+/u)
         .filter(Boolean);
+      if (
+        searchOptions?.mode === "deferred-proxy" &&
+        terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
+      ) {
+        terms.push("schedule_task");
+      }
       const found = tools()
         .filter(
           (tool) =>
             tool.name !== TOOL_SEARCH &&
             tool.name !== TOOL_CALL &&
-            (filter === undefined || filter(tool.name)),
+            (searchOptions?.filter === undefined || searchOptions.filter(tool.name)) &&
+            (tool.isEnabled === undefined || tool.isEnabled()),
         )
         .map((tool) => ({ tool, score: score(tool, terms) }))
         .filter((match) => match.score > 0)
         .sort((a, b) => b.score - a.score)
         .slice(0, MAX_RESULTS)
         .map((match) => match.tool);
+      if (searchOptions?.mode === "deferred-proxy") {
+        const results: Array<ListedTool> = [];
+        for (const tool of found) {
+          const withSchema: ListedTool = {
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          };
+          if (utf8Bytes({ tools: [...results, withSchema] }) <= MAX_PROXY_SCHEMA_BYTES) {
+            results.push(withSchema);
+            continue;
+          }
+          const compact: ListedTool = { name: tool.name, description: tool.description };
+          if (utf8Bytes({ tools: [...results, compact] }) <= MAX_PROXY_SCHEMA_BYTES) {
+            results.push(compact);
+            continue;
+          }
+          if (results.length === 0) {
+            results.push({
+              name: tool.name,
+              description: `${tool.description.slice(0, 200)} (Truncated: exceeds response budget.)`,
+            });
+          }
+          break;
+        }
+        return results;
+      }
       if (found.length > 0) {
         load(
           providerSessionId,
@@ -299,9 +393,17 @@ export const make = (
         );
         yield* announceListChanged();
       }
-      return found;
+      // A personal bot's tool_call needs each tool's schema, so its results keep them.
+      return searchOptions?.filter === undefined
+        ? found.map(({ name, description }) => ({ name, description }))
+        : found.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
     }),
-    isListed: (providerSessionId, tool, personalBot) => {
+    isListed: (providerSessionId, tool, mode = "deferred", personalBot) => {
+      if (mode === "deferred-proxy") {
+        return personalBot === undefined
+          ? PROXY_DIRECT_TOOLS.has(tool)
+          : isPersonalBotDirectTool(tool, personalBot);
+      }
       const listed = loaded.get(providerSessionId);
       if (listed !== undefined) {
         // Refresh LRU recency so active sessions are not evicted by burst traffic.

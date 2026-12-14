@@ -59,7 +59,7 @@ function scopedWindow(
   return {
     id: scopedWeeklyWindowId(displayName),
     kind: "weekly",
-    label: `Weekly · ${displayName}`,
+    label: displayName,
     windowDurationMins: WEEK_MINS,
     usedPercent: clampPercent(usedPercent),
     ...(resetsAt ? { resetsAt } : {}),

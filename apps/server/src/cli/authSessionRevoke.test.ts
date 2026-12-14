@@ -9,6 +9,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
@@ -20,7 +21,13 @@ const runCli = (args: ReadonlyArray<string>) => Command.runWith(cli, { version: 
 const provideCliTestLayers = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provide(
     effect,
-    Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, TestConsole.layer),
+    Layer.mergeAll(
+      NodeServices.layer,
+      NodeCrypto.layer,
+      NetService.layer,
+      TestConsole.layer,
+      FetchHttpClient.layer,
+    ),
   );
 
 const withStateDb = <A>(baseDir: string, use: (db: NodeSqlite.DatabaseSync) => A): A => {

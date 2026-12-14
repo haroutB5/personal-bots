@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Inspects raw HTTP Content-Encoding bytes and incremental stream flush before stream close.
+// oxlint-disable effecttsgo/node-builtin-import -- Inspects raw HTTP Content-Encoding bytes and incremental stream flush before stream close.
 import * as NodeHttp from "node:http";
 import * as NodeZlib from "node:zlib";
 
@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 
+import { eventStreamResponse } from "./eventStreamResponse.ts";
 import * as ServerHttp from "./http.ts";
 
 class HttpCompressionTestError extends Schema.TaggedError<HttpCompressionTestError>()(
@@ -141,6 +142,88 @@ describe("HTTP compression and SSE stream delivery", () => {
         expect(small.body.toString("utf8")).toBe(smallJson);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps SSE no-transform so relays and proxies cannot buffer it and flushes events before EOF",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const EventPayload = Schema.Struct({ seq: Schema.Number, text: Schema.String });
+          const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(EventPayload));
+          const events = yield* Queue.unbounded<typeof EventPayload.Type, Cause.Done>();
+
+          const layerRoutes = Layer.mergeAll(
+            HttpRouter.add(
+              "GET",
+              "/events",
+              Effect.sync(() => eventStreamResponse(Stream.fromQueue(events), encodeEvent)),
+            ),
+            ServerHttp.layerHttpCompression,
+          ).pipe(Layer.provideMerge(NodeHttpPlatform.layer));
+
+          const services = yield* Layer.build(
+            HttpRouter.serve(layerRoutes, { disableListenLog: true, disableLogger: true }).pipe(
+              Layer.provideMerge(NodeHttpServer.layerTest),
+            ),
+          );
+          const address = Context.get(services, HttpServer.HttpServer).address;
+          if (address._tag === "UnixPathAddress") return yield* Effect.die("expected TCP address");
+          const url = `http://127.0.0.1:${address.port}/events`;
+
+          const receivedFrames = yield* Queue.unbounded<string, Cause.Done>();
+          const first = { seq: 1, text: "incremental-sse-chunk ".repeat(24) };
+          yield* Queue.offer(events, first);
+
+          const request = NodeHttp.get(url, {
+            agent: false,
+            headers: { "accept-encoding": "zstd, br, gzip" },
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => request.destroy()));
+
+          const response = yield* Effect.tryPromise({
+            try: () =>
+              new Promise<NodeHttp.IncomingMessage>((resolve, reject) => {
+                request.once("response", resolve);
+                request.once("error", reject);
+              }),
+            catch: (cause) => new HttpCompressionTestError({ cause }),
+          });
+          expect(response.statusCode).toBe(200);
+          expect(response.headers["content-encoding"]).toBeUndefined();
+          expect(response.headers["cache-control"]).toBe("no-store, no-transform");
+          expect(response.headers["x-accel-buffering"]).toBe("no");
+
+          let buffer = "";
+          response.on("data", (chunk: Buffer) => {
+            buffer += chunk.toString("utf8");
+            for (;;) {
+              const delimiter = buffer.indexOf("\n\n");
+              if (delimiter === -1) break;
+              const frame = buffer.slice(0, delimiter);
+              buffer = buffer.slice(delimiter + 2);
+              if (!frame.startsWith(":")) {
+                Queue.offerUnsafe(receivedFrames, frame);
+              }
+            }
+          });
+          response.once("end", () => {
+            Queue.endUnsafe(receivedFrames);
+          });
+
+          const firstFrame = yield* Queue.take(receivedFrames);
+          expect(firstFrame).toBe(`data: ${JSON.stringify(first)}`);
+
+          const second = { seq: 2, text: "still-open" };
+          yield* Queue.offer(events, second);
+          const secondFrame = yield* Queue.take(receivedFrames);
+          expect(secondFrame).toBe(`data: ${JSON.stringify(second)}`);
+
+          yield* Queue.end(events);
+          const rest = yield* Stream.runCollect(Stream.fromQueue(receivedFrames));
+          expect(rest).toEqual([]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect.each(["zstd", "br", "gzip"] as const)(

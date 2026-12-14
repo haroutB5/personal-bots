@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthTokenExchangeGrantType,
@@ -12,6 +13,7 @@ import {
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -23,6 +25,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { computeDpopAccessTokenHash, type DpopPublicJwk } from "@t3tools/shared/dpop";
 import * as Etag from "effect/http/Etag";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -32,6 +36,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
+import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as AuthHttp from "./http.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -201,6 +206,18 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
           expect(devCookies).toContainEqual(
             expect.stringMatching(/^t3_session_[^=]*=;.*Max-Age=0/),
           );
+          expect(devCookies.filter((cookie) => /;\s*Secure/i.test(cookie))).toEqual([]);
+          const httpsResponse = await environmentA.handler(
+            postJson(
+              "/api/auth/browser-session",
+              { credential: DEV_TOKEN },
+              { "x-forwarded-proto": "https" },
+            ),
+            requestContext,
+          );
+          const httpsCookies = httpsResponse.headers.getSetCookie();
+          expect(httpsCookies).toHaveLength(2);
+          for (const cookie of httpsCookies) expect(cookie).toMatch(/;\s*Secure/i);
           const devCookieHeader = devCookie?.split(";", 1)[0] ?? "";
           const environmentBSession = await environmentB.handler(
             new Request("http://127.0.0.1/api/auth/session", {
@@ -220,6 +237,17 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
             requestContext,
           );
           expect(pairingResponse.status).toBe(200);
+          // Only a session with a proof key can bind a code to it.
+          const unboundKeyResponse = await environmentA.handler(
+            postJson(
+              "/api/auth/pairing-token",
+              { bindToSessionKey: true },
+              { cookie: devCookieHeader },
+            ),
+            requestContext,
+          );
+          expect(unboundKeyResponse.status).toBe(400);
+          expect(await unboundKeyResponse.json()).toMatchObject({ reason: "session_key_required" });
           const pairing = (await pairingResponse.json()) as { credential: string };
           const restrictedResponse = await environmentA.handler(
             postJson("/api/auth/browser-session", { credential: pairing.credential }),
@@ -237,33 +265,60 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );
 
-it.effect.each(["DPoP", "dpop"])("challenges a refused %s request with DPoP", (scheme) =>
+// The web handler runs on its own runtime, so proofs need wall-clock time.
+it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
-    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
+    const written: Array<string> = [];
+    const recordingSecretStore = ServerSecretStore.ServerSecretStore.of({
       get: () => Effect.succeedNone,
       set: () => Effect.void,
-      create: () => Effect.void,
+      create: (name) => Effect.sync(() => void written.push(name)),
       getOrCreateRandom: () => Effect.die("Not used by these routes."),
       remove: () => Effect.void,
     });
     const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
-      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+      Context.add(ServerSecretStore.ServerSecretStore, recordingSecretStore),
     );
+    const url = "http://127.0.0.1/oauth/token";
+    const key = makeDpopKey();
+    const iat = Math.floor((yield* DateTime.now).epochMilliseconds / 1_000);
+    const tokenRequest = (subjectToken: string, proof: string) =>
+      new Request(url, {
+        method: "POST",
+        headers: { host: "127.0.0.1", dpop: proof },
+        body: new URLSearchParams({
+          grant_type: AuthTokenExchangeGrantType,
+          subject_token: subjectToken,
+          subject_token_type: AuthEnvironmentBootstrapTokenType,
+          requested_token_type: AuthAccessTokenType,
+        }),
+      });
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
       (environment) =>
         Effect.promise(async () => {
-          const refused = await environment.handler(
-            postJson(
-              "/api/auth/pairing-token",
-              { scopes: ["orchestration:read"] },
-              { authorization: `${scheme} not-a-valid-token` },
-            ),
+          const unknownToken = await environment.handler(
+            tokenRequest("not-a-pairing-token", key.sign({ method: "POST", url, token: "", iat })),
             requestContext,
           );
-          expect(refused.status).toBe(401);
-          expect(refused.headers.get("www-authenticate")).toBe("DPoP");
+          expect(unknownToken.status).toBe(401);
+          expect(await unknownToken.json()).not.toHaveProperty("dpopFailureReason");
+
+          const accepted = await environment.handler(
+            tokenRequest(DEV_TOKEN, key.sign({ method: "POST", url, token: "", iat })),
+            requestContext,
+          );
+          expect(accepted.status).toBe(200);
+          expect(await accepted.json()).toMatchObject({ token_type: "DPoP" });
+
+          const badProof = await environment.handler(
+            tokenRequest(DEV_TOKEN, "not-a-proof"),
+            requestContext,
+          );
+          expect(badProof.status).toBe(401);
+          expect(badProof.headers.get("www-authenticate")).toBe("DPoP");
+          expect(written).toEqual([]);
         }),
       (environment) => Effect.promise(() => environment.dispose()),
     );
@@ -859,4 +914,60 @@ it.effect("signing out deletes that session's phone push tokens and no other ses
     Effect.scoped,
     Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer, TestClock.layer())),
   ),
+);
+
+it.effect("reports expired and revoked sessions on 401 without revealing unverified tokens", () =>
+  Effect.gen(function* () {
+    const services = yield* Layer.build(
+      HttpRouter.serve(layerRoutes, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.provideMerge(layerEnvironmentAuth),
+        Layer.provide(ServerSecretStore.layer.pipe(Layer.provide(layerConfig))),
+        Layer.provideMerge(NodeHttpServer.layerTest),
+      ),
+    );
+    const serverAuth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
+    const client = Context.get(services, HttpClient.HttpClient);
+
+    const expired = yield* serverAuth.issueSession();
+    const revoked = yield* serverAuth.issueSession();
+    yield* serverAuth.revokeSession(revoked.sessionId);
+
+    const ticket = (authorization: string) =>
+      client
+        .execute(
+          HttpClientRequest.post("/api/auth/websocket-ticket/rpc").pipe(
+            HttpClientRequest.setHeader("authorization", authorization),
+          ),
+        )
+        .pipe(
+          Effect.flatMap((response) =>
+            response.json.pipe(Effect.map((body) => ({ status: response.status, body }))),
+          ),
+        );
+
+    const revokedReply = yield* ticket(`Bearer ${revoked.token}`);
+    expect(revokedReply.status).toBe(401);
+    expect(revokedReply.body).toMatchObject({
+      code: "auth_invalid",
+      reason: "invalid_credential",
+      credentialFailureReason: "session_revoked",
+    });
+
+    yield* TestClock.adjust("31 days");
+    const expiredReply = yield* ticket(`Bearer ${expired.token}`);
+    expect(expiredReply.status).toBe(401);
+    expect(expiredReply.body).toMatchObject({
+      code: "auth_invalid",
+      reason: "invalid_credential",
+      credentialFailureReason: "session_expired",
+    });
+
+    const forgedReply = yield* ticket("Bearer forged.token");
+    expect(forgedReply.status).toBe(401);
+    expect(forgedReply.body).toMatchObject({
+      code: "auth_invalid",
+      reason: "invalid_credential",
+    });
+    expect(forgedReply.body).not.toHaveProperty("credentialFailureReason");
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );

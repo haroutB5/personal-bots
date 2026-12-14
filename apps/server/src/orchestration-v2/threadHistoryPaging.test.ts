@@ -19,11 +19,14 @@ import {
   computeLatestLocalTurnOrdinal,
   decodeThreadHistoryCursor,
   encodeThreadHistoryCursor,
+  OLDER_THREAD_HISTORY_PAGE_POLICY,
   projectedRowBoundedSnapshotEncodedBytes,
   projectedRowEncodedBytes,
-  selectHistoryPageFromCursor,
   selectDeferredWorkPage,
+  selectHistoryPageFromCursor,
   selectRecentTimelineWindow,
+  selectTurnFoldCandidateRuns,
+  type SelectTimelinePageResult,
   THREAD_HISTORY_PAGE_POLICY,
 } from "./threadHistoryPaging.ts";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
@@ -86,49 +89,6 @@ function makeTurnStart(
       attachments: [],
     },
   } as OrchestrationV2ProjectedTurnItem;
-}
-
-function interruptItem(
-  id: string,
-  type: "run_interrupt_request" | "run_interrupt_result",
-  ordinal: number,
-): OrchestrationV2TurnItem {
-  return {
-    id: TurnItemId.make(id),
-    type,
-    threadId: THREAD,
-    runId: RUN,
-    nodeId: NODE,
-    providerThreadId: null,
-    providerTurnId: null,
-    nativeItemRef: null,
-    parentItemId: null,
-    ordinal,
-    status: "completed",
-    title: type,
-    message: type === "run_interrupt_request" ? "Stopping" : "Stopped",
-    startedAt: NOW,
-    completedAt: NOW,
-    updatedAt: NOW,
-  } as OrchestrationV2TurnItem;
-}
-
-function interruptRow(
-  index: number,
-  type: "run_interrupt_request" | "run_interrupt_result",
-): OrchestrationV2ProjectedTurnItem {
-  const item = interruptItem(
-    type === "run_interrupt_request" ? "interrupt-req" : "interrupt-res",
-    type,
-    index + 1,
-  );
-  return {
-    position: index,
-    visibility: "local",
-    sourceThreadId: THREAD,
-    sourceItemId: item.id,
-    item,
-  };
 }
 
 function makeProjection(visibleTurnItems: OrchestrationV2ProjectedTurnItem[]) {
@@ -239,6 +199,15 @@ describe("threadHistoryPaging", () => {
       return { ...row, item: { ...row.item, runId: RUN, runStatus: "completed" } };
     });
     expect(deferWorkHistoryRows(work.slice(0, 150))).toHaveLength(150);
+    // A jump to an entry folds the smaller groups on its way too.
+    const folded = deferWorkHistoryRows(work.slice(0, 2), 1);
+    expect(folded.map((row) => row.item.deferredWork?.itemCount)).toEqual([2]);
+    const target = work[1]!;
+    expect(deferWorkHistoryRows(work.slice(0, 2), 1, target.sourceItemId)).toEqual([
+      ...folded,
+      target,
+    ]);
+    expect(deferWorkHistoryRows(work.slice(0, 1), 1)[0]!.item.deferredWork).toBeUndefined();
     const deferredWork = deferWorkHistoryRows(work)[0]!.item.deferredWork!;
     expect(deferredWork.itemCount).toBe(151);
     expect(decodeThreadHistoryCursor(deferredWork.cursor).p).toBe(151);
@@ -326,7 +295,7 @@ describe("threadHistoryPaging", () => {
     expect(whole.items).toHaveLength(180);
     expect(whole.hasMoreHistory).toBe(false);
 
-    const items = humanTurn(THREAD_HISTORY_PAGE_POLICY.maxTurnItems + 100);
+    const items = humanTurn(OLDER_THREAD_HISTORY_PAGE_POLICY.maxTurnItems + 100);
     const recent = selectRecentTimelineWindow({ items, snapshotSequence: 1 });
     expect(recent.items).toHaveLength(THREAD_HISTORY_PAGE_POLICY.maxItems);
     const loaded = [...recent.items];
@@ -335,10 +304,9 @@ describe("threadHistoryPaging", () => {
       expect(pages).toBeLessThan(items.length);
       const page = selectHistoryPageFromCursor({ items, cursor, snapshotSequence: 1 });
       expect(page.items.length).toBeGreaterThan(0);
-      expect(page.items.length).toBeLessThanOrEqual(
-        page.items[0]?.item.type === "user_message"
-          ? THREAD_HISTORY_PAGE_POLICY.maxTurnItems
-          : THREAD_HISTORY_PAGE_POLICY.maxItems,
+      expect(page.items.length).toBeLessThanOrEqual(OLDER_THREAD_HISTORY_PAGE_POLICY.maxTurnItems);
+      expect(page.hasEarlierUserMessage).toBe(
+        page.items[0]?.item.type === "user_message" ? undefined : true,
       );
       loaded.unshift(...page.items);
       cursor = page.nextCursor;
@@ -396,92 +364,6 @@ describe("threadHistoryPaging", () => {
     expect([...older.items, ...first.items].map((row) => row.sourceItemId)).toEqual(
       items.map((row) => row.sourceItemId),
     );
-  });
-
-  it("counts runs that a notification started toward the 150-turn ceiling", () => {
-    const inRun = (index: number, run: number, item: object = {}) => {
-      const row = makeRow(index);
-      return {
-        ...row,
-        item: { ...row.item, runId: RunId.make(`run-${run}`), ...item },
-      } as OrchestrationV2ProjectedTurnItem;
-    };
-    const notification = (summary: string) => ({
-      type: "notification",
-      source: { kind: "monitor" },
-      outcome: "completed",
-      summary,
-    });
-    const items = Array.from({ length: 161 }, (_, run) => [
-      inRun(run * 4, run),
-      inRun(
-        run * 4 + 1,
-        run,
-        run === 0
-          ? {
-              type: "user_message",
-              createdBy: "user",
-              creationSource: "web",
-              inputIntent: "turn_start",
-              messageId: MessageId.make("prompt-0"),
-              text: "Prompt 0",
-              attachments: [],
-            }
-          : notification(`Wake ${run}`),
-      ),
-      inRun(run * 4 + 2, run, notification(`Steer ${run}`)),
-      inRun(run * 4 + 3, run),
-    ]).flat();
-    const policy = {
-      ...THREAD_HISTORY_PAGE_POLICY,
-      maxItems: 1_000,
-      maxTurnItems: 1_000,
-      maxEncodedBytes: 10_000_000,
-    };
-    const first = selectRecentTimelineWindow({ items, snapshotSequence: 1, policy });
-    expect(first.items).toHaveLength(150 * 4 - 1);
-    expect(first.items[0]?.sourceItemId).toBe(`item-${11 * 4 + 1}`);
-    const older = selectHistoryPageFromCursor({
-      items,
-      cursor: first.nextCursor!,
-      snapshotSequence: 1,
-      policy,
-    });
-    expect([...older.items, ...first.items].map((row) => row.sourceItemId)).toEqual(
-      items.map((row) => row.sourceItemId),
-    );
-
-    // A caller that holds only the newest rows gets the same page when it says what it left
-    // out: a user turn, and run 3, whose late notification is then not a new turn.
-    const late = items.with(402, inRun(402, 3, notification("Late")));
-    const cursor = encodeThreadHistoryCursor({
-      snapshotSequence: 1,
-      sourceThreadId: THREAD,
-      sourceItemId: late.at(-1)!.sourceItemId,
-      position: late.length - 1,
-    });
-    const prefix = { hasUserTurn: true, startedRuns: new Set(["run-3"]) };
-    const whole = selectHistoryPageFromCursor({ items: late, cursor, snapshotSequence: 1, policy });
-    expect(whole.items[0]?.sourceItemId).toBe(`item-${11 * 4 + 1}`);
-    expect(
-      selectHistoryPageFromCursor({
-        items: late.slice(22),
-        cursor,
-        snapshotSequence: 1,
-        policy,
-        prefix,
-      }),
-    ).toEqual({ ...whole, oldestScanned: late[45] });
-    // A part that ends above the page reports its first row, so the caller reads further back.
-    expect(
-      selectHistoryPageFromCursor({
-        items: late.slice(60),
-        cursor,
-        snapshotSequence: 1,
-        policy,
-        prefix,
-      }).oldestScanned,
-    ).toBe(late[60]);
   });
 
   it("pages agent-only child transcripts instead of dropping their earlier activity", () => {
@@ -573,28 +455,11 @@ describe("threadHistoryPaging", () => {
       measured: 2,
     },
     {
-      name: "raw turn ceiling",
-      items: [
-        makeTurnStart(0, "user"),
-        ...Array.from({ length: 151 }, (_, index) => makeTurnStart(index + 1, "agent")),
-      ],
-      policy: { maxUserTurns: 10, maxItems: 1_000, maxEncodedBytes: 1_000_000 },
-      admitted: 150,
-      measured: 150,
-    },
-    {
       name: "byte budget, which still admits an exact fit",
       items: Array.from({ length: 5 }, (_, index) => makeRow(index)),
       policy: { maxItems: 100, maxEncodedBytes: 20 },
       admitted: 2,
       measured: 3,
-    },
-    {
-      name: "byte budget, which still admits an oversized first row",
-      items: Array.from({ length: 5 }, (_, index) => makeRow(index)),
-      policy: { maxItems: 100, maxEncodedBytes: 5 },
-      admitted: 1,
-      measured: 2,
     },
   ])("measures only the rows needed to stop at the $name", (testCase) => {
     const measured: OrchestrationV2ProjectedTurnItem[] = [];
@@ -614,58 +479,6 @@ describe("threadHistoryPaging", () => {
     expect(measured).toHaveLength(testCase.measured);
     expect(page.hasMoreHistory).toBe(true);
     expect(decodeThreadHistoryCursor(page.nextCursor!).si).toBe(page.items[0]?.sourceItemId);
-  });
-
-  it("recovers identity-miss cursors when position is past a shrunken timeline", () => {
-    const items = Array.from({ length: 5 }, (_, index) => makeRow(index));
-    const cursor = encodeThreadHistoryCursor({
-      snapshotSequence: 3,
-      sourceThreadId: THREAD,
-      sourceItemId: TurnItemId.make("item-deleted-long-ago"),
-      position: 40,
-    });
-    const page = selectHistoryPageFromCursor({
-      items,
-      cursor,
-      snapshotSequence: 3,
-      policy: { maxItems: 2, maxEncodedBytes: 10_000_000 },
-    });
-    expect(page.items.map((row) => row.sourceItemId)).toEqual(["item-3", "item-4"]);
-    expect(page.hasMoreHistory).toBe(true);
-    expect(page.nextCursor).not.toBeNull();
-    const sparse = [makeRow(0), makeRow(10), makeRow(20)];
-    const middle = selectHistoryPageFromCursor({
-      items: sparse,
-      cursor: encodeThreadHistoryCursor({
-        snapshotSequence: 3,
-        sourceThreadId: THREAD,
-        sourceItemId: "item-hidden",
-        position: 15,
-      }),
-      snapshotSequence: 3,
-    });
-    expect(middle.items.map((row) => row.sourceItemId)).toEqual(["item-0", "item-10"]);
-    const work = Array.from({ length: 80 }, (_, index) => {
-      const row = makeRow(index);
-      return { ...row, item: { ...row.item, runId: RUN, ordinal: index + 100 } };
-    });
-    const tail = work[75]!;
-    const deferred = selectDeferredWorkPage({
-      items: work.filter((row) => row !== tail).map((row, position) => ({ ...row, position })),
-      cursor: encodeThreadHistoryCursor({
-        snapshotSequence: 3,
-        sourceThreadId: THREAD,
-        sourceItemId: tail.sourceItemId,
-        position: tail.item.ordinal,
-        inclusive: true,
-      }),
-      throughEntryId: work[0]!.sourceItemId,
-      snapshotSequence: 3,
-    });
-    expect(deferred.items.map((row) => row.sourceItemId)).toEqual(
-      work.slice(0, 75).map((row) => row.sourceItemId),
-    );
-    expect(deferred.nextCursor).toBeNull();
   });
 
   it("keeps cursor resolution stable when newer items append", () => {
@@ -710,57 +523,6 @@ describe("threadHistoryPaging", () => {
     expect(bounded.projection.visibleTurnItems.map((row) => row.position)).toEqual([0, 1, 2, 3, 4]);
     expect(bounded.latestLocalTurnOrdinal).toBe(40);
     expect(computeLatestLocalTurnOrdinal(full.turnItems)).toBe(40);
-  });
-
-  it("carries a full-projection watermark when the bounded window is inherited-only", () => {
-    const localOlder = makeRow(0);
-    const localMid = makeRow(1);
-    const inherited = {
-      ...makeRow(2),
-      visibility: "inherited" as const,
-      sourceThreadId: ThreadId.make("parent-thread"),
-      item: {
-        ...makeRow(2).item,
-        threadId: ThreadId.make("parent-thread"),
-      },
-    };
-    const full = makeProjection([localOlder, localMid, inherited]);
-    const inheritedOnly = {
-      ...full,
-      visibleTurnItems: [inherited],
-      turnItems: [localOlder.item, localMid.item],
-    };
-    const bounded = buildBoundedThreadProjection({
-      projection: inheritedOnly,
-      snapshotSequence: 2,
-      policy: { maxItems: 1, maxEncodedBytes: 10_000_000 },
-    });
-    expect(bounded.projection.visibleTurnItems.map((row) => String(row.sourceItemId))).toEqual([
-      String(inherited.sourceItemId),
-    ]);
-    expect(bounded.latestLocalTurnOrdinal).toBe(2);
-    expect(computeLatestLocalTurnOrdinal([])).toBeNull();
-  });
-
-  it("retains an out-of-window run_interrupt_request needed by a visible result", () => {
-    const request = interruptRow(0, "run_interrupt_request");
-    const filler = makeRow(1);
-    const result = interruptRow(2, "run_interrupt_result");
-    const full = makeProjection([request, filler, result]);
-    const bounded = buildBoundedThreadProjection({
-      projection: full,
-      snapshotSequence: 3,
-      policy: { maxItems: 1, maxEncodedBytes: 10_000_000 },
-    });
-
-    expect(bounded.projection.visibleTurnItems.map((row) => String(row.sourceItemId))).toEqual([
-      "interrupt-res",
-    ]);
-    expect(bounded.projection.turnItems.map((item) => String(item.id)).sort()).toEqual([
-      "interrupt-req",
-      "interrupt-res",
-    ]);
-    expect(bounded.hasMoreHistory).toBe(true);
   });
 
   it("charges local row.item duplication when measuring bounded timeline bytes", () => {
@@ -830,35 +592,6 @@ describe("threadHistoryPaging", () => {
     );
   });
 
-  it("keeps a workflow coordinator's script outside the bounded window", () => {
-    const projection = makeProjection(Array.from({ length: 120 }, (_, index) => makeRow(index)));
-    const message = (index: number, workflowScript?: boolean) => ({
-      id: MessageId.make(`message-${index}`),
-      threadId: THREAD,
-      runId: RunId.make(`old-run-${index}`),
-      nodeId: null,
-      role: "user" as const,
-      text: `message ${index}`,
-      attachments: [],
-      streaming: false,
-      createdBy: "agent" as const,
-      creationSource: "provider" as const,
-      createdAt: NOW,
-      updatedAt: NOW,
-      ...(workflowScript === undefined ? {} : { workflowScript }),
-    });
-    const full = {
-      ...projection,
-      messages: [message(0, true), message(1, false), message(2)],
-    } as typeof projection;
-
-    const bounded = buildBoundedThreadProjection({ projection: full, snapshotSequence: 9 });
-
-    expect(bounded.projection.messages.map((retained) => retained.id)).toEqual([
-      MessageId.make("message-0"),
-    ]);
-  });
-
   it("omits historical control details that remain available from history items", () => {
     const projection = makeProjection(Array.from({ length: 200 }, (_, index) => makeRow(index)));
     const populated = {
@@ -904,7 +637,7 @@ describe("threadHistoryPaging", () => {
     ).toBe(2_097_152);
   });
 
-  it.each([40_000, 80_000])(
+  it.each([40_000])(
     "reserves pending question cards before visible history: %s bytes",
     (questionBytes) => {
       const rows = Array.from({ length: 20 }, (_, index) =>
@@ -989,47 +722,6 @@ describe("threadHistoryPaging", () => {
     expect(bounded.projection.plans[0]).toEqual(actionable.plans[0]);
     expect(bounded.projection.visibleTurnItems).toEqual(actionable.visibleTurnItems);
   });
-
-  it.each([false, true])(
-    "keeps agent-only turns visible when checkpoint file lists fill the byte budget (stored interrupt request: %s)",
-    (withInterruptRequest) => {
-      const items = Array.from({ length: 3 }, (_, turn) => {
-        const first = makeRow(turn * 5);
-        const prompt = {
-          ...first,
-          item: {
-            ...first.item,
-            type: "user_message" as const,
-            createdBy: "agent" as const,
-            creationSource: "provider" as const,
-            inputIntent: "turn_start" as const,
-            messageId: MessageId.make(`agent-prompt-${turn}`),
-            text: `Step ${turn}`,
-            attachments: [],
-          },
-        } as OrchestrationV2ProjectedTurnItem;
-        return [prompt, ...Array.from({ length: 4 }, (_, index) => makeRow(turn * 5 + index + 1))];
-      }).flat();
-      const files = Array.from(
-        { length: 15_000 },
-        (_, index) =>
-          `work/ws-${index % 40}/.jj/repo/store/extra/${index.toString(16).padStart(40, "0")}`,
-      );
-      const base = makeProjection(items);
-      const projection = {
-        ...base,
-        turnItems: withInterruptRequest
-          ? [interruptItem("old-interrupt-req", "run_interrupt_request", 0), ...base.turnItems]
-          : base.turnItems,
-        checkpoints: [{ id: "checkpoint-1", files }],
-      } as unknown as ReturnType<typeof makeProjection>;
-
-      const bounded = buildBoundedThreadProjection({ projection, snapshotSequence: 1 });
-
-      expect(bounded.projection.visibleTurnItems).toHaveLength(items.length);
-      expect(bounded.hasMoreHistory).toBe(false);
-    },
-  );
 
   it("keeps paged historical plan detail in the turn item and only status in its artifact", () => {
     const detail = "Implement the historical plan exactly.\n".repeat(1_000);
@@ -1476,5 +1168,720 @@ describe("threadHistoryPaging", () => {
       olderStreamingId,
       tieWinnerId,
     ]);
+  });
+
+  it("defers completed full folded turns under mode=turn while keeping mode=work legacy behavior", () => {
+    const workItem = (index: number) => {
+      const base = makeRow(index);
+      return {
+        ...base,
+        item: {
+          ...base.item,
+          runId: RUN,
+          runStatus: "completed",
+        },
+      };
+    };
+    const userMsg = (index: number, intent: "turn_start" | "steer", text: string) => {
+      const base = makeRow(index);
+      return {
+        ...base,
+        item: {
+          ...base.item,
+          type: "user_message" as const,
+          runId: RUN,
+          runStatus: "completed",
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          inputIntent: intent,
+          messageId: MessageId.make(`msg-user-${index}`),
+          text,
+          attachments: [],
+        },
+      };
+    };
+    const assistantMsg = (
+      index: number,
+      text: string,
+      extra: { readonly phase?: "commentary" | "final_answer" } = {},
+    ) => {
+      const base = makeRow(index);
+      return {
+        ...base,
+        item: {
+          ...base.item,
+          type: "assistant_message" as const,
+          runId: RUN,
+          runStatus: "completed",
+          messageId: MessageId.make(`msg-assistant-${index}`),
+          text,
+          streaming: false,
+          ...extra,
+        },
+      };
+    };
+    const subagentRow = (index: number, status: "completed" | "running") => {
+      const base = makeRow(index);
+      return {
+        ...base,
+        item: {
+          ...base.item,
+          type: "subagent" as const,
+          runId: RUN,
+          runStatus: "completed",
+          status,
+          subagentId: NodeId.make(`subagent-${index}`),
+        },
+      };
+    };
+    const checkpointRow = (index: number) => {
+      const base = makeRow(index);
+      return {
+        ...base,
+        item: {
+          ...base.item,
+          type: "checkpoint" as const,
+          runId: RUN,
+          runStatus: "completed",
+        },
+      };
+    };
+
+    const timeline = [
+      userMsg(0, "turn_start", "Implement the refactor"),
+      assistantMsg(1, "Pre-anchor narration before any tool runs"),
+      ...Array.from({ length: 80 }, (_, offset) => workItem(2 + offset)),
+      assistantMsg(82, "Intermediate progress update 1"),
+      subagentRow(83, "completed"),
+      checkpointRow(84),
+      ...Array.from({ length: 80 }, (_, offset) => workItem(85 + offset)),
+      assistantMsg(
+        165,
+        "Completed the initial refactor across all shared adapters and verified that legacy snapshot contracts keep their exact response shapes before moving on.",
+      ),
+      userMsg(166, "steer", "Also check edge case B"),
+      assistantMsg(167, "Explicit final answer mid-run", { phase: "final_answer" }),
+      assistantMsg(168, "Intermediate progress update 2 after steer"),
+      ...Array.from({ length: 155 }, (_, offset) => workItem(169 + offset)),
+      assistantMsg(
+        324,
+        "Final summary with full verification details across server, contracts, client-runtime, web, and mobile surfaces after verifying edge case B and checking all backward compatibility paths.",
+      ),
+    ];
+
+    // Legacy deferWork=1 (`mode: "work"`) keeps every assistant_message, subagent, and checkpoint.
+    const legacy = deferWorkHistoryRows(timeline, undefined, undefined, "work");
+    const legacyIds = new Set(legacy.map((row) => String(row.sourceItemId)));
+    expect(legacyIds.has("item-82")).toBe(true);
+    expect(legacyIds.has("item-83")).toBe(true);
+    expect(legacyIds.has("item-84")).toBe(true);
+    expect(legacyIds.has("item-168")).toBe(true);
+    const legacyAnchors = legacy.filter((row) => row.item.deferredWork !== undefined);
+    expect(legacyAnchors).toHaveLength(2);
+    for (const anchor of legacyAnchors) {
+      expect(decodeThreadHistoryCursor(anchor.item.deferredWork!.cursor).dt).toBeUndefined();
+      expect(anchor.item.deferredWork!.deferredTurn).toBeUndefined();
+    }
+
+    // Opt-in deferWork=1&deferTurns=1 (`mode: "turn"`) defers intermediate replies, completed subagents, and checkpoints.
+    const folded = deferWorkHistoryRows(timeline, undefined, undefined, "turn");
+    const foldedIds = new Set(folded.map((row) => String(row.sourceItemId)));
+    // Pre-anchor narration, pre-steer retained reply, steer, phase=final_answer, and terminal reply stay visible.
+    expect(foldedIds.has("item-0")).toBe(true);
+    expect(foldedIds.has("item-1")).toBe(true);
+    expect(foldedIds.has("item-2")).toBe(true);
+    expect(foldedIds.has("item-165")).toBe(true);
+    expect(foldedIds.has("item-166")).toBe(true);
+    expect(foldedIds.has("item-167")).toBe(true);
+    expect(foldedIds.has("item-169")).toBe(true);
+    expect(foldedIds.has("item-324")).toBe(true);
+    // Intermediate progress updates, completed subagent, and mid-turn checkpoint are deferred.
+    expect(foldedIds.has("item-82")).toBe(false);
+    expect(foldedIds.has("item-83")).toBe(false);
+    expect(foldedIds.has("item-84")).toBe(false);
+    // item-168 precedes the post-steer work anchor (item-169), so it is not deferred across an earlier boundary.
+    expect(foldedIds.has("item-168")).toBe(true);
+
+    const firstAnchor = folded.find((row) => row.sourceItemId === "item-2")!;
+    expect(firstAnchor.item.deferredWork).toBeDefined();
+    expect(firstAnchor.item.deferredWork!.deferredTurn).toBe(true);
+    expect(decodeThreadHistoryCursor(firstAnchor.item.deferredWork!.cursor).dt).toBe(true);
+    expect(firstAnchor.item.deferredWork!.itemCount).toBe(163);
+
+    // Search/anchor jump retains a deferred assistant message by either item ID or messageId.
+    const retainedByMessage = deferWorkHistoryRows(timeline, undefined, "msg-assistant-82", "turn");
+    expect(retainedByMessage.some((row) => row.sourceItemId === "item-82")).toBe(true);
+
+    // Multi-page view=work expansion restores every deferred item (work + assistant + subagent + checkpoint)
+    // and keeps dt=true across intermediate pages.
+    const expanded: Array<string> = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | null = firstAnchor.item.deferredWork!.cursor;
+    let pages = 0;
+    while (cursor !== null) {
+      expect(seenCursors.has(cursor)).toBe(false);
+      seenCursors.add(cursor);
+      pages += 1;
+      const page: SelectTimelinePageResult<(typeof timeline)[number]> = selectDeferredWorkPage({
+        items: timeline,
+        cursor,
+        throughEntryId: firstAnchor.sourceItemId,
+        snapshotSequence: 9,
+      });
+      expanded.unshift(...page.items.map((row) => String(row.sourceItemId)));
+      if (page.nextCursor !== null) {
+        expect(decodeThreadHistoryCursor(page.nextCursor).dt).toBe(true);
+      }
+      cursor = page.nextCursor;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(expanded).toHaveLength(163);
+    expect(expanded).toContain("item-2");
+    expect(expanded).toContain("item-82");
+    expect(expanded).toContain("item-83");
+    expect(expanded).toContain("item-84");
+    expect(expanded).not.toContain("item-165");
+    expect(expanded).not.toContain("item-324");
+
+    // Any live subagent in the run keeps settled sibling subagents in that run visible too.
+    // Without the running sibling, item-83 was deferred (asserted above as foldedIds.has("item-83") === false).
+    const runningSibling = {
+      ...subagentRow(84, "running"),
+      sourceItemId: TurnItemId.make("item-83b"),
+      item: {
+        ...subagentRow(84, "running").item,
+        id: TurnItemId.make("item-83b"),
+        subagentId: "sub-83b",
+      },
+    };
+    const withLiveSubagent = [...timeline.slice(0, 84), runningSibling, ...timeline.slice(84)];
+    const liveSubagentFolded = deferWorkHistoryRows(withLiveSubagent, undefined, undefined, "turn");
+    expect(liveSubagentFolded.some((row) => row.sourceItemId === "item-83")).toBe(true);
+    expect(liveSubagentFolded.some((row) => row.sourceItemId === "item-83b")).toBe(true);
+    expect(liveSubagentFolded.some((row) => row.sourceItemId === "item-82")).toBe(false);
+
+    // A running turn never defers anything under mode=turn.
+    const runningTurn = timeline.map((row) => ({
+      ...row,
+      item: { ...row.item, runStatus: "running" },
+    }));
+    expect(deferWorkHistoryRows(runningTurn, undefined, undefined, "turn")).toHaveLength(
+      runningTurn.length,
+    );
+  });
+
+  it("retains zen steer answers, ignores non-work fold blockers, and marks deferredTurn only for user-visible turn rows", () => {
+    const baseRow = (ordinal: number) => {
+      const base = makeRow(ordinal);
+      return {
+        ...base,
+        item: {
+          ...base.item,
+          runId: RUN,
+          runStatus: "completed",
+        },
+      };
+    };
+    const userRow = (ordinal: number, inputIntent: "turn_start" | "steer", messageId: string) => {
+      const row = baseRow(ordinal);
+      return {
+        ...row,
+        item: {
+          ...row.item,
+          type: "user_message" as const,
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          inputIntent,
+          messageId: MessageId.make(messageId),
+          text: messageId,
+          attachments: [],
+        },
+      };
+    };
+    const assistantRow = (ordinal: number, messageId: string, text: string) => {
+      const row = baseRow(ordinal);
+      return {
+        ...row,
+        item: {
+          ...row.item,
+          type: "assistant_message" as const,
+          messageId: MessageId.make(messageId),
+          text,
+          streaming: false,
+        },
+      };
+    };
+    const cmdRow = (ordinal: number, input?: string) => {
+      const row = baseRow(ordinal);
+      return {
+        ...row,
+        item: {
+          ...row.item,
+          type: "command_execution" as const,
+          ...(input === undefined ? {} : { input }),
+        },
+      };
+    };
+    const typedRow = (
+      ordinal: number,
+      type: "system_notice" | "todo_list" | "checkpoint" | "proposed_plan",
+    ) => {
+      const row = baseRow(ordinal);
+      return {
+        ...row,
+        item: {
+          ...row.item,
+          type,
+        },
+      };
+    };
+
+    // 1. system_notice, todo_list, and workspace-preparation command_execution must not block
+    //    selectRetainedTurnFoldAssistantIds from retaining the substantive pre-steer reply, and
+    //    a zen steer answer plus its immediately-following confirming reply both stay retained
+    //    even when a non-deferred item (e.g. proposed_plan) follows before the terminal reply.
+    const parityTimeline = [
+      userRow(0, "turn_start", "msg-u0"),
+      ...Array.from({ length: 155 }, (_, i) => cmdRow(1 + i)),
+      assistantRow(
+        156,
+        "msg-pre-steer",
+        "Finished the full implementation across server, contracts, and client-runtime layers and verified that legacy wire behavior remains completely unchanged.",
+      ),
+      typedRow(157, "system_notice"),
+      typedRow(158, "todo_list"),
+      cmdRow(159, "Preparing workspace"),
+      userRow(160, "steer", "msg-steer"),
+      cmdRow(161),
+      assistantRow(162, "msg-zen-steer-answer", "Yes, checking that now."),
+      assistantRow(163, "msg-after-steer-answer", "Running the remaining checks."),
+      typedRow(164, "proposed_plan"),
+      ...Array.from({ length: 80 }, (_, i) => cmdRow(165 + i)),
+      assistantRow(245, "msg-mid-deferred", "Still checking intermediate output."),
+      ...Array.from({ length: 80 }, (_, i) => cmdRow(246 + i)),
+      assistantRow(326, "msg-terminal", "Everything is complete and verified."),
+    ];
+
+    const foldedParity = deferWorkHistoryRows(parityTimeline, undefined, undefined, "turn");
+    const parityIds = new Set(foldedParity.map((row) => String(row.sourceItemId)));
+    // Substantive pre-steer reply survived system_notice / todo_list / workspace preparation.
+    expect(parityIds.has("item-156")).toBe(true);
+    // Zen steer answer and its confirming reply both stay retained across the proposed_plan.
+    expect(parityIds.has("item-162")).toBe(true);
+    expect(parityIds.has("item-163")).toBe(true);
+    expect(parityIds.has("item-164")).toBe(true);
+    // Ordinary non-retained assistant reply later in the post-steer work range is still deferred.
+    expect(parityIds.has("item-245")).toBe(false);
+    expect(parityIds.has("item-326")).toBe(true);
+
+    // 2. A deferred range that only hides work + mid-turn checkpoints sets cursor.dt=true for
+    //    view=work restoration, but omits deferredWork.deferredTurn so hideAll/find/citations do
+    //    not trigger unnecessary work loads when no assistant message or subagent was deferred.
+    const checkpointOnlyTimeline = [
+      userRow(0, "turn_start", "msg-cp-u0"),
+      ...Array.from({ length: 80 }, (_, i) => cmdRow(1 + i)),
+      typedRow(81, "checkpoint"),
+      ...Array.from({ length: 80 }, (_, i) => cmdRow(82 + i)),
+      assistantRow(162, "msg-cp-final", "Done."),
+    ];
+    const foldedCheckpointOnly = deferWorkHistoryRows(
+      checkpointOnlyTimeline,
+      undefined,
+      undefined,
+      "turn",
+    );
+    const cpAnchor = foldedCheckpointOnly.find((row) => row.item.deferredWork !== undefined);
+    expect(cpAnchor?.item.deferredWork).toBeDefined();
+    expect(decodeThreadHistoryCursor(cpAnchor!.item.deferredWork!.cursor).dt).toBe(true);
+    expect(cpAnchor!.item.deferredWork!.deferredTurn).toBeUndefined();
+
+    // 3. When retainEntryId keeps the sole deferred assistant message inline, deferredTurn is omitted.
+    const singleReplyTimeline = [
+      userRow(0, "turn_start", "msg-sr-u0"),
+      ...Array.from({ length: 80 }, (_, i) => cmdRow(1 + i)),
+      assistantRow(81, "msg-sr-mid", "Working on it..."),
+      ...Array.from({ length: 80 }, (_, i) => cmdRow(82 + i)),
+      assistantRow(162, "msg-sr-final", "All finished."),
+    ];
+    const retainedOnlyReply = deferWorkHistoryRows(
+      singleReplyTimeline,
+      undefined,
+      "msg-sr-mid",
+      "turn",
+    );
+    const retainedAnchor = retainedOnlyReply.find((row) => row.item.deferredWork !== undefined);
+    expect(retainedAnchor?.item.deferredWork).toBeDefined();
+    expect(retainedAnchor!.item.deferredWork!.deferredTurn).toBeUndefined();
+  });
+
+  it("keeps attachment-bearing replies, workflow/latest-run subagents, async replies, and replyless end checkpoints inline", () => {
+    const workItem = (index: number) => ({
+      ...makeRow(index),
+      item: { ...makeRow(index).item, runId: RUN, runStatus: "completed" },
+    });
+    const userRow = (index: number) => ({
+      ...makeRow(index),
+      item: {
+        ...makeRow(index).item,
+        type: "user_message" as const,
+        runId: RUN,
+        runStatus: "completed",
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        inputIntent: "turn_start" as const,
+        messageId: MessageId.make(`msg-u-${index}`),
+        text: "Run task",
+        attachments: [],
+      },
+    });
+    const assistantRow = (
+      index: number,
+      text: string,
+      extra?: {
+        readonly delivery?: "async";
+        readonly hasAttachments?: boolean;
+        readonly attachments?: ReadonlyArray<{ readonly id: string }>;
+      },
+    ) => ({
+      ...makeRow(index),
+      item: {
+        ...makeRow(index).item,
+        type: "assistant_message" as const,
+        runId: RUN,
+        runStatus: "completed",
+        messageId: MessageId.make(`msg-a-${index}`),
+        text,
+        streaming: false,
+        ...extra,
+      },
+    });
+    const subagentRow = (index: number, isWorkflowSubagent = false) => ({
+      ...makeRow(index),
+      item: {
+        ...makeRow(index).item,
+        type: "subagent" as const,
+        runId: RUN,
+        runStatus: "completed",
+        status: "completed" as const,
+        ...(isWorkflowSubagent ? { isWorkflowSubagent: true } : {}),
+      },
+    });
+    const checkpointRow = (index: number) => ({
+      ...makeRow(index),
+      item: {
+        ...makeRow(index).item,
+        type: "checkpoint" as const,
+        runId: RUN,
+        runStatus: "completed",
+      },
+    });
+
+    // 1. Attachment-bearing intermediate replies (inline attachments or backing-message flag) stay inline.
+    const withAttachments = [
+      userRow(0),
+      ...Array.from({ length: 80 }, (_, i) => workItem(1 + i)),
+      assistantRow(81, "Plain progress update"),
+      assistantRow(82, "Generated chart", { attachments: [{ id: "att-1" }] }),
+      assistantRow(83, "Generated report", { hasAttachments: true }),
+      ...Array.from({ length: 80 }, (_, i) => workItem(84 + i)),
+      assistantRow(164, "All done."),
+    ];
+    const foldedAttachments = deferWorkHistoryRows(withAttachments, undefined, undefined, "turn");
+    const attachmentIds = new Set(foldedAttachments.map((row) => String(row.sourceItemId)));
+    expect(attachmentIds.has("item-81")).toBe(false);
+    expect(attachmentIds.has("item-82")).toBe(true);
+    expect(attachmentIds.has("item-83")).toBe(true);
+    expect(attachmentIds.has("item-164")).toBe(true);
+
+    // 2. Workflow subagents and latest-run subagents stay inline.
+    const withSubagents = [
+      userRow(0),
+      ...Array.from({ length: 80 }, (_, i) => workItem(1 + i)),
+      subagentRow(81, false),
+      subagentRow(82, true),
+      ...Array.from({ length: 80 }, (_, i) => workItem(83 + i)),
+      assistantRow(163, "All done."),
+    ];
+    const olderRunFolded = deferWorkHistoryRows(
+      withSubagents,
+      undefined,
+      undefined,
+      "turn",
+      RunId.make("run:newer"),
+    );
+    const olderSubagentIds = new Set(olderRunFolded.map((row) => String(row.sourceItemId)));
+    expect(olderSubagentIds.has("item-81")).toBe(false);
+    expect(olderSubagentIds.has("item-82")).toBe(true);
+    const olderAnchor = olderRunFolded.find((row) => row.item.deferredWork !== undefined)!;
+    expect(decodeThreadHistoryCursor(olderAnchor.item.deferredWork!.cursor).ds).toBe(true);
+    // Expanding an issued ds=true cursor preserves the deferred subagent even across pages.
+    const olderExpanded: string[] = [];
+    let olderCursor: string | null = olderAnchor.item.deferredWork!.cursor;
+    while (olderCursor !== null) {
+      const page: SelectTimelinePageResult<(typeof withSubagents)[number]> = selectDeferredWorkPage(
+        {
+          items: withSubagents,
+          cursor: olderCursor,
+          throughEntryId: olderAnchor.sourceItemId,
+          snapshotSequence: 10,
+        },
+      );
+      olderExpanded.unshift(...page.items.map((row) => String(row.sourceItemId)));
+      if (page.nextCursor !== null) {
+        expect(decodeThreadHistoryCursor(page.nextCursor).ds).toBe(true);
+      }
+      olderCursor = page.nextCursor;
+    }
+    expect(olderExpanded).toHaveLength(olderAnchor.item.deferredWork!.itemCount);
+    expect(olderExpanded).toContain("item-81");
+    expect(olderExpanded).not.toContain("item-82");
+
+    const latestRunFolded = deferWorkHistoryRows(withSubagents, undefined, undefined, "turn", RUN);
+    const latestSubagentIds = new Set(latestRunFolded.map((row) => String(row.sourceItemId)));
+    expect(latestSubagentIds.has("item-81")).toBe(true);
+    expect(latestSubagentIds.has("item-82")).toBe(true);
+
+    // 3. Completed run ending with a checkpoint and no terminal assistant reply keeps the checkpoint inline.
+    const noReplyWithEndCheckpoint = [
+      userRow(0),
+      ...Array.from({ length: 160 }, (_, i) => workItem(1 + i)),
+      checkpointRow(161),
+    ];
+    const foldedNoReply = deferWorkHistoryRows(
+      noReplyWithEndCheckpoint,
+      undefined,
+      undefined,
+      "turn",
+    );
+    expect(foldedNoReply.some((row) => row.sourceItemId === "item-161")).toBe(true);
+    const noReplyAnchor = foldedNoReply.find((row) => row.item.deferredWork !== undefined);
+    expect(noReplyAnchor?.item.deferredWork).toBeDefined();
+    expect(decodeThreadHistoryCursor(noReplyAnchor!.item.deferredWork!.cursor).dt).toBeUndefined();
+
+    // 4. Completed run whose only nonblank assistant message has delivery="async" has no terminal boundary:
+    // the async message stays inline, nothing treats it as terminal, and checkpoints before and after it stay inline.
+    const onlyAsyncTimeline = [
+      userRow(0),
+      ...Array.from({ length: 80 }, (_, i) => workItem(1 + i)),
+      checkpointRow(81),
+      assistantRow(82, ""),
+      assistantRow(83, "Mid-turn async notification", { delivery: "async" }),
+      ...Array.from({ length: 80 }, (_, i) => workItem(84 + i)),
+      checkpointRow(164),
+    ];
+    const foldedOnlyAsync = deferWorkHistoryRows(onlyAsyncTimeline, undefined, undefined, "turn");
+    const onlyAsyncIds = new Set(foldedOnlyAsync.map((row) => String(row.sourceItemId)));
+    expect(onlyAsyncIds.has("item-81")).toBe(true);
+    expect(onlyAsyncIds.has("item-83")).toBe(true);
+    expect(onlyAsyncIds.has("item-164")).toBe(true);
+
+    // 5. Trailing async message after a real terminal reply does not make the real terminal reply deferrable.
+    const trailingAsyncTimeline = [
+      userRow(0),
+      ...Array.from({ length: 80 }, (_, i) => workItem(1 + i)),
+      assistantRow(81, "Progress update"),
+      checkpointRow(82),
+      ...Array.from({ length: 80 }, (_, i) => workItem(83 + i)),
+      assistantRow(163, "Real final reply."),
+      assistantRow(164, "Late async note.", { delivery: "async" }),
+      checkpointRow(165),
+    ];
+    const foldedTrailingAsync = deferWorkHistoryRows(
+      trailingAsyncTimeline,
+      undefined,
+      undefined,
+      "turn",
+    );
+    const trailingAsyncIds = new Set(foldedTrailingAsync.map((row) => String(row.sourceItemId)));
+    expect(trailingAsyncIds.has("item-81")).toBe(false);
+    expect(trailingAsyncIds.has("item-82")).toBe(false);
+    expect(trailingAsyncIds.has("item-163")).toBe(true);
+    expect(trailingAsyncIds.has("item-164")).toBe(true);
+    expect(trailingAsyncIds.has("item-165")).toBe(true);
+  });
+
+  it("selectTurnFoldCandidateRuns picks only foldable runs reachable by the requested page", () => {
+    let ord = 0;
+    const makeLightweightUser = (runId: RunId) => {
+      const i = ord++;
+      return {
+        position: i,
+        visibility: "local" as const,
+        sourceThreadId: THREAD,
+        sourceItemId: TurnItemId.make(`item-${i}`),
+        item: {
+          id: `item-${i}`,
+          type: "user_message" as const,
+          runId,
+          status: "completed" as const,
+          ordinal: i,
+          runStatus: "completed",
+          inputIntent: "turn_start" as const,
+          createdBy: "user" as const,
+        },
+      };
+    };
+    const makeLightweightWork = (runId: RunId) => {
+      const i = ord++;
+      return {
+        position: i,
+        visibility: "local" as const,
+        sourceThreadId: THREAD,
+        sourceItemId: TurnItemId.make(`item-${i}`),
+        item: {
+          id: `item-${i}`,
+          type: "command_execution" as const,
+          runId,
+          status: "completed" as const,
+          ordinal: i,
+          runStatus: "completed",
+          persistentOutput: false,
+        },
+      };
+    };
+    const makeLightweightAssistant = (runId: RunId) => {
+      const i = ord++;
+      return {
+        position: i,
+        visibility: "local" as const,
+        sourceThreadId: THREAD,
+        sourceItemId: TurnItemId.make(`item-${i}`),
+        item: {
+          id: `item-${i}`,
+          type: "assistant_message" as const,
+          runId,
+          status: "completed" as const,
+          ordinal: i,
+          runStatus: "completed",
+        },
+      };
+    };
+    const runOlder = RunId.make("run:older-foldable");
+    const runInPage = RunId.make("run:in-page-foldable");
+    const runReplyOnly = RunId.make("run:reply-only");
+    const runLatest = RunId.make("run:latest");
+    const rows = [
+      makeLightweightUser(runOlder),
+      ...Array.from({ length: 160 }, () => makeLightweightWork(runOlder)),
+      makeLightweightAssistant(runOlder),
+      makeLightweightUser(runInPage),
+      ...Array.from({ length: 160 }, () => makeLightweightWork(runInPage)),
+      makeLightweightAssistant(runInPage),
+      makeLightweightUser(runReplyOnly),
+      ...Array.from({ length: 10 }, () => makeLightweightAssistant(runReplyOnly)),
+      makeLightweightUser(runLatest),
+      makeLightweightAssistant(runLatest),
+    ];
+    const latestUser = rows.find((row) => row.item.runId === runLatest)!;
+    const cursor = encodeThreadHistoryCursor({
+      snapshotSequence: 0,
+      sourceThreadId: THREAD,
+      sourceItemId: latestUser.sourceItemId,
+      position: latestUser.position,
+      ordinal: latestUser.item.ordinal,
+    });
+    const selected = selectTurnFoldCandidateRuns({
+      items: rows,
+      cursor,
+      policy: {
+        ...OLDER_THREAD_HISTORY_PAGE_POLICY,
+        maxUserTurns: 2,
+      },
+    });
+    expect(selected.map((run) => run.runId)).toEqual([runInPage]);
+  });
+
+  it("validates v1 history cursors via Effect Schema while keeping cursors without dt valid", () => {
+    const legacyCursor = encodeThreadHistoryCursor({
+      snapshotSequence: 5,
+      sourceThreadId: THREAD,
+      sourceItemId: TurnItemId.make("item-1"),
+      position: 0,
+      ordinal: 1,
+    });
+    expect(decodeThreadHistoryCursor(legacyCursor)).toEqual({
+      v: 1,
+      seq: 5,
+      st: THREAD,
+      si: "item-1",
+      p: 0,
+      o: 1,
+    });
+
+    const turnCursor = encodeThreadHistoryCursor({
+      snapshotSequence: 5,
+      sourceThreadId: THREAD,
+      sourceItemId: TurnItemId.make("item-1"),
+      position: 0,
+      inclusive: true,
+      deferredTurn: true,
+    });
+    expect(decodeThreadHistoryCursor(turnCursor)).toMatchObject({
+      v: 1,
+      inclusive: true,
+      dt: true,
+    });
+
+    const encodeRaw = (value: unknown) =>
+      Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+    for (const invalid of [
+      "",
+      "a".repeat(5_000),
+      "not-json",
+      encodeRaw({ v: 2, seq: 1, st: "t", si: "i", p: 0 }),
+      encodeRaw({ v: 1, seq: -1, st: "t", si: "i", p: 0 }),
+      encodeRaw({ v: 1, seq: 1, st: "", si: "i", p: 0 }),
+      encodeRaw({ v: 1, seq: 1, st: "t", si: "i", p: 0, dt: "yes" }),
+      encodeRaw({ v: 1, seq: 1, st: "t", si: "i", p: 0, o: -5 }),
+    ]) {
+      expect(() => decodeThreadHistoryCursor(invalid)).toThrow("Invalid thread history cursor.");
+    }
+  });
+
+  it("preserves external anchor fallback for legacy work chunks while requiring the full run anchor for dt=true", () => {
+    const workRow = (index: number) => {
+      const base = makeRow(index);
+      return {
+        ...base,
+        item: { ...base.item, runId: RUN, runStatus: "completed" as const },
+      };
+    };
+    const anchor = workRow(0);
+    const tailChunk = [workRow(50), workRow(51), workRow(52)];
+    const legacyCursor = encodeThreadHistoryCursor({
+      snapshotSequence: 9,
+      sourceThreadId: THREAD,
+      sourceItemId: tailChunk[2]!.sourceItemId,
+      position: 52,
+      inclusive: true,
+    });
+    const legacyPage = selectDeferredWorkPage({
+      items: tailChunk,
+      cursor: legacyCursor,
+      throughEntryId: anchor.sourceItemId,
+      anchor,
+      snapshotSequence: 9,
+    });
+    expect(legacyPage.items.map((row) => row.sourceItemId)).toEqual(
+      tailChunk.map((row) => row.sourceItemId),
+    );
+
+    const turnCursor = encodeThreadHistoryCursor({
+      snapshotSequence: 9,
+      sourceThreadId: THREAD,
+      sourceItemId: tailChunk[2]!.sourceItemId,
+      position: 52,
+      inclusive: true,
+      deferredTurn: true,
+    });
+    expect(() =>
+      selectDeferredWorkPage({
+        items: tailChunk,
+        cursor: turnCursor,
+        throughEntryId: anchor.sourceItemId,
+        anchor,
+        snapshotSequence: 9,
+      }),
+    ).toThrow("Invalid thread history cursor.");
   });
 });

@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Stream from "effect/Stream";
 import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
@@ -19,6 +20,7 @@ import { EnvironmentAuth, ServerAuthMissingCredentialError } from "../../auth/En
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import { HostResources } from "../../resourceTelemetry/HostResources.ts";
+import { CALM_HOST_PRESSURE } from "@t3tools/contracts";
 import * as PersonalSecretRepository from "../secrets/PersonalSecretRepository.ts";
 import {
   makeCoolifyHealthReader,
@@ -103,6 +105,8 @@ const fixture = (options: {
                 totalMemoryBytes: 16 * GB,
               };
             }),
+            pressure: Stream.empty,
+            readPressure: Effect.succeed(CALM_HOST_PRESSURE),
           }),
         ),
       ),

@@ -11,7 +11,7 @@ import {
   AlertDialogTitle,
 } from "~/components/ui/alert-dialog";
 import { Button } from "~/components/ui/button";
-import { useResetCredit } from "~/components/usage/UsageLimits";
+import { usePersonalResetCredit } from "./usePersonalResetCredit";
 
 import {
   resetCreditConfirm,
@@ -26,7 +26,7 @@ const PHONE_BUTTON = "max-sm:h-11 max-sm:text-[15px]";
 
 /**
  * A provider's banked reset credits in the usage sheet, with Redeem and its
- * confirm. The redeem itself is upstream's (`useResetCredit`, the Limits tab's
+ * confirm. The redeem itself is `usePersonalResetCredit` (the Limits tab's former
  * hook): this is only the Bots look. Loaded lazily by the sheet, so the
  * upstream usage module never weighs on the Chats screen's first paint.
  *
@@ -49,7 +49,7 @@ export default function PersonalResetCredits({
   readonly onRedeemed: () => void;
 }): JSX.Element | null {
   const { credits, input } = resetCredits;
-  const { canManageProviders, confirming, setConfirming, busy, status, redeem } = useResetCredit(
+  const { canManageProviders, confirming, setConfirming, busy, status, redeem } = usePersonalResetCredit(
     environmentId,
     input,
   );

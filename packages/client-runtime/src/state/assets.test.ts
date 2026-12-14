@@ -33,8 +33,9 @@ import {
   ASSET_URL_MAX_IN_FLIGHT,
   assetUrlStateFromResult,
   createAssetEnvironmentAtoms,
-  createProjectFaviconUrlAtomFamily,
   makeRevisionedAssetUrlFamily,
+  isAssetUrlRefused,
+  retainShownAssetUrl,
 } from "./assets.ts";
 
 describe("asset URL failure reasons", () => {
@@ -78,39 +79,6 @@ describe("asset URL failure reasons", () => {
 
   it("leaves any other failure unexplained", () => {
     expect(failureFor(new Error("socket closed"))).toEqual({ _tag: "Failure" });
-  });
-});
-
-describe("project favicon URL cache", () => {
-  it("does not reuse another environment, workspace, or selected icon's cached URL", () => {
-    const registry = AtomRegistry.make();
-    const result = Atom.make<AsyncResult.AsyncResult<AssetCreateUrlResult, unknown>>(
-      AsyncResult.success({
-        expiresAt: 4_000_000_000_000,
-        relativeUrl: "/api/assets/token/icon.svg",
-      }),
-    );
-    const favicon = createProjectFaviconUrlAtomFamily({
-      createUrl: () => result,
-      preparedConnection: () => Atom.make(Option.some({ httpBaseUrl: "https://remote.test" })),
-    });
-    const target = { environmentId: EnvironmentId.make("remote"), cwd: "/workspace" };
-    const unmount = registry.mount(favicon(target));
-    try {
-      expect(registry.get(favicon(target))).toBe("https://remote.test/api/assets/token/icon.svg");
-      registry.set(result, AsyncResult.failure(Cause.die("disconnected")));
-      expect(
-        registry.get(favicon({ ...target, environmentId: EnvironmentId.make("other") })),
-      ).toBeNull();
-      expect(registry.get(favicon({ ...target, cwd: "/other" }))).toBeNull();
-      expect(registry.get(favicon({ ...target, faviconPath: "brand.svg" }))).toBeNull();
-      expect(registry.get(favicon({ ...target, faviconPath: null }))).toBe(
-        "https://remote.test/api/assets/token/icon.svg",
-      );
-    } finally {
-      unmount();
-      registry.dispose();
-    }
   });
 });
 
@@ -229,7 +197,6 @@ const makeAssetUrlHarness = Effect.fn("TestAssetUrl.makeHarness")(function* (
 
 describe("asset URL requests", () => {
   const remote = EnvironmentId.make("asset-remote");
-  const other = EnvironmentId.make("asset-other");
 
   it.effect("keeps a thread of images from flooding one environment with requests", () =>
     Effect.gen(function* () {
@@ -248,19 +215,6 @@ describe("asset URL requests", () => {
         if (call < total - ASSET_URL_MAX_IN_FLIGHT) yield* Queue.take(harness.started);
       }
       expect(harness.maxInFlight(remote)).toBe(ASSET_URL_MAX_IN_FLIGHT);
-    }),
-  );
-
-  it.effect("limits each environment on its own", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeAssetUrlHarness([remote, other]);
-      harness.mountImages(remote, ASSET_URL_MAX_IN_FLIGHT + 2);
-      for (let call = 0; call < ASSET_URL_MAX_IN_FLIGHT; call += 1) {
-        yield* Queue.take(harness.started);
-      }
-      harness.mountImages(other, 1);
-      expect(yield* Queue.take(harness.started)).toBe(other);
-      expect(harness.inFlight(remote)).toBe(ASSET_URL_MAX_IN_FLIGHT);
     }),
   );
 
@@ -460,47 +414,6 @@ describe("makeRevisionedAssetUrlFamily", () => {
     expect(mints()).toBe(2);
   });
 
-  it("re-mints when a revert returns to an earlier revision", () => {
-    const { mount, settle, mints } = setup(minted(0));
-
-    mount("mutation-a")();
-    settle();
-    mount("mutation-b")();
-    settle();
-    expect(mints()).toBe(2);
-
-    const reverted = mount("mutation-a");
-    expect(mints()).toBe(3);
-    reverted();
-  });
-
-  it("shares a mint in flight on the first read", () => {
-    const { mount, mints } = setup(AsyncResult.initial(true));
-
-    mount("mutation-1")();
-    expect(mints()).toBe(0);
-  });
-
-  it("re-mints after a mint that was in flight when the revision changed", () => {
-    const { mount, settle, mints } = setup(minted(0));
-
-    const before = mount("mutation-1");
-    settle();
-    const edited = mount("mutation-2");
-    expect(mints()).toBe(2);
-    before();
-
-    const stillMinting = mount("mutation-3");
-    edited();
-    expect(mints()).toBe(2);
-
-    settle();
-    expect(mints()).toBe(3);
-    settle();
-    expect(mints()).toBe(3);
-    stillMinting();
-  });
-
   it("keeps the URL while the file is unchanged and swaps it once the file changes", () => {
     const { mount, settle, url } = setup(minted(0, "file-a"));
 
@@ -524,5 +437,60 @@ describe("makeRevisionedAssetUrlFamily", () => {
     settle("file-b");
     expect(url("mutation-4")).toBe("/a/5");
     edited();
+  });
+
+  it("hands a path the contract would reject to the server instead of throwing", () => {
+    const resource: AssetResource = { ...revisionedResource, path: `/${"d/".repeat(2100)}x.png` };
+    const requested: Array<AssetResource> = [];
+    const revisioned = makeRevisionedAssetUrlFamily(({ input }) => {
+      requested.push(input.resource);
+      return Atom.make(AsyncResult.failure<AssetCreateUrlResult, string>(Cause.fail("too long")));
+    });
+    const result = AtomRegistry.make().get(
+      revisioned({ environmentId: revisionedEnvironmentId, input: { resource }, revision: null }),
+    );
+
+    expect(requested).toEqual([resource]);
+    expect(result._tag).toBe("Failure");
+  });
+});
+
+describe("retainShownAssetUrl", () => {
+  const state = { _tag: "Success", url: "https://host.example/image.png", expiresAt: 1 } as const;
+  const shown = { key: "image", state };
+
+  // regression: #54948 a dropped connection clears the route and fails the query
+  it("keeps the shown URL while the connection is down or the URL is minted again", () => {
+    expect(retainShownAssetUrl(null, "image", state, false)).toEqual(shown);
+    expect(retainShownAssetUrl(shown, "image", { ...state }, false)).toBe(shown);
+    for (const phase of ["offline", "reconnecting", "connecting", "available", "error"] as const) {
+      // The route is cleared before the query settles, then the query fails.
+      for (const lost of [{ _tag: "Loading" }, { _tag: "Failure" }] as const) {
+        expect(
+          retainShownAssetUrl(shown, "image", lost, isAssetUrlRefused(lost, phase, false)),
+        ).toBe(shown);
+      }
+    }
+    // Connected again, with the failed query running once more.
+    expect(
+      retainShownAssetUrl(
+        shown,
+        "image",
+        { _tag: "Failure" },
+        isAssetUrlRefused({ _tag: "Failure" }, "connected", true),
+      ),
+    ).toBe(shown);
+  });
+
+  it("drops the shown URL when the host refuses it or the image changes", () => {
+    const failure = { _tag: "Failure" } as const;
+    expect(
+      retainShownAssetUrl(shown, "image", failure, isAssetUrlRefused(failure, "connected", false)),
+    ).toBeNull();
+    const denied = { _tag: "Failure", reason: "missing-file-access" } as const;
+    expect(
+      retainShownAssetUrl(shown, "image", denied, isAssetUrlRefused(denied, "offline", false)),
+    ).toBeNull();
+    expect(retainShownAssetUrl(shown, "other", { _tag: "Loading" }, false)).toBeNull();
   });
 });

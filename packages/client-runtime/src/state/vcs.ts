@@ -1,13 +1,16 @@
 import {
   type EnvironmentId,
+  type ThreadId,
   type VcsListRefsInput,
   type VcsListRefsResult,
+  type VcsRefreshStatusResponse,
   type VcsStatusResult,
   WS_METHODS,
 } from "@t3tools/contracts";
 import { applyGitStatusStreamEvent } from "@t3tools/shared/git";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
@@ -15,32 +18,35 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Atom, AtomRegistry } from "effect/reactivity";
 
-import {
-  createEnvironmentRpcCommand,
-  createEnvironmentRpcSubscriptionAtomFamily,
-  createEnvironmentSubscriptionAtomFamily,
-} from "./runtime.ts";
+import { createEnvironmentRpcCommand, createEnvironmentSubscriptionAtomFamily } from "./runtime.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import {
   request,
+  requestGuarded,
   subscribe,
   subscribeVcsBranch,
   refreshVcsBranch,
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
-import { followStreamInEnvironment } from "./runtime.ts";
+import { type AtomCommand, followStreamInEnvironment, runAtomCommand } from "./runtime.ts";
 import { vcsCommandConcurrency, vcsCommandScheduler } from "./vcsCommandScheduler.ts";
 import {
   invalidateCachedVcsRefs,
+  invalidateCachedVcsRefsIfChanged,
   vcsRefsCacheStateAtom,
   withVcsRefsPersistenceLock,
 } from "./vcsRefInvalidation.ts";
 
 // Share freshness across search and pagination keys, but keep it local to this registry.
 const serverRefsRevisionAtom = Atom.family((_key: string) => Atom.make(0).pipe(Atom.keepAlive));
+
+type VcsRefsTarget = {
+  readonly environmentId: EnvironmentId;
+  readonly input: { readonly cwd: string };
+};
 
 const OFFLINE_BRANCH_LIST_LIMIT = 100;
 const VCS_REFS_IDLE_TTL_MS = 30_000;
@@ -61,7 +67,7 @@ function canUseVcsRefsCache(input: VcsListRefsInput): boolean {
   );
 }
 
-export const commitVcsRefsRefresh = Effect.fn("CachedVcsRefsState.commitRefresh")(function* (
+const commitVcsRefsRefresh = Effect.fn("CachedVcsRefsState.commitRefresh")(function* (
   registry: AtomRegistry.AtomRegistry,
   cache: Persistence.EnvironmentCacheStore["Service"],
   input: {
@@ -254,6 +260,29 @@ function cachedVcsRefsChanges(
   );
 }
 
+// A background fetch moves refs without any client command, so lists already open reload on it.
+const reloadRefsWhenRevisionMoves =
+  (cwd: string) =>
+  <E, R>(statuses: Stream.Stream<VcsStatusResult, E, R>) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const registry = yield* AtomRegistry.AtomRegistry;
+        const { environmentId } = (yield* EnvironmentSupervisor.EnvironmentSupervisor).target;
+        let started = false;
+        let seen: number | undefined;
+        return statuses.pipe(
+          Stream.tap((status) => {
+            const previous = seen;
+            seen = status.refsRevision ?? previous;
+            // A status cached before any poll has no revision, so the first one can follow a fetch.
+            const moved = started && seen !== previous;
+            started = true;
+            return moved ? invalidateCachedVcsRefs(registry, { environmentId, cwd }) : Effect.void;
+          }),
+        );
+      }),
+    );
+
 export function createVcsEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | Persistence.EnvironmentCacheStore | R, E>,
 ) {
@@ -283,22 +312,53 @@ export function createVcsEnvironmentAtoms<R, E>(
     readonly environmentId: EnvironmentId;
     readonly input: VcsListRefsInput;
   }) => listRefsFamily(JSON.stringify([target.environmentId, target.input]));
-  const invalidateRefs = (
-    target: { readonly environmentId: EnvironmentId; readonly input: { readonly cwd: string } },
-    registry: AtomRegistry.AtomRegistry,
-  ) =>
+  const invalidateRefs = (target: VcsRefsTarget, registry: AtomRegistry.AtomRegistry) =>
     invalidateCachedVcsRefs(registry, {
       environmentId: target.environmentId,
       cwd: target.input.cwd,
     });
 
+  const refreshStatusChangedRefs = {
+    onStart: (target: VcsRefsTarget, registry: AtomRegistry.AtomRegistry) =>
+      registry.get(vcsRefsCacheStateAtom(target)).revision,
+    onSuccess: (
+      target: VcsRefsTarget,
+      registry: AtomRegistry.AtomRegistry,
+      result: VcsRefreshStatusResponse,
+      startedAtRevision: number | undefined,
+    ) =>
+      invalidateCachedVcsRefsIfChanged(
+        registry,
+        { environmentId: target.environmentId, cwd: target.input.cwd },
+        result.refsDigest,
+        startedAtRevision,
+      ),
+  };
+  // A failed remote refresh may have fetched refs before failing; a local-only read cannot.
+  const refreshStatusInvalidation = {
+    ...refreshStatusChangedRefs,
+    onSettled: (
+      target: VcsRefsTarget,
+      registry: AtomRegistry.AtomRegistry,
+      exit: Exit.Exit<VcsRefreshStatusResponse, unknown>,
+    ) => (Exit.isSuccess(exit) ? Effect.void : invalidateRefs(target, registry)),
+  };
+
+  type StatusMode = "local:slim" | "full:slim" | "local:files" | "full:files";
+  const encodeStatusMode = (includeRemote: boolean, includeFiles: boolean): StatusMode =>
+    `${includeRemote ? "full" : "local"}:${includeFiles ? "files" : "slim"}`;
+  const decodeStatusMode = (mode: StatusMode) => ({
+    includeRemote: mode.startsWith("full:"),
+    includeFiles: mode.endsWith(":files"),
+  });
   const statusKey = (environmentId: EnvironmentId, cwd: string) =>
     JSON.stringify([environmentId, cwd]);
   type StatusModeState = {
-    full: number;
-    local: number;
+    readers: number;
+    remote: number;
+    files: number;
     reconcileScheduled: boolean;
-    readonly wantFull: SubscriptionRef.SubscriptionRef<boolean>;
+    readonly desiredMode: SubscriptionRef.SubscriptionRef<StatusMode>;
   };
   const statusModes = new WeakMap<AtomRegistry.AtomRegistry, Map<string, StatusModeState>>();
   const statusModeFor = (registry: AtomRegistry.AtomRegistry, key: string): StatusModeState => {
@@ -310,10 +370,11 @@ export function createVcsEnvironmentAtoms<R, E>(
     let state = byKey.get(key);
     if (state === undefined) {
       state = {
-        full: 0,
-        local: 0,
+        readers: 0,
+        remote: 0,
+        files: 0,
         reconcileScheduled: false,
-        wantFull: Effect.runSync(SubscriptionRef.make(false)),
+        desiredMode: Effect.runSync(SubscriptionRef.make<StatusMode>("local:slim")),
       };
       byKey.set(key, state);
     }
@@ -321,33 +382,44 @@ export function createVcsEnvironmentAtoms<R, E>(
   };
   const reconcileStatusMode = (state: StatusModeState) => {
     // Keep the idle stream's current mode once all readers unmount so idle TTL never opens a new stream.
-    if (state.full > 0) {
-      Effect.runSync(SubscriptionRef.set(state.wantFull, true));
-    } else if (state.local > 0) {
-      Effect.runSync(SubscriptionRef.set(state.wantFull, false));
-    }
+    if (state.readers === 0) return;
+    Effect.runSync(
+      SubscriptionRef.set(state.desiredMode, encodeStatusMode(state.remote > 0, state.files > 0)),
+    );
   };
   const adjustStatusReader = (
     registry: AtomRegistry.AtomRegistry,
     key: string,
-    kind: "full" | "local",
+    mode: StatusMode,
     delta: 1 | -1,
   ) => {
     const state = statusModeFor(registry, key);
-    state[kind] = Math.max(0, state[kind] + delta);
-    if (delta === 1 && state.full > 0) {
-      Effect.runSync(SubscriptionRef.set(state.wantFull, true));
-      return;
+    const { includeRemote, includeFiles } = decodeStatusMode(mode);
+    state.readers = Math.max(0, state.readers + delta);
+    if (includeRemote) state.remote = Math.max(0, state.remote + delta);
+    if (includeFiles) state.files = Math.max(0, state.files + delta);
+    if (delta === 1) {
+      const currentMode = Effect.runSync(SubscriptionRef.get(state.desiredMode));
+      const current = decodeStatusMode(currentMode);
+      const upgraded = encodeStatusMode(
+        current.includeRemote || state.remote > 0,
+        current.includeFiles || state.files > 0,
+      );
+      const exact = encodeStatusMode(state.remote > 0, state.files > 0);
+      if (upgraded !== currentMode) {
+        Effect.runSync(SubscriptionRef.set(state.desiredMode, upgraded));
+      }
+      if (upgraded === exact) return;
     }
     if (state.reconcileScheduled) return;
     state.reconcileScheduled = true;
-    // Defer downgrade/cleanup reconciliation so simultaneous unmounts see both counts at zero.
+    // Defer downgrade/cleanup reconciliation so simultaneous unmounts see all counts at zero.
     registry.schedulerAsync.makeDispatcher().scheduleTask(() => {
       state.reconcileScheduled = false;
       reconcileStatusMode(state);
     }, 0);
   };
-  // One shared stream per checkout; switching full/local cancels the outgoing feed immediately while keeping the last value.
+  // One shared stream per checkout; switching remote/files modes cancels the outgoing feed immediately while keeping the last value.
   const statusStream = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:vcs:status",
     idleTtlMs: VCS_STATUS_IDLE_TTL_MS,
@@ -358,14 +430,16 @@ export function createVcsEnvironmentAtoms<R, E>(
           const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
           const key = statusKey(supervisor.target.environmentId, cwd);
           const state = statusModeFor(registry, key);
-          return SubscriptionRef.changes(state.wantFull).pipe(
+          return SubscriptionRef.changes(state.desiredMode).pipe(
             Stream.changes,
-            Stream.switchMap((wantFull) =>
-              subscribe(
-                WS_METHODS.subscribeVcsStatus,
-                wantFull ? { cwd } : { cwd, includeRemote: false },
-              ),
-            ),
+            Stream.switchMap((mode) => {
+              const { includeRemote, includeFiles } = decodeStatusMode(mode);
+              return subscribe(WS_METHODS.subscribeVcsStatus, {
+                cwd,
+                ...(includeRemote ? {} : { includeRemote: false }),
+                omitWorkingTreeFiles: !includeFiles,
+              });
+            }),
             Stream.mapAccum(
               () => null as VcsStatusResult | null,
               (current, event) => {
@@ -373,9 +447,10 @@ export function createVcsEnvironmentAtoms<R, E>(
                 return [next, [next]] as const;
               },
             ),
+            reloadRefsWhenRevisionMoves(cwd),
             Stream.ensuring(
               Effect.sync(() => {
-                if (state.full === 0 && state.local === 0) {
+                if (state.readers === 0) {
                   statusModes.get(registry)?.delete(key);
                 }
               }),
@@ -385,15 +460,15 @@ export function createVcsEnvironmentAtoms<R, E>(
       ),
   });
   const statusPresence = Atom.family((presenceKey: string) => {
-    const [kind, key] = JSON.parse(presenceKey) as ["full" | "local", string];
+    const [mode, key] = JSON.parse(presenceKey) as [StatusMode, string];
     return Atom.make((get) => {
-      adjustStatusReader(get.registry, key, kind, 1);
-      get.addFinalizer(() => adjustStatusReader(get.registry, key, kind, -1));
+      adjustStatusReader(get.registry, key, mode, 1);
+      get.addFinalizer(() => adjustStatusReader(get.registry, key, mode, -1));
       return true;
     }).pipe(Atom.withLabel(`environment-data:vcs:status-presence:${presenceKey}`));
   });
   const statusReader = Atom.family((presenceKey: string) => {
-    const [, key] = JSON.parse(presenceKey) as ["full" | "local", string];
+    const [, key] = JSON.parse(presenceKey) as [StatusMode, string];
     const [environmentId, cwd] = JSON.parse(key) as [EnvironmentId, string];
     const stream = statusStream({ environmentId, input: { cwd } });
     return Atom.transform(
@@ -432,8 +507,11 @@ export function createVcsEnvironmentAtoms<R, E>(
       readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeVcsStatus>;
     }) => {
       const key = statusKey(target.environmentId, target.input.cwd);
-      const kind = target.input.includeRemote === false ? "local" : "full";
-      return statusReader(JSON.stringify([kind, key]));
+      const mode = encodeStatusMode(
+        target.input.includeRemote !== false,
+        target.input.omitWorkingTreeFiles === false,
+      );
+      return statusReader(JSON.stringify([mode, key]));
     },
     pull: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:pull",
@@ -447,14 +525,20 @@ export function createVcsEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vcsRefreshStatus,
       scheduler: vcsCommandScheduler,
       concurrency: vcsCommandConcurrency,
-      onSettled: invalidateRefs,
+      ...refreshStatusInvalidation,
     }),
     // Outside the serial queue: it only reads status, and a checkout picked right after opening
     // the picker must not wait behind that read.
     refreshLocalStatusForPicker: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:refresh-local-status-for-picker",
       tag: WS_METHODS.vcsRefreshStatus,
-      onSettled: invalidateRefs,
+      execute: (input: { readonly cwd: string; readonly omitResult?: boolean }) =>
+        requestGuarded(WS_METHODS.vcsRefreshStatus, {
+          cwd: input.cwd,
+          localOnly: true,
+          omitResult: input.omitResult ?? true,
+        }),
+      ...refreshStatusChangedRefs,
     }),
     createWorktree: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:create-worktree",
@@ -463,9 +547,10 @@ export function createVcsEnvironmentAtoms<R, E>(
       concurrency: vcsCommandConcurrency,
       onSettled: invalidateRefs,
     }),
-    worktreeSetup: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    worktreeSetup: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:vcs:worktree-setup",
-      tag: WS_METHODS.subscribeWorktreeSetup,
+      subscribe: ({ threadId }: { readonly threadId: ThreadId }) =>
+        subscribe(WS_METHODS.subscribeWorktreeSetup, { threadId, includeProjectCheck: true }),
       idleTtlMs: VCS_STATUS_IDLE_TTL_MS,
     }),
     cancelWorktreeSetup: createEnvironmentRpcCommand(runtime, {
@@ -507,3 +592,42 @@ export * from "./gitActions.ts";
 export * from "./vcsAction.ts";
 export * from "./vcsRef.ts";
 export * from "./vcsStatusRevalidation.ts";
+
+/**
+ * Whether a ref with exactly this name exists in the checkout, for a base branch a draft carries
+ * to another machine. Null when the machine could not answer.
+ */
+export async function readRefExists<E>(
+  registry: AtomRegistry.AtomRegistry,
+  readRefs: AtomCommand<
+    { readonly environmentId: EnvironmentId; readonly input: VcsListRefsInput },
+    VcsListRefsResult,
+    E
+  >,
+  target: { readonly environmentId: EnvironmentId; readonly cwd: string; readonly name: string },
+): Promise<boolean | null> {
+  const signal = AbortSignal.timeout(5_000);
+  let cursor: number | undefined;
+  do {
+    const page = await runAtomCommand(
+      registry,
+      readRefs,
+      {
+        environmentId: target.environmentId,
+        input: {
+          cwd: target.cwd,
+          query: target.name.slice(0, 256),
+          includeMatchingRemoteRefs: true,
+          // Only a refresh confirms a ref created outside T3 Code since the last listing.
+          refresh: cursor === undefined,
+          ...(cursor === undefined ? {} : { cursor }),
+        },
+      },
+      { signal, reportFailure: false },
+    );
+    if (page._tag !== "Success") return null;
+    if (page.value.refs.some((ref) => ref.name === target.name)) return true;
+    cursor = page.value.nextCursor ?? undefined;
+  } while (cursor !== undefined);
+  return false;
+}

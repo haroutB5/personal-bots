@@ -26,7 +26,12 @@ export const layer = McpToolAccess.toLayer(ToolSearchToolkit, {
                 personalBot,
                 McpToolExposure.personalBotListingOptions(scope.capabilities),
               );
-      return { tools: yield* exposure.search(scope.thread.providerSessionId, query, filter) };
+      return {
+        tools: yield* exposure.search(scope.thread.providerSessionId, query, {
+          mode: scope.toolExposure,
+          filter,
+        }),
+      };
     }),
   ),
   tool_call: McpToolAccess.readsAsCaller(({ name, arguments: args }) =>

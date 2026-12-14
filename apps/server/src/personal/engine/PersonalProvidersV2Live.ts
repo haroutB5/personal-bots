@@ -94,7 +94,7 @@ const make = Effect.gen(function* () {
       registry.refreshInstance(instanceId).pipe(Effect.mapError(providersError("refreshInstance"))),
     invalidateUsage: (instanceId: ProviderInstanceId) =>
       instances.getInstance(instanceId).pipe(
-        Effect.flatMap((instance) => instance?.snapshot.refreshUsage ?? Effect.void),
+        Effect.flatMap((instance) => instance?.snapshot.refreshUsage?.({ fresh: true }) ?? Effect.void),
         Effect.mapError(providersError("invalidateUsage")),
       ),
     listSessions: () =>

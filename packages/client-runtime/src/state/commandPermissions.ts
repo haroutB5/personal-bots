@@ -1,8 +1,6 @@
 import {
   clientRpcRequiredScopes,
   sessionGrantsScope,
-  authScopeRequiredResponse,
-  EnvironmentAuthorizationError,
   type EnvironmentId,
   type AuthEnvironmentScope,
   type SessionGrantInput,
@@ -12,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { scopeRequiredError } from "../rpc/client.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
 
 /**
@@ -63,12 +62,7 @@ function makeCommandPermissions<R, E>(
       (scope) => Option.isNone(session) || !sessionGrantsScope(session.value, scope),
     );
     if (missing === undefined) return Effect.void;
-    return Effect.fail(
-      new EnvironmentAuthorizationError({
-        ...authScopeRequiredResponse(missing),
-        message: `This connection requires ${missing}.`,
-      }),
-    );
+    return Effect.fail(scopeRequiredError(missing));
   };
   const authorize = (
     registry: AtomRegistry.AtomRegistry,

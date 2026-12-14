@@ -332,19 +332,15 @@ function promptTokens(totals: UsageTokenTotals): number {
 }
 
 // A tier without the requested speed keeps the base tier's rate for that speed.
-function ratesAt(rate: ModelRate, speed: UsageSpeed, totals: UsageTokenTotals): TokenRates {
-  let tier: SpeedRates | undefined;
-  const tiers = rate.contextTiers;
-  if (tiers.length > 0) {
-    const prompt = promptTokens(totals);
-    for (let i = 0; i < tiers.length; i += 1) {
-      const candidate = tiers[i]!;
-      if (prompt > candidate.thresholdTokens) {
-        tier = candidate.rate;
-        break;
-      }
-    }
-  }
+function ratesAt(
+  rate: ModelRate,
+  speed: UsageSpeed,
+  totals: UsageTokenTotals,
+  modelCalls?: number,
+): TokenRates {
+  // Tiers apply per request; a multi-call turn sums its calls, so compare the average.
+  const prompt = promptTokens(totals) / Math.max(1, modelCalls ?? 1);
+  const tier = rate.contextTiers.find((tier) => prompt > tier.thresholdTokens)?.rate;
   if (speed === "standard") return tier ?? rate;
   return tier?.[speed] ?? rate[speed] ?? tier ?? rate;
 }
@@ -396,6 +392,14 @@ export function lookupRate(table: RateTable, model: string): ModelRate | null {
   return rate;
 }
 
+/** A priceable model the table has no rate for; a newer table may list it. */
+export function isUnlistedModel(table: RateTable, model: string): boolean {
+  const bareName = bareModelName(stripVariantSuffix(normalizeRateKey(model)));
+  return (
+    bareName.length > 0 && !UNPRICEABLE_MODELS.has(bareName) && lookupRate(table, model) === null
+  );
+}
+
 function resolveRate(table: RateTable, model: string): ModelRate | null {
   const key = stripVariantSuffix(normalizeRateKey(model));
   const bareName = bareModelName(key);
@@ -414,6 +418,7 @@ export type PricedRecord = Pick<
   | "totals"
   | "cacheCreation1hTokens"
   | "speed"
+  | "modelCalls"
   | "reportedCostUsd"
 >;
 
@@ -479,7 +484,7 @@ export function priceUsageCost(
   const rate = override ?? baseRate(table, record);
   if (rate === null) return reported;
   if (reported !== null) return reported;
-  const rates = ratesAt(rate, record.speed, totals);
+  const rates = ratesAt(rate, record.speed, totals, record.modelCalls);
   const oneHour = Math.min(record.cacheCreation1hTokens ?? 0, totals.cacheCreationTokens);
   return (
     totals.uncachedInputTokens * rates.inputCostPerToken +
@@ -519,7 +524,7 @@ export function priceUsageWithCacheSavings(
     return reported === null ? unsplit(0, "unpriced", 0) : unsplit(reported, "providerReported", 0);
   }
 
-  const effectiveRates = ratesAt(rate, record.speed, totals);
+  const effectiveRates = ratesAt(rate, record.speed, totals, record.modelCalls);
   const savings =
     totals.cachedInputTokens *
     (effectiveRates.inputCostPerToken - effectiveRates.cacheReadCostPerToken);
@@ -529,7 +534,8 @@ export function priceUsageWithCacheSavings(
   const premiumUsd =
     record.speed === "standard"
       ? 0
-      : listCostUsd - sumCategories(costByCategory(record, ratesAt(rate, "standard", totals)));
+      : listCostUsd -
+        sumCategories(costByCategory(record, ratesAt(rate, "standard", totals, record.modelCalls)));
   const scale = reported === null ? 1 : reported / listCostUsd;
   return {
     costUsd: reported ?? listCostUsd,
@@ -566,6 +572,6 @@ export function cacheSavingsUsd(
 ): number {
   const rate = overrides?.get(record.model.trim()) ?? recordRate(table, record);
   if (rate === null) return 0;
-  const rates = ratesAt(rate, record.speed, record.totals);
+  const rates = ratesAt(rate, record.speed, record.totals, record.modelCalls);
   return record.totals.cachedInputTokens * (rates.inputCostPerToken - rates.cacheReadCostPerToken);
 }

@@ -1,5 +1,6 @@
 import {
   DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
+  HttpQuotaResponse,
   UsageLimitSourceError,
   type UsageLimitSourceConsumeResetCreditInput,
   type ProviderConsumeResetCreditResult,
@@ -11,7 +12,7 @@ import {
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
-import { windowLimitsModel } from "@t3tools/shared/usageLimits";
+import { hubRoutes, windowLimitsModel } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -19,8 +20,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as HttpClientError from "effect/http/HttpClientError";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { probeBackoffInterval } from "@t3tools/provider-core/server/probeBackoff";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -29,6 +33,33 @@ import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
+
+const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
+const decodeHttpQuotaResponse = Effect.fn("UsageLimitSources.decodeHttpQuotaResponse")(function* (
+  response: HttpClientResponse.HttpClientResponse,
+) {
+  let bytes = 0;
+  const text = yield* response.stream.pipe(
+    Stream.mapEffect((chunk) => {
+      bytes += chunk.byteLength;
+      return bytes > 1024 * 1024
+        ? Effect.fail(
+            new HttpClientError.DecodeError({
+              request: response.request,
+              response,
+              description: "HTTP quota response exceeds 1 MiB.",
+            }),
+          )
+        : Effect.succeed(chunk);
+    }),
+    Stream.decodeText(),
+    Stream.runFold(
+      () => "",
+      (text, chunk) => text + chunk,
+    ),
+  );
+  return yield* decodeHttpQuotaJson(text);
+});
 
 export class UsageLimitSources extends Context.Service<
   UsageLimitSources,
@@ -50,6 +81,43 @@ function sourceLabel(id: string, config: UsageLimitSourceConfig): string {
   } catch {
     return fallback;
   }
+}
+
+/**
+ * A refused read of one account keeps its last good reading, as provider probes keep their bars
+ * (see ServerProviderUsageLimits); a reading with none to keep stays listed as unreadable.
+ */
+function keepLastGoodReadings(
+  previous: ReadonlyArray<UsageLimitSourceSnapshot>,
+  next: ReadonlyArray<UsageLimitSourceSnapshot>,
+): ReadonlyArray<UsageLimitSourceSnapshot> {
+  return next.map((source) => {
+    // Auth file names can be reused, so only the same hub and login may lend a reading.
+    const before = previous.find(
+      (candidate) => candidate.id === source.id && candidate.endpoint === source.endpoint,
+    );
+    if (!before) return source;
+    return {
+      ...source,
+      accounts: source.accounts.map((account) => {
+        if (account.usageLimits.unavailable?.reason !== "probeFailed") return account;
+        // Without a listed login, a reused auth file name cannot be told apart from the old one.
+        if (account.email === undefined && account.workspaceId === undefined) return account;
+        const last = before.accounts.find(
+          (candidate) =>
+            candidate.id === account.id &&
+            candidate.driver === account.driver &&
+            // Fingerprinted Antigravity readings omit the listed identity, so they are never lent.
+            candidate.usageLimits.credentialFingerprint === undefined &&
+            candidate.email === account.email &&
+            candidate.workspaceId === account.workspaceId,
+        );
+        if (!last || last.usageLimits.unavailable) return account;
+        // Only the reading is lent; an unread model list stays unknown.
+        return { ...last, models: account.models };
+      }),
+    };
+  });
 }
 
 function samePlainValue(left: unknown, right: unknown): boolean {
@@ -102,6 +170,7 @@ function missingManagementKey(config: UsageLimitSourceConfig): string {
 /** @public */
 export const make = Effect.gen(function* () {
   const api = yield* makeCliproxyApi;
+  const http = yield* HttpClient.HttpClient;
   const settingsService = yield* Settings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
@@ -132,10 +201,63 @@ export const make = Effect.gen(function* () {
       id,
       kind: config.kind,
       label: sourceLabel(id, config),
-      ...(url && /^https?:$/.test(url.protocol) ? { origin: url.origin } : {}),
+      ...(config.kind === "cliproxy" && url && /^https?:$/.test(url.protocol)
+        ? {
+            origin: url.origin,
+            endpoint: `${url.origin}${url.pathname.replace(/(\/management\.html)?\/*$/i, "")}`,
+          }
+        : {}),
+      // A token or query can scope the dataset, and neither may reach clients, so only an
+      // anonymous bare URL names a source that environments share. Its path is kept as is.
+      ...(config.kind === "http" &&
+      url &&
+      /^https?:$/.test(url.protocol) &&
+      !url.search &&
+      config.managementKey === ""
+        ? { endpoint: `${url.origin}${url.pathname}` }
+        : {}),
       checkedAt,
     } as const;
     const managementKey = yield* readManagementKey(config);
+    if (config.kind === "http") {
+      if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) {
+        return {
+          snapshot: { ...base, accounts: [], error: "Invalid HTTP quota source URL." },
+          unreachable: false,
+        };
+      }
+      if (typeof config.managementKey !== "string" && !managementKey) {
+        return {
+          snapshot: { ...base, accounts: [], error: "Could not resolve the quota source token." },
+          unreachable: false,
+        };
+      }
+      const request = HttpClientRequest.get(url).pipe(
+        HttpClientRequest.setHeader("Accept", "application/json"),
+      );
+      const result = yield* http
+        .execute(
+          managementKey
+            ? request.pipe(HttpClientRequest.setHeader("Authorization", `Bearer ${managementKey}`))
+            : request,
+        )
+        .pipe(
+          Effect.flatMap(HttpClientResponse.filterStatusOk),
+          Effect.flatMap(decodeHttpQuotaResponse),
+          Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+          Effect.timeout("10 seconds"),
+          Effect.result,
+        );
+      return result._tag === "Success"
+        ? {
+            snapshot: { ...base, accounts: [], quotaAccounts: result.success.accounts },
+            unreachable: false,
+          }
+        : {
+            snapshot: { ...base, accounts: [], error: "Could not read the HTTP quota source." },
+            unreachable: true,
+          };
+    }
     if (managementKey.length === 0) {
       return {
         snapshot: { ...base, accounts: [], error: missingManagementKey(config) },
@@ -152,7 +274,15 @@ export const make = Effect.gen(function* () {
         unreachable: true,
       };
     }
-    return { snapshot: { ...base, accounts: accounts.success }, unreachable: false };
+    const { unreadProviders } = accounts.success;
+    return {
+      snapshot: {
+        ...base,
+        accounts: accounts.success.accounts,
+        ...(unreadProviders.length > 0 ? { unreadProviders } : {}),
+      },
+      unreachable: false,
+    };
   });
 
   const publish = Effect.fn("UsageLimitSources.publish")(function* (
@@ -183,7 +313,12 @@ export const make = Effect.gen(function* () {
       failureStreakRef,
       results.some((result) => result.unreachable) ? (yield* Ref.get(failureStreakRef)) + 1 : 0,
     );
-    yield* publish(results.map((result) => result.snapshot));
+    yield* publish(
+      keepLastGoodReadings(
+        yield* Ref.get(stateRef),
+        results.map((result) => result.snapshot),
+      ),
+    );
   }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
 
   // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
@@ -191,10 +326,11 @@ export const make = Effect.gen(function* () {
     input: UsageLimitSourceConsumeResetCreditInput,
   ) {
     const settings = yield* settingsService.getSettings.pipe(
+      // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
       Effect.mapError(() => new UsageLimitSourceError({ detail: "Could not read hub settings." })),
     );
     const config = settings.usageLimitSources[input.sourceId];
-    if (!config?.enabled) {
+    if (!config?.enabled || config.kind !== "cliproxy") {
       return yield* new UsageLimitSourceError({
         detail: "The usage limit source is missing or disabled.",
       });
@@ -208,6 +344,7 @@ export const make = Effect.gen(function* () {
       input.accountId,
       input.creditId,
     );
+    // A redemption changes the reading, so a refused re-read must not bring back the one before it.
     const { snapshot } = yield* readSource(input.sourceId, config);
     const previous = yield* Ref.get(stateRef);
     yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
@@ -275,7 +412,7 @@ export const layer = Layer.effect(UsageLimitSources, make).pipe(
   Layer.provide(SecretResolverLayer.layer),
 );
 
-/** A hub answers with a usage limit only when every account it routes the driver to is spent. */
+/** A hub returns a usage limit only when every account it routes the model to is spent. */
 export function hubPoolResetAt(
   sources: ReadonlyArray<UsageLimitSourceSnapshot>,
   driver: ProviderDriverKind,
@@ -283,21 +420,19 @@ export function hubPoolResetAt(
   now: number,
 ): string | null {
   let earliest: number | null = null;
-  for (const source of sources) {
-    for (const account of source.accounts) {
-      if (account.driver !== driver) continue;
-      // An unread account may be the one still blocked, so its refill is unknown.
-      if (account.usageLimits.unavailable) return null;
-      const spent = account.usageLimits.windows.filter(
-        (window) => window.usedPercent >= 100 && windowLimitsModel(window, model),
-      );
-      if (spent.length === 0) return null;
-      const resets = spent.map((window) => Date.parse(window.resetsAt ?? ""));
-      if (resets.some((reset) => !Number.isFinite(reset))) return null;
-      const recoversAt = Math.max(...resets);
-      if (recoversAt <= now) return null;
-      earliest = earliest === null ? recoversAt : Math.min(earliest, recoversAt);
-    }
+  const routes = hubRoutes(sources, driver, model);
+  for (const account of sources.flatMap((source) => source.accounts).filter(routes)) {
+    // An unread account may be the one still blocked, so its refill is unknown.
+    if (account.usageLimits.unavailable) return null;
+    const spent = account.usageLimits.windows.filter(
+      (window) => window.usedPercent >= 100 && windowLimitsModel(window, model),
+    );
+    if (spent.length === 0) return null;
+    const resets = spent.map((window) => Date.parse(window.resetsAt ?? ""));
+    if (resets.some((reset) => !Number.isFinite(reset))) return null;
+    const recoversAt = Math.max(...resets);
+    if (recoversAt <= now) return null;
+    earliest = earliest === null ? recoversAt : Math.min(earliest, recoversAt);
   }
   return earliest === null ? null : DateTime.formatIso(DateTime.makeUnsafe(earliest));
 }

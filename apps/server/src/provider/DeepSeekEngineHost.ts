@@ -70,6 +70,7 @@ export const layer = Layer.effect(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
+          Effect.provideService(ServerConfig.ServerConfig, serverConfig),
         ),
       registerProcess: (input) => {
         registerBotProviderProcess(input);

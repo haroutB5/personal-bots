@@ -329,7 +329,6 @@ const configureLoginPage = (page: FakePage) => {
           title: "Fake page",
           loading: false,
           visibleText: "",
-          interactiveElements: [],
         };
 };
 
@@ -721,7 +720,6 @@ describe("PersonalBrowser", () => {
           title: "Fake page",
           loading: false,
           visibleText: "",
-          interactiveElements: [],
         });
         const after = (yield* browser.handleAutomationRequest(request("snapshot"))) as {
           readonly url: string;
@@ -2168,18 +2166,6 @@ describe("PersonalBrowser", () => {
           title: `Hello ${SECRET}`,
           loading: false,
           visibleText: `Your password is ${SECRET}`,
-          interactiveElements: [
-            {
-              tag: "input",
-              role: null,
-              name: SECRET,
-              selector: "#pw",
-              x: 0,
-              y: 0,
-              width: 1,
-              height: 1,
-            },
-          ],
         });
 
         const snapshot = yield* browser.handleAutomationRequest(request("snapshot"));
@@ -5352,7 +5338,6 @@ describe("PersonalBrowser", () => {
             title: "Fake page",
             loading: false,
             visibleText: "",
-            interactiveElements: [],
           });
           const pageImpl = async (expression: string) => {
             if (expression.includes("__submitForm")) {

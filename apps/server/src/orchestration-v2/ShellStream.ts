@@ -21,7 +21,7 @@ import {
 } from "@t3tools/contracts";
 import { turnItemCanChangeUserWait } from "@t3tools/shared/agentAwareness";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - a synchronous digest of a few project rows.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a synchronous digest of a few project rows.
 import * as NodeCrypto from "node:crypto";
 import type * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
@@ -42,10 +42,9 @@ import type { ShellChanges } from "./ShellChangeLog.ts";
 
 type ShellDelta = Extract<OrchestrationV2ShellStreamItem, { readonly sequence: number }>;
 
-// Replaying each intervening event costs a shell refetch; past this gap a
-// single O(active-threads) snapshot is cheaper and bounded.
+export const SHELL_EVENT_BATCH_SIZE = 512;
+// Bound the fallback replay by both event count and bytes. A single tool payload can be large.
 const SHELL_RESUME_MAX_GAP = 1_000;
-// Row counts do not bound large tool payloads; sum stored JSON bytes in SQL and snapshot above budget.
 const SHELL_REPLAY_PAYLOAD_BUDGET_BYTES = 8 * 1024 * 1024;
 
 /**
@@ -75,6 +74,14 @@ export const planShellResume = Effect.fnUntraced(function* (
   }
   const replayGap = headSequence - afterSequence;
   if (replayGap < 0) return { kind: "snapshot" } satisfies ShellResumePlan;
+  // The log already coalesced one batch. Across batches a parent may appear both before and
+  // after a waking child. Keeping only its last update would force a snapshot in guardShellChains.
+  if (replayGap <= SHELL_EVENT_BATCH_SIZE) {
+    const changes = yield* events.shellChangesAfter(afterSequence);
+    if (changes?.throughSequence === headSequence) {
+      return { kind: "changes", ...changes } satisfies ShellResumePlan;
+    }
+  }
   if (replayGap <= SHELL_RESUME_MAX_GAP && afterSequence >= (yield* events.prunedThroughSequence)) {
     const stats = yield* events.getReplayStats({ afterSequence, throughSequence: headSequence });
     if (stats.rawPayloadBytes <= SHELL_REPLAY_PAYLOAD_BUDGET_BYTES) {
@@ -277,10 +284,11 @@ function subagentChainIds<Row extends Pick<OrchestrationV2ThreadShell, "id" | "l
   rows: ReadonlyArray<Row>,
   keep: (row: Row) => boolean,
 ): ReadonlySet<string> {
-  const byId = new Map<string, Row>(rows.map((row) => [row.id, row]));
+  let byId: Map<string, Row> | undefined;
   const kept = new Set<string>();
   for (const row of rows) {
     if (row.lineage.relationshipToParent !== "subagent" || !keep(row)) continue;
+    byId ??= new Map(rows.map((row) => [row.id, row]));
     let current: Row | undefined = row;
     while (current?.lineage.relationshipToParent === "subagent" && !kept.has(current.id)) {
       kept.add(current.id);
@@ -368,24 +376,6 @@ export function omitIdleSubagentShells(
 }
 
 /**
- * The active rows a shell subscriber gets, and the subagent ids whose transcript events its stream
- * drops. The ids come from every row, so an omitted child that wakes keeps that filter.
- */
-export function activeShellRowsForSubscriber(
-  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
-  omitIdleSubagents: boolean,
-): {
-  readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
-  readonly subagentThreadIds: Set<string>;
-} {
-  const facts = shellTrimFacts(threads);
-  return {
-    threads: omitIdleSubagents ? omitIdleSubagentShellsWith(threads, facts) : threads,
-    subagentThreadIds: facts.subagentThreadIds,
-  };
-}
-
-/**
  * Opted-in snapshots keep the 25 newest settled top-level threads (and ties) and count the rest per
  * project in `olderSettled`; clients page them with `getOlderSettledThreads`. Older rows stay while
  * pinned, snoozed, live, above a kept subagent, side chat or subagent parent, or the parent of a
@@ -424,13 +414,13 @@ function trimShellSnapshot(
 }
 
 /**
- * The threads whose shells a trimmed snapshot can contain: a superset of what the trims keep, so
- * trimming the shells read for these ids gives the snapshot trimming every shell would.
+ * Select a superset of the rows the trims keep. Counts and socket filtering still need facts
+ * about every active thread, including the ones we skip.
  */
-function shellSubscriberThreadIds(
+function selectSubscriberThreads(
   index: ReadonlyArray<ActiveShellIndexEntry>,
   options: ShellSubscriberOptions,
-): ReadonlyArray<ThreadId> {
+) {
   const facts = shellTrimFacts(index);
   const keptSubagentIds = subagentChainIds(
     index,
@@ -440,7 +430,7 @@ function shellSubscriberThreadIds(
     index.filter((entry) => keptSubagentIds.has(entry.id) || entry.lineage.sideChat === true),
   );
   const beforeMs = facts.olderSettledBeforeMs;
-  return index.flatMap((entry) =>
+  const ids = index.flatMap((entry) =>
     entry.lineage.relationshipToParent === "subagent"
       ? keptSubagentIds.has(entry.id)
         ? [entry.id]
@@ -457,6 +447,7 @@ function shellSubscriberThreadIds(
         ? [entry.id]
         : [],
   );
+  return { facts, ids };
 }
 
 /**
@@ -478,12 +469,12 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
     const read = yield* input.sql
       .withTransaction(
         Effect.gen(function* () {
-          const index = trims ? yield* input.listShellIndex : null;
+          const selection = trims
+            ? selectSubscriberThreads(yield* input.listShellIndex, input.options)
+            : undefined;
           return {
-            index,
-            decodeThreads: yield* input.readThreads(
-              index === null ? undefined : shellSubscriberThreadIds(index, input.options),
-            ),
+            facts: selection?.facts,
+            decodeThreads: yield* input.readThreads(selection?.ids),
             projects: yield* input.listProjects,
             snapshotSequence: yield* input.latestSequence,
           };
@@ -495,7 +486,7 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
       threads: yield* read.decodeThreads,
       snapshotSequence: read.snapshotSequence,
     });
-    const facts = shellTrimFacts(read.index ?? base.threads);
+    const facts = read.facts ?? shellTrimFacts(base.threads);
     return {
       snapshot: trimShellSnapshot(base, facts, { ...input.options, now: yield* DateTime.now }),
       subagentThreadIds: facts.subagentThreadIds,
@@ -582,7 +573,25 @@ export type ShellApplicationEvent =
   | {
       readonly sequence: number;
       readonly event: Pick<OrchestrationV2StoredEvent["event"], "threadId">;
+      readonly acknowledgesCommand?: true;
     };
+
+/** Optimistic client updates wait for these receipts, even when the command changed nothing. */
+const ACKNOWLEDGED_THREAD_EVENTS: ReadonlySet<string> = new Set<
+  OrchestrationV2StoredEvent["event"]["type"]
+>([
+  "thread.settled",
+  "thread.unsettled",
+  "thread.snoozed",
+  "thread.unsnoozed",
+  "thread.auto-settle-set",
+  "thread.pinned",
+  "thread.unpinned",
+  "thread.pin-reordered",
+  "thread.active-reordered",
+  "thread.model-selection-updated",
+  "thread.provider-switched",
+]);
 
 /**
  * Transcript updates a subagent's shell row skips; a focused subagent receives them through its
@@ -592,7 +601,9 @@ export function isSubagentTranscriptEvent(event: OrchestrationV2StoredEvent["eve
   switch (event.type) {
     case "turn-item.updated":
       return !turnItemCanChangeUserWait(event.payload);
+    // A provider-native subagent's runless root turn is its shell activity.
     case "node.updated":
+      return event.payload.kind !== "root_turn" || event.payload.runId !== null;
     case "provider-turn.updated":
     case "message.updated":
       return true;
@@ -630,7 +641,11 @@ export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellAp
         type: stored.type,
         sequence: stored.sequence,
       }
-    : { sequence: stored.sequence, event: { threadId: stored.event.threadId } };
+    : {
+        sequence: stored.sequence,
+        event: { threadId: stored.event.threadId },
+        ...(ACKNOWLEDGED_THREAD_EVENTS.has(stored.event.type) && { acknowledgesCommand: true }),
+      };
 }
 
 export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
@@ -642,7 +657,13 @@ export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
       "aggregateKind" in stored
         ? `project:${stored.aggregateId}`
         : `thread:${stored.event.threadId}`;
-    latestByAggregate.set(key, stored);
+    const previous = latestByAggregate.get(key);
+    latestByAggregate.set(
+      key,
+      previous && "acknowledgesCommand" in previous
+        ? { ...stored, acknowledgesCommand: true }
+        : stored,
+    );
   }
   return Array.from(latestByAggregate.values()).sort(
     (left, right) => left.sequence - right.sequence,
@@ -1053,6 +1074,7 @@ export function skipUnchangedThreadShells<E, R>(
           const previous = lastSent.get(item.thread.id);
           if (
             previous !== undefined &&
+            !("acknowledgesCommand" in item) &&
             now - previous.sentAt < UNCHANGED_THREAD_SHELL_RESEND_MS &&
             sameThreadShell(
               { ...item.thread, updatedAt: previous.thread.updatedAt },
@@ -1075,7 +1097,7 @@ export function shellStreamItemFromThreadShell(input: {
 }): Extract<
   OrchestrationV2ShellStreamItem,
   { readonly kind: "thread.updated" | "thread.removed" }
-> {
+> & { readonly acknowledgesCommand?: true } {
   if (input.shell !== null) {
     if (input.shell.archivedAt !== null) {
       return {
@@ -1090,6 +1112,7 @@ export function shellStreamItemFromThreadShell(input: {
       sequence: input.stored.sequence,
       location: "active",
       thread: input.shell,
+      ...("acknowledgesCommand" in input.stored && { acknowledgesCommand: true }),
     };
   }
 

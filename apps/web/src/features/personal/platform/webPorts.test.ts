@@ -1,12 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  completeConfirmDialogClose,
-  readConfirmDialogState,
-  subscribeConfirmDialogHost,
-  resetConfirmDialogForTests,
-  respondToConfirmDialog,
-} from "~/confirmDialog";
+import { confirmDialogsFor, resetConfirmDialogForTests } from "~/confirmDialog";
 import {
   webBlobStore,
   webClock,
@@ -160,35 +154,37 @@ describe("webLifecycle", () => {
 
 describe("webConfirm", () => {
   it("shows title and body in the themed dialog and answers with the choice", async () => {
-    const release = subscribeConfirmDialogHost(() => {});
+    const dialogs = confirmDialogsFor(window);
+    const release = dialogs.subscribe(() => {});
     const answer = webConfirm.confirm({
       title: "Delete bot",
       body: "This cannot be undone.",
       confirmLabel: "Delete",
       destructive: true,
     });
-    expect(readConfirmDialogState()).toEqual({
+    expect(dialogs.read()).toEqual({
       status: "confirming",
       message: "Delete bot\n\nThis cannot be undone.",
       variant: "destructive",
       confirmLabel: "Delete",
     });
-    respondToConfirmDialog(true);
+    dialogs.respond(dialogs.read(), true);
     expect(await answer).toBe(true);
-    completeConfirmDialogClose();
+    dialogs.completeClose(dialogs.read());
     release();
   });
 
   it("uses only the title when there is no body", async () => {
-    const release = subscribeConfirmDialogHost(() => {});
+    const dialogs = confirmDialogsFor(window);
+    const release = dialogs.subscribe(() => {});
     const answer = webConfirm.confirm({ title: "Leave chat", destructive: false });
-    expect(readConfirmDialogState()).toEqual({
+    expect(dialogs.read()).toEqual({
       status: "confirming",
       message: "Leave chat",
       variant: "default",
       confirmLabel: undefined,
     });
-    respondToConfirmDialog(false);
+    dialogs.respond(dialogs.read(), false);
     expect(await answer).toBe(false);
     release();
   });

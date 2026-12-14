@@ -56,10 +56,11 @@ function parseMachineInfoValue(raw: string, key: string): string | null {
       continue;
     }
     const value = trimmed.slice(key.length + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
+    if (value.startsWith('"') && value.endsWith('"')) {
+      // systemd writes double-quoted values with \", \\, \` and \$ escaped.
+      return normalizeLabel(value.slice(1, -1).replace(/\\(["\\`$])/g, "$1"));
+    }
+    if (value.startsWith("'") && value.endsWith("'")) {
       return normalizeLabel(value.slice(1, -1));
     }
     return normalizeLabel(value);
@@ -182,18 +183,29 @@ const resolveFriendlyHostLabel = Effect.fn("resolveFriendlyHostLabel")(function*
   return null;
 });
 
+const isWsl = Effect.fn("isWsl")(function* () {
+  if ((yield* HostProcess.Platform) !== "linux") {
+    return false;
+  }
+  const fileSystem = yield* FileSystem.FileSystem;
+  const kernelRelease = yield* fileSystem
+    .readFileString("/proc/sys/kernel/osrelease")
+    .pipe(Effect.orElseSucceed(() => ""));
+  return kernelRelease.toLowerCase().includes("microsoft");
+});
+
+// Names this environment instead of the machine, e.g. for staged demos and scenario captures.
+const labelOverride = Config.String("T3CODE_ENVIRONMENT_LABEL").pipe(
+  Config.option,
+  Config.map(Option.flatMap((label) => Option.fromNullishOr(normalizeLabel(label)))),
+);
+
 export const resolveServerEnvironmentLabel = Effect.fn("resolveServerEnvironmentLabel")(function* (
   input: ResolveServerEnvironmentLabelInput,
 ) {
-  // An explicit label names the environment in pairing and T3 Connect lists,
-  // so it wins over every machine-name probe.
-  const configured = yield* Config.String("T3CODE_ENVIRONMENT_LABEL").pipe(
-    Config.option,
-    Effect.map((value) => normalizeLabel(Option.getOrUndefined(value))),
-    Effect.orElseSucceed(() => null),
-  );
-  if (configured) {
-    return configured;
+  const override = yield* labelOverride.pipe(Effect.orElseSucceed(() => Option.none<string>()));
+  if (Option.isSome(override)) {
+    return override.value;
   }
 
   const friendlyHostLabel = yield* resolveFriendlyHostLabel();
@@ -203,6 +215,11 @@ export const resolveServerEnvironmentLabel = Effect.fn("resolveServerEnvironment
 
   const hostname = normalizeLabel(yield* HostProcess.Hostname);
   if (hostname) {
+    // WSL inherits the Windows hostname, so qualify it to tell the two environments apart.
+    if (yield* isWsl()) {
+      const distro = normalizeLabel((yield* HostProcess.Environment).WSL_DISTRO_NAME);
+      return distro ? `${hostname} WSL (${distro})` : `${hostname} WSL`;
+    }
     return hostname;
   }
 

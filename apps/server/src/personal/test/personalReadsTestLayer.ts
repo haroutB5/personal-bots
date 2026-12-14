@@ -8,6 +8,7 @@
  * The production relations implementation is C16; this file is the test
  * harness until then.
  */
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -42,7 +43,7 @@ const readThreadsLayer = Layer.effect(
       streamDomainEvents: Stream.empty,
     } as never;
   }),
-).pipe(Layer.provide(ProjectionStoreLayer));
+).pipe(Layer.provide(ProjectionStoreLayer.pipe(Layer.provide(NodeCrypto.layerDigest))));
 
 const projectsLayer = Layer.succeed(ProjectService, {
   create: () => Effect.die("unused in personal read tests"),

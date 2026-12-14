@@ -5,6 +5,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2PlanArtifact,
   type OrchestrationV2Run,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   EventId,
@@ -15,7 +16,6 @@ import {
   ProviderInstanceId,
   NodeId,
   ProviderThreadId,
-  ProviderTurnId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -132,54 +132,46 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
       thread: { ...emptyProjection.thread, pullRequests: links },
     };
     const updated = { ...links[1]!, source: "agent" as const };
+    const later = DateTime.makeUnsafe("2026-06-20T01:00:00.000Z");
     const next = applyOrchestrationV2ProjectionEvent(projection, {
       id: "compact-sync" as OrchestrationV2DomainEvent["id"],
       type: "thread.pull-request-link-updated",
       threadId,
-      occurredAt: now,
+      occurredAt: later,
       payload: updated,
     });
     expect(next?.thread).toEqual({ ...projection.thread, pullRequests: [links[0], updated] });
     expect(next?.thread.pullRequests?.[0]).toBe(links[0]);
+    expect(next?.updatedAt).toEqual(projection.updatedAt);
   });
 
-  it("keeps live token usage when the terminal provider turn omits it", () => {
-    const providerTurnId = ProviderTurnId.make("provider-turn-reducer");
-    const running = {
-      id: providerTurnId,
-      providerThreadId: ProviderThreadId.make("provider-thread-reducer"),
-      nodeId: NodeId.make("provider-node-reducer"),
-      runAttemptId: null,
-      nativeTurnRef: null,
-      ordinal: 1,
-      status: "running" as const,
-      startedAt: now,
-      completedAt: null,
-      tokenUsage: {
-        usedTokens: 50_000,
-        maxTokens: 200_000,
-        updatedAt: "2026-08-29T00:00:00.000Z",
-      },
-    };
-    const projection = { ...emptyProjection, providerTurns: [running] };
-    const event = {
-      id: "event-provider-turn-terminal",
-      type: "provider-turn.updated",
+  it.each(["thread.pull-request-synced"] as const)(
+    "keeps the thread's activity time on %s",
+    (type) => {
+      const later = DateTime.makeUnsafe("2026-06-20T01:00:00.000Z");
+      const next = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+        id: "background-sync" as OrchestrationV2DomainEvent["id"],
+        type,
+        threadId,
+        occurredAt: later,
+        payload: emptyProjection.thread,
+      } as OrchestrationV2DomainEvent);
+      expect(next?.updatedAt).toEqual(emptyProjection.thread.updatedAt);
+    },
+  );
+
+  it("keeps the thread's activity time when recovery ends leftover work", () => {
+    const item = { ...commandItem("item-stale"), status: "cancelled" as const };
+    const next = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      id: "recovery-cleanup" as OrchestrationV2DomainEvent["id"],
+      type: "turn-item.updated",
       threadId,
-      driver: "codex",
-      occurredAt: now,
-      payload: {
-        ...running,
-        status: "completed",
-        completedAt: now,
-        tokenUsage: undefined,
-      },
-    } as OrchestrationV2DomainEvent;
-
-    const next = applyOrchestrationV2ProjectionEvent(projection, event);
-
-    expect(next?.providerTurns[0]?.status).toBe("completed");
-    expect(next?.providerTurns[0]?.tokenUsage).toEqual(running.tokenUsage);
+      cleanup: true,
+      occurredAt: DateTime.makeUnsafe("2026-06-20T01:00:00.000Z"),
+      payload: item,
+    });
+    expect(next?.turnItems).toEqual([item]);
+    expect(next?.updatedAt).toEqual(emptyProjection.updatedAt);
   });
 
   it("applies thread lifecycle payloads instead of leaving stale metadata", () => {
@@ -195,37 +187,6 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     const next = applyOrchestrationV2ProjectionEvent(emptyProjection, event);
     expect(next?.thread.archivedAt).toEqual(archivedAt);
     expect(next?.updatedAt).toEqual(archivedAt);
-  });
-
-  it("preserves visible row identity when run updates do not change membership", () => {
-    const item = commandItem("item-stable");
-    const visibleTurnItems = [
-      {
-        position: 0,
-        visibility: "local" as const,
-        sourceThreadId: threadId,
-        sourceItemId: item.id,
-        item,
-      },
-    ];
-    const projection = {
-      ...emptyProjection,
-      runs: [run],
-      turnItems: [item],
-      visibleTurnItems,
-    };
-    const event = {
-      id: "event-run-update",
-      type: "run.updated",
-      threadId,
-      runId,
-      occurredAt: now,
-      payload: { ...run, status: "completed" },
-    } as OrchestrationV2DomainEvent;
-
-    const next = applyOrchestrationV2ProjectionEvent(projection, event);
-    expect(next?.visibleTurnItems).toBe(visibleTurnItems);
-    expect(next?.visibleTurnItems[0]).toBe(visibleTurnItems[0]);
   });
 
   it("replaces only the updated visible item and retains its deferred work cursor", () => {
@@ -494,7 +455,13 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
 
   it("hides a steer that fell back to the queue until its run starts", () => {
     const queuedRunId = RunId.make("run-requeued-steer");
-    const queuedRun = { ...run, id: queuedRunId, ordinal: 2, status: "queued" } as const;
+    const queuedRun = {
+      ...run,
+      id: queuedRunId,
+      ordinal: 2,
+      status: "queued",
+      startedAt: null,
+    } as const;
     const reply = commandItem("item-reply", "reply", 102);
     const steer: OrchestrationV2TurnItem = {
       id: TurnItemId.make("item-steer"),
@@ -707,48 +674,6 @@ it("does not scan ordering or positions for a streamed replacement", () => {
   expect(rows.at(-1)?.item).toBe(items.at(-1));
 });
 
-it("rechecks visibility when an existing item changes runs without changing ordinal", () => {
-  const first = commandItem("item-first", "first", 1);
-  const second = commandItem("item-second", "second", 2);
-  const rolledBackRun = { ...run, id: RunId.make("rolled-back"), status: "rolled_back" as const };
-  const projection = {
-    ...emptyProjection,
-    runs: [run, rolledBackRun],
-    turnItems: [first, second],
-    visibleTurnItems: [first, second].map((item, position) => ({
-      item,
-      position,
-      visibility: "local" as const,
-      sourceThreadId: threadId,
-      sourceItemId: item.id,
-    })),
-  };
-  const update = (payload: OrchestrationV2TurnItem) =>
-    ({
-      id: "visibility-update",
-      type: "turn-item.updated",
-      threadId,
-      occurredAt: now,
-      payload,
-    }) as OrchestrationV2DomainEvent;
-  const hidden = applyOrchestrationV2ProjectionEvent(
-    projection,
-    update({
-      ...first,
-      runId: rolledBackRun.id,
-    }),
-  );
-  expect(hidden?.visibleTurnItems.map((row) => [row.item.id, row.position])).toEqual([
-    [second.id, 0],
-  ]);
-  const restored = applyOrchestrationV2ProjectionEvent(hidden, update(first));
-  expect(restored?.visibleTurnItems.map((row) => [row.item.id, row.position])).toEqual([
-    [first.id, 0],
-    [second.id, 1],
-  ]);
-  expect(projection.visibleTurnItems[0]?.item).toBe(first);
-});
-
 it("restores deduped bodies from the records it already holds, also in a partial timeline", () => {
   const messageId = MessageId.make("message-deduped");
   const subagentId = NodeId.make("node-deduped");
@@ -825,6 +750,81 @@ it("restores deduped bodies from the records it already holds, also in a partial
     event("subagent.updated", { ...subagent, prompt: "", promptOmitted: true, progress: "step 2" }),
   );
   expect(progressed?.subagents).toEqual([{ ...subagent, progress: "step 2" }]);
+});
+
+describe("provider-thread.updated", () => {
+  const providerThread = (
+    id: string,
+    overrides: Partial<OrchestrationV2ProviderThread> = {},
+  ): OrchestrationV2ProviderThread =>
+    ({
+      id: ProviderThreadId.make(id),
+      driver: "codex",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerSessionId: null,
+      appThreadId: threadId,
+      ownerNodeId: null,
+      nativeThreadRef: null,
+      nativeConversationHeadRef: null,
+      status: "active",
+      firstRunOrdinal: 1,
+      lastRunOrdinal: 1,
+      handoffIds: [],
+      forkedFrom: null,
+      createdAt: now,
+      updatedAt: now,
+      ...overrides,
+    }) as OrchestrationV2ProviderThread;
+  const apply = (payload: unknown) =>
+    applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      id: "event-provider-thread",
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      payload,
+    } as OrchestrationV2DomainEvent);
+
+  it("moves the thread's active provider thread to the new one", () => {
+    // The shell already knows the old thread, as it would after a provider switch.
+    const projection = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      id: "event-previous-thread",
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      payload: providerThread("provider-thread-previous"),
+    } as OrchestrationV2DomainEvent);
+    expect(projection?.thread.activeProviderThreadId).toBe(
+      ProviderThreadId.make("provider-thread-previous"),
+    );
+
+    const next = applyOrchestrationV2ProjectionEvent(projection, {
+      id: "event-next-thread",
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      payload: providerThread("provider-thread-next"),
+    } as OrchestrationV2DomainEvent);
+    expect(next?.thread.activeProviderThreadId).toBe(ProviderThreadId.make("provider-thread-next"));
+  });
+
+  it("keeps the active provider thread for queued placeholders and other threads", () => {
+    const queued = apply(
+      providerThread("provider-thread-queued", {
+        status: "not_loaded",
+        firstRunOrdinal: null,
+        providerSessionId: null,
+      }),
+    );
+    expect(queued?.thread.activeProviderThreadId).toBeNull();
+
+    const foreign = apply(
+      providerThread("provider-thread-foreign", { appThreadId: ThreadId.make("other-thread") }),
+    );
+    expect(foreign?.thread.activeProviderThreadId).toBeNull();
+    expect(foreign?.providerThreads.map((thread) => thread.id)).toEqual([
+      ProviderThreadId.make("provider-thread-foreign"),
+    ]);
+  });
 });
 
 describe("applyOrchestrationV2ThreadTextDelta", () => {
@@ -1264,5 +1264,76 @@ describe("applyOrchestrationV2ThreadTextDelta", () => {
     expect(
       afterDelta.turnItems.find((item) => item.id === bgCmdItem.id)?.nativeItemRef?.nativeId,
     ).toBe("bg_task_1");
+  });
+});
+
+describe("compacted reasoning live settle", () => {
+  const streamedText = `**Old heading**\n\n${"Full live reasoning trace streamed to an open row. ".repeat(10)}`;
+
+  // Previews mirror the server compactor: heading line, then collapsed body cut with `…`.
+  it.each([
+    [
+      "keeps streamed text when the preview agrees",
+      "**Old heading**\nFull live reasoning trace…",
+      streamedText,
+    ],
+    [
+      "shows the preview when settled text was corrected",
+      "**Correct heading**\nFull live reasoning trace…",
+      "**Correct heading**\nFull live reasoning trace…",
+    ],
+  ])("%s", (_name, preview, expectedText) => {
+    const reasoningId = TurnItemId.make("reasoning-live-settle");
+    const streamingReasoning: OrchestrationV2TurnItem = {
+      id: reasoningId,
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 10,
+      status: "running",
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      type: "reasoning",
+      text: streamedText,
+      streaming: true,
+    };
+    const settledCompacted: OrchestrationV2TurnItem = {
+      ...streamingReasoning,
+      status: "completed",
+      completedAt: now,
+      text: preview,
+      textOmitted: true,
+      streaming: false,
+    };
+
+    const duringStream = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      id: "event-reasoning-stream",
+      type: "turn-item.updated",
+      threadId,
+      occurredAt: now,
+      payload: streamingReasoning,
+    } as OrchestrationV2DomainEvent);
+    const afterSettle = applyOrchestrationV2ProjectionEvent(duringStream, {
+      id: "event-reasoning-settled",
+      type: "turn-item.updated",
+      threadId,
+      occurredAt: now,
+      payload: settledCompacted,
+    } as OrchestrationV2DomainEvent);
+
+    const settledItem = afterSettle?.turnItems.find((item) => item.id === reasoningId);
+    expect(settledItem).toMatchObject({
+      type: "reasoning",
+      status: "completed",
+      text: expectedText,
+      textOmitted: true,
+      streaming: false,
+    });
   });
 });

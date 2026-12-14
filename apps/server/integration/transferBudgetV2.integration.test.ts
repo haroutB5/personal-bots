@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Measures real local HTTP/WebSocket sockets.
+// oxlint-disable effecttsgo/node-builtin-import -- Measures real local HTTP/WebSocket sockets.
 import * as NodeHttp from "node:http";
 import * as NodeUtil from "node:util";
 import { assert, it } from "@effect/vitest";
@@ -37,6 +37,7 @@ import * as Context from "effect/Context";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -101,15 +102,21 @@ const CLIENT_BOUNDED_OPT_INS = {
   compactTurnItems: "1",
   dedupeBodies: "1",
   compactIds: "1",
+  compactItemBodies: "1",
   pruneOffWindowMessages: "1",
   deferWork: "1",
+  deferTurns: "1",
 } satisfies Required<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type>;
-// compactItemBodies is phone-only (the web shows full thoughts), so the budget measures the web's
-// heavier page.
-const CLIENT_HISTORY_OPT_INS = { compactIds: "1", deferWork: "1" } satisfies Required<
+const CLIENT_HISTORY_OPT_INS = {
+  dedupeBodies: "1",
+  compactIds: "1",
+  compactItemBodies: "1",
+  deferWork: "1",
+  deferTurns: "1",
+} satisfies Required<
   Omit<
     typeof EnvironmentOrchestrationThreadHistoryQuery.Type,
-    "cursor" | "throughEntryId" | "view" | "compactItemBodies"
+    "cursor" | "throughEntryId" | "throughStart" | "view" | "detach"
   >
 >;
 const CLIENT_SHELL_OPT_INS = {
@@ -122,10 +129,12 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   requestCompletionMarker: true,
   acceptBoundedSnapshot: true,
   acceptDeferredWork: true,
+  acceptDeferredTurns: true,
   acceptCompactTurnItems: true,
   acceptCompactIds: true,
   acceptDedupedBodies: true,
   acceptTextDeltas: true,
+  acceptCompactItemBodies: true,
   acceptPrunedOffWindowMessages: true,
   // Measured with streamed text (the heavier path, and the waits below read streamed rows);
   // the phone's default leaves the streamed copies out (SettledTextOnly.test.ts).
@@ -169,7 +178,7 @@ const decodeShellResumable = Schema.decodeUnknownEffect(
 
 const layerPersistence = EventSink.layer.pipe(
   Layer.provideMerge(EventStore.layerFromOrchestrationEventStore),
-  Layer.provideMerge(ProjectionStore.layer),
+  Layer.provideMerge(ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest))),
   Layer.provideMerge(OrchestrationEventStore.layer),
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
@@ -182,9 +191,9 @@ const layerManagement = Layer.unwrap(
       getThreadSnapshot: (id) => projections.getThreadSnapshot(id).pipe(Effect.orDie),
       getThreadSnapshotWindow: (id, options) =>
         projections.getThreadSnapshotWindow(id, options).pipe(Effect.orDie),
-      getThreadHistoryPage: (id, cursor, throughEntryId, conversationOnly) =>
+      getThreadHistoryPage: (id, cursor, throughEntryId, conversationOnly, workMode) =>
         projections
-          .getThreadHistoryPage(id, cursor, throughEntryId, conversationOnly)
+          .getThreadHistoryPage(id, cursor, throughEntryId, conversationOnly, workMode)
           .pipe(Effect.orDie),
       getThreadShell: (id) => projections.getThreadShell(id).pipe(Effect.orDie),
       getShellSnapshot: (options) => projections.getShellSnapshot(options).pipe(Effect.orDie),
@@ -377,7 +386,7 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           assert.equal(decodedThread.projection.turnItems.length, TRANSFER_HISTORY_TURN_COUNT * 6);
           assert.notInclude(Buffer.from(threadSnapshot.decodedBody).toString(), "digest=");
           const shellSnapshot = yield* measureHttpGet({
-            url: `${base}/api/orchestration/shell`,
+            url: `${base}/api/orchestration/shell?${CLIENT_SHELL_QUERY}`,
             headers: { [ORCHESTRATION_PROTOCOL_HEADER]: String(ORCHESTRATION_PROTOCOL_VERSION) },
           });
           assert.equal(shellSnapshot.status, 200);
@@ -412,8 +421,26 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           // shells are skipped, so a turn split across batches may never yield an item at
           // the last sequence. Wait for the final shell instead.
           const finalShell = yield* projection.getThreadShell(THREAD_ID);
-          const shellTerminal = (item: StreamItem) =>
-            item.kind === "thread.updated" && NodeUtil.isDeepStrictEqual(item.thread, finalShell);
+          if (finalShell === null) return yield* Effect.die("Expected final thread shell");
+          const initialShell = decodedShell.threads[0];
+          if (initialShell === undefined) return yield* Effect.die("Expected initial thread shell");
+          const makeShellTerminal = () => {
+            let current = initialShell;
+            return (item: StreamItem) => {
+              if (item.kind === "thread.updated" && item.thread.id === THREAD_ID) {
+                current = item.thread;
+              } else if (item.kind === "thread.patched" && item.threadId === THREAD_ID) {
+                const patched: Record<string, unknown> = { ...current };
+                for (const [key, value] of Object.entries(item.patch)) {
+                  if (value !== undefined) patched[key] = value;
+                }
+                current = patched as typeof current;
+              } else {
+                return false;
+              }
+              return NodeUtil.isDeepStrictEqual(current, finalShell);
+            };
+          };
           const liveTurn = yield* collectUntil(tq, threadTerminal);
           yield* collectUntil(ttq, threadTerminal);
           // A direct check, so live dedupe stays guarded however small the turn gets.
@@ -426,7 +453,7 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           );
           assert.equal(liveAnswer.length, 1);
           assert.equal(liveAnswer[0]!.textOmitted, true);
-          for (const queue of [sq, ssq]) yield* collectUntil(queue, shellTerminal);
+          for (const queue of [sq, ssq]) yield* collectUntil(queue, makeShellTerminal());
           const measuredTurnWebSocket = difference(thread.recorder.totals(), threadBefore);
           const measuredTurnShellWebSocket = difference(shell.recorder.totals(), shellBefore);
           const measuredTurnSecondClientWebSocket = difference(
@@ -472,13 +499,13 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
               const workAnchor = rows.find((row) => row.item.deferredWork !== undefined);
               return { http, rows: rows.length, cursor: snapshot.historyCursor, workAnchor };
             });
-          const readHistoryPage = (cursor: string, query: string) =>
+          const readHistoryPage = (cursor: string, query: string, expectMore: boolean) =>
             Effect.gen(function* () {
               const http = yield* get(
                 `${longTurnPath}/history?cursor=${encodeURIComponent(cursor)}&${query}`,
               );
               const page = yield* decodeHistoryPage(decoded(http));
-              assert.isTrue(page.hasMoreHistory);
+              assert.equal(page.hasMoreHistory, expectMore);
               return { http, rows: page.items.length };
             });
           const readShell = (query: string) =>
@@ -524,8 +551,12 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           const longTurnRunningColdOpen = yield* readColdOpen(CLIENT_BOUNDED_QUERY);
           const { cursor } = longTurnRunningColdOpen;
           if (cursor === null) return yield* Effect.die("Expected older long-turn history");
-          const longTurnRunningHistoryPageLegacy = yield* readHistoryPage(cursor, "");
-          const longTurnRunningHistoryPage = yield* readHistoryPage(cursor, CLIENT_HISTORY_QUERY);
+          const longTurnRunningHistoryPageLegacy = yield* readHistoryPage(cursor, "", false);
+          const longTurnRunningHistoryPage = yield* readHistoryPage(
+            cursor,
+            CLIENT_HISTORY_QUERY,
+            false,
+          );
 
           // Once it finishes, its work stays on the server until a group is expanded.
           yield* sink.write({ events: finishLongTurn! });
@@ -535,7 +566,8 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
             return yield* Effect.die("Expected the finished long turn to defer its work");
           const longTurnWorkPage = yield* readHistoryPage(
             workAnchor.item.deferredWork.cursor,
-            `view=work&throughEntryId=${encodeURIComponent(workAnchor.sourceItemId)}&compactIds=1`,
+            `view=work&throughEntryId=${encodeURIComponent(workAnchor.sourceItemId)}&dedupeBodies=1&compactIds=1&compactItemBodies=1`,
+            true,
           );
           // Mobile opens a thread over the socket alone.
           const socketOpen = yield* open({ thread: LONG_TURN_THREAD_ID });
@@ -705,5 +737,5 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
       if (path && contents) yield* fs.writeFileString(path, contents);
     yield* Effect.log(report);
     assert.deepEqual(transferBudgetViolations(runs), []);
-  }).pipe(Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest))),
 );

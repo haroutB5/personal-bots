@@ -16,6 +16,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import * as Socket from "effect/socket/Socket";
+import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 
 import { authenticateMediaRequest } from "../auth/http.ts";
@@ -109,6 +110,7 @@ const proxyWebSocket = Effect.fn("DeviceHubProxy.proxyWebSocket")(function* (
   protocols: ReadonlyArray<string> = [],
   headers: Readonly<Record<string, string>> = {},
 ) {
+  const transport = NodeHttpServerRequest.toIncomingMessage(request).socket;
   const client = yield* request.upgrade;
   const upstream = yield* Socket.makeWebSocket(upstreamUrl, {
     openTimeout: "10 seconds",
@@ -124,7 +126,10 @@ const proxyWebSocket = Effect.fn("DeviceHubProxy.proxyWebSocket")(function* (
         pumpFrames(client, writeToUpstream),
       );
     }),
-  ).pipe(Effect.ignoreCause);
+  ).pipe(
+    Effect.onInterrupt(() => Effect.sync(() => transport.destroy())),
+    Effect.ignoreCause,
+  );
   return HttpServerResponse.empty();
 });
 
@@ -165,12 +170,14 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
   const response = yield* httpClient.execute(upstreamRequest);
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(response.headers)) {
-    // A cookie from an upstream such as an EAS session's preview host would land on T3's origin.
+    // A cookie from an upstream such as an Expo Simulators session's preview host would land on T3's origin.
+    // Clear-Site-Data likewise applies to the origin that serves it.
     if (
       name === "content-encoding" ||
       name === "transfer-encoding" ||
       name === "connection" ||
-      name === "set-cookie"
+      name === "set-cookie" ||
+      name === "clear-site-data"
     ) {
       continue;
     }
@@ -178,6 +185,9 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
   }
   // Long-lived MJPEG and AVCC responses must not be buffered by compression.
   headers["cache-control"] = "no-store, no-transform";
+  // Hub responses are data and streams; none renders as a page on this origin.
+  headers["x-content-type-options"] = "nosniff";
+  headers["content-security-policy"] = "default-src 'none'; sandbox";
   const stream = headers["content-type"]?.startsWith("multipart/x-mixed-replace")
     ? repeatStillFrame(response.stream)
     : response.stream;
@@ -258,6 +268,9 @@ const handler = Effect.gen(function* () {
   // Hosts with several upstreams (one per cloud session) route and authenticate requests themselves.
   const routed = ready.upstream ? yield* ready.upstream(hubPath, upstreamSearch) : undefined;
   if (routed === null) {
+    // A host that ends devices itself (a Simlock lease at its maximum age) may still list a
+    // session on a device it no longer routes; refresh it so every client drops that session.
+    if (ready.devices.endsDevices) yield* devices.retryHost(ready.hostId).pipe(Effect.ignore);
     return HttpServerResponse.text("Not Found", { status: 404 });
   }
   const upstreamUrl = routed?.url ?? `${ready.hub.origin}${hubPath}${search}`;
@@ -265,6 +278,9 @@ const handler = Effect.gen(function* () {
   // device keeps the host's); the device list socket is the panel open, not watching, so it does not count.
   const usage = yield* DeviceUsage;
   const watch = usage.watch(ready.hostId, watchedDevice(hubPath, upstreamSearch));
+  const upstreamHeaders =
+    routed?.headers ??
+    (ready.hub.token === undefined ? undefined : { authorization: `Bearer ${ready.hub.token}` });
   if (upgrade) {
     const serve = serveUntilSessionRevoked({
       sessionId: session.sessionId,
@@ -272,7 +288,7 @@ const handler = Effect.gen(function* () {
         request,
         upstreamUrl.replace(/^http/, "ws"),
         routed?.protocols,
-        routed?.headers,
+        upstreamHeaders,
       ),
       until,
     });
@@ -280,7 +296,7 @@ const handler = Effect.gen(function* () {
       ? serve
       : Effect.scoped(Effect.andThen(watch, serve));
   }
-  return yield* proxyHttp(request, upstreamUrl, until, routed?.headers, watch);
+  return yield* proxyHttp(request, upstreamUrl, until, upstreamHeaders, watch);
 });
 
 export const layer = HttpRouter.add("*", `${DeviceService.DEVICE_HUB_ROUTE_PREFIX}/*`, handler);

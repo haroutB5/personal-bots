@@ -3,14 +3,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ProviderInstanceId,
   ProviderReplayEntry,
-  ProviderSessionId,
-  ThreadId,
   type ProviderReplayTranscript,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -130,6 +130,11 @@ const operationOf = (
       return { type: "session.inbox.cancel", input: { ...input, inboxID } };
     }
     if (method === "GET" && rest === "/message") return { type: "message.list", input };
+    const message = /^\/message\/([^/]+)$/.exec(rest);
+    if (method === "GET" && message !== null) {
+      const messageID = decodeURIComponent(message[1] ?? "");
+      return { type: "session.message.get", input: { ...input, messageID } };
+    }
     if (method === "GET" && rest === "/permission") return { type: "permission.list", input };
     if (method === "GET" && rest === "/form") return { type: "session.form.list", input };
     const form = /^\/form\/([^/]+)(\/reply)?$/.exec(rest);
@@ -297,6 +302,8 @@ export const replayServer = (
             ),
       withBotConnection: (_input, use) => lend(use),
       forget: Effect.void,
+      closeIdle: Effect.void,
+      connections: Stream.never,
     });
   });
 
@@ -354,12 +361,14 @@ function layerRegistry(
     ),
   ).pipe(
     Layer.provide(
-      Layer.mergeAll(layerReplayHost, IdAllocator.layer, NodeServices.layer, NodeCrypto.layer),
+      Layer.mergeAll(layerReplayHost, IdAllocator.layer).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
     ),
   );
 }
 
-export const openCode2ReplayRuntime = (
+export const openCode2ReplayAdapter = (
   entries: ReadonlyArray<ProviderReplayEntry>,
   options?: {
     readonly external?: boolean;
@@ -370,6 +379,8 @@ export const openCode2ReplayRuntime = (
     readonly onOperation?: (type: string, input: unknown) => void;
     /** The opening thread's persona, as the session manager passes it. */
     readonly systemInstructions?: string;
+    /** A thread's own persona for its turns, as the session manager passes it. */
+    readonly turnSystemInstructions?: (threadId: ThreadId) => string | undefined;
     readonly borrowers?: { current: number };
     readonly alive?: { current: boolean };
     readonly connections?: { opened: number; closed: number };
@@ -391,22 +402,30 @@ export const openCode2ReplayRuntime = (
       },
       options,
     ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
-    return yield* adapter.openSession({
-      threadId: ThreadId.make("thread:opencode2-adapter"),
-      providerSessionId: ProviderSessionId.make("provider-session:opencode2-adapter"),
-      modelSelection: {
-        instanceId: ProviderInstanceId.make("opencode"),
-        model: "opencode/big-pickle",
-      },
-      runtimePolicy: {
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: "/work/opencode2",
-      },
-      ...(options?.systemInstructions === undefined
-        ? {}
-        : { systemInstructions: options.systemInstructions }),
-    });
+    const openerInstructions = options?.systemInstructions;
+    const turnInstructions = options?.turnSystemInstructions;
+    if (openerInstructions === undefined && turnInstructions === undefined) return adapter;
+    // The persona rides on openSession and on each turn, like the session manager passes it.
+    return {
+      ...adapter,
+      openSession: (input: Parameters<typeof adapter.openSession>[0]) =>
+        adapter
+          .openSession({
+            ...input,
+            ...(openerInstructions === undefined ? {} : { systemInstructions: openerInstructions }),
+          })
+          .pipe(
+            Effect.map((session) => ({
+              ...session,
+              startTurn: (turn: Parameters<typeof session.startTurn>[0]) => {
+                const own = turnInstructions?.(turn.threadId);
+                return session.startTurn(
+                  own === undefined ? turn : { ...turn, systemInstructions: own },
+                );
+              },
+            })),
+          ),
+    } satisfies typeof adapter;
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -417,9 +436,7 @@ export const openCode2ReplayRuntime = (
               options.resolveExtractedTextPath,
             ),
         IdAllocator.layer,
-        NodeServices.layer,
-        NodeCrypto.layer,
-      ),
+      ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     ),
   );
 

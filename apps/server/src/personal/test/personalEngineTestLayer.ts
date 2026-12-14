@@ -18,6 +18,7 @@ import {
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -215,7 +216,7 @@ const threadsLayer = (harness: PersonalEngineHarness) =>
         interruptThread: () => Effect.die("unused in personal engine tests"),
       } as never;
     }),
-  ).pipe(Layer.provide(ProjectionStoreLayer));
+  ).pipe(Layer.provide(ProjectionStoreLayer.pipe(Layer.provide(NodeCrypto.layerDigest))));
 
 const projectsLayer = Layer.succeed(ProjectService, {
   create: () => Effect.void,

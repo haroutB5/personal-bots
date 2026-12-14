@@ -7,7 +7,7 @@ import * as DateTime from "effect/DateTime";
 import { Check, ChevronLeft, Copy } from "lucide-react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
-import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
+import { namedClipboardTarget, writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { randomUUID } from "~/lib/utils";
 import { useAtomCommand } from "~/state/use-atom-command";
 
@@ -139,7 +139,7 @@ export function RoutineDetailScreen({ routineId }: { routineId: PersonalRoutineI
     if (hookUrl === null) return;
     setActionError(null);
     try {
-      await writeTextToClipboard(hookUrl, "webhook URL");
+      await writeTextToClipboard(hookUrl, namedClipboardTarget("webhook URL"));
       setCopied(true);
     } catch {
       // A phone browser can refuse the clipboard outright; the URL is on screen

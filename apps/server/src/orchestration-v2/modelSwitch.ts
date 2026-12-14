@@ -17,6 +17,17 @@ export const isShownUserMessageItem = (item: OrchestrationV2TurnItem): boolean =
   !item.messageId.startsWith("async-answer:") &&
   !isCompactionCommandMessage({ role: "user", ...item });
 
+type ModelSwitchRun = OrchestrationV2ThreadProjection["runs"][number];
+
+/** A run that has not been undone and has started or can start. */
+export const isModelSwitchCandidate = (run: ModelSwitchRun): boolean =>
+  run.status !== "rolled_back" && run.status !== "queued";
+
+/** A run `modelSwitchSince` can measure from: its prompt is shown, or its handoff row shows it. */
+export const anchorsModelSwitch = (run: ModelSwitchRun, shownMessageIds: ReadonlySet<string>) =>
+  isModelSwitchCandidate(run) &&
+  (shownMessageIds.has(run.userMessageId) || run.contextHandoffId !== null);
+
 /**
  * The model or effort change a new run brings, measured from the latest run the timeline shows
  * through its message or its handoff row, so consecutive dividers always chain. `baseline` stands
@@ -33,11 +44,10 @@ export function modelSwitchSince(
       item.type === "user_message" && isShownUserMessageItem(item) ? [item.messageId] : [],
     ),
   );
-  let previous: OrchestrationV2ThreadProjection["runs"][number] | undefined;
+  let previous: ModelSwitchRun | undefined;
   for (const run of projection.runs) {
-    if (run.status === "rolled_back" || run.status === "queued") continue;
     // A wake shows as a notification, but its context handoff row still shows the swap.
-    if (!shown.has(run.userMessageId) && run.contextHandoffId === null) continue;
+    if (!anchorsModelSwitch(run, shown)) continue;
     if (previous === undefined || runRanAfter(run, previous)) previous = run;
   }
   const from = previous?.modelSelection ?? baseline;

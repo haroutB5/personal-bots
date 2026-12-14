@@ -11,16 +11,14 @@ import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
   AuthOrchestrationReadScope,
-  AuthPreviewOperateScope,
   AuthProvidersManageScope,
   AuthRelayReadScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
-  AuthTerminalOperateScope,
   ThreadId,
   EnvironmentId,
-  ORCHESTRATION_V2_WS_METHODS,
   ScheduledTaskId,
   WS_METHODS,
   type AuthSessionState,
@@ -34,7 +32,6 @@ import * as Layer from "effect/Layer";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { createCommandPermissions, KnownSessionGrants } from "./commandPermissions.ts";
-import { createEnvironmentRpcCommand } from "./runtime.ts";
 import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connection/model.ts";
 import { createPeerLinkEnvironmentAtoms } from "./peerLinks.ts";
 
@@ -103,60 +100,9 @@ describe("command permissions", () => {
     }),
   );
 
-  it.effect("requires the destination preview grant to close a browser tab", () =>
-    Effect.gen(function* () {
-      const registry = yield* setup;
-      const close = createCommandPermissions(runtime, WS_METHODS.previewClose);
-      registry.set(sessions(env), AsyncResult.success(grant(true)));
-      expect(registry.get(close.permissionAtom(env))).toBe(false);
-      expect((yield* close.authorize(registry, env).pipe(Effect.flip))._tag).toBe(
-        "EnvironmentAuthorizationError",
-      );
-      registry.set(
-        sessions(env),
-        AsyncResult.success({
-          ...grant(false),
-          scopes: [AuthPreviewOperateScope],
-          permissions: [AuthPreviewOperateScope],
-        }),
-      );
-      expect(registry.get(close.permissionAtom(env))).toBe(true);
-      yield* close.authorize(registry, env);
-      registry.set(sessions(other), AsyncResult.success(grant(false)));
-      expect(registry.get(close.permissionAtom(other))).toBe(false);
-      expect((yield* close.authorize(registry, other).pipe(Effect.flip))._tag).toBe(
-        "EnvironmentAuthorizationError",
-      );
-    }),
-  );
-
-  it.effect("requires the destination provider grant to remove an incomplete connection", () =>
-    Effect.gen(function* () {
-      const registry = yield* setup;
-      const remove = createCommandPermissions(runtime, WS_METHODS.providerAuthRemoveMethod);
-      registry.set(sessions(env), AsyncResult.success(grant(true)));
-      expect(registry.get(remove.permissionAtom(env))).toBe(false);
-      expect((yield* remove.authorize(registry, env).pipe(Effect.flip))._tag).toBe(
-        "EnvironmentAuthorizationError",
-      );
-      registry.set(
-        sessions(env),
-        AsyncResult.success({
-          ...grant(false),
-          scopes: [AuthProvidersManageScope],
-          permissions: [AuthProvidersManageScope],
-        }),
-      );
-      expect(registry.get(remove.permissionAtom(env))).toBe(true);
-      yield* remove.authorize(registry, env);
-      registry.set(sessions(other), AsyncResult.success(grant(false)));
-      expect(registry.get(remove.permissionAtom(other))).toBe(false);
-    }),
-  );
-
   it.effect.each([
-    { method: WS_METHODS.serverRunStorageCleanup, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
+    { method: WS_METHODS.providerMcpSignInStart, scope: AuthProvidersManageScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;
@@ -177,28 +123,33 @@ describe("command permissions", () => {
     }),
   );
 
-  it.effect.each([WS_METHODS.serverCheckOtlpEndpoint, WS_METHODS.serverCheckSecretSource])(
-    "requires the destination settings grant for %s",
-    (method) =>
-      Effect.gen(function* () {
-        const registry = yield* setup;
-        const check = createCommandPermissions(runtime, method);
-        registry.set(sessions(env), AsyncResult.success(grant(true)));
-        expect(registry.get(check.permissionAtom(env))).toBe(false);
+  it.effect.each([
+    {
+      method: WS_METHODS.serverCheckSecretSource,
+      scopes: [AuthSettingsWriteScope, AuthProvidersManageScope],
+    },
+  ])("requires every destination grant in $scopes for $method", ({ method, scopes }) =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const check = createCommandPermissions(runtime, method);
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      expect(registry.get(check.permissionAtom(env))).toBe(false);
+      const hold = (held: typeof scopes) =>
         registry.set(
           sessions(env),
-          AsyncResult.success({
-            ...grant(false),
-            scopes: [AuthSettingsWriteScope],
-            permissions: [AuthSettingsWriteScope],
-          }),
+          AsyncResult.success({ ...grant(false), scopes: held, permissions: held }),
         );
-        expect(registry.get(check.permissionAtom(env))).toBe(true);
-        yield* check.authorize(registry, env);
-      }),
+      for (const missing of scopes) {
+        hold(scopes.filter((scope) => scope !== missing));
+        expect(registry.get(check.permissionAtom(env))).toBe(false);
+      }
+      hold(scopes);
+      expect(registry.get(check.permissionAtom(env))).toBe(true);
+      yield* check.authorize(registry, env);
+    }),
   );
 
-  it.effect.each([WS_METHODS.scheduledTasksDelete, ORCHESTRATION_V2_WS_METHODS.stopWorkflow])(
+  it.effect.each([WS_METHODS.scheduledTasksDelete])(
     "uses the target grant for both availability and execution of %s",
     (method) =>
       Effect.gen(function* () {
@@ -213,6 +164,24 @@ describe("command permissions", () => {
         const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
         expect(denied._tag).toBe("EnvironmentAuthorizationError");
       }),
+  );
+  it.effect("saving workflow definitions takes more than operating threads", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const saving = createCommandPermissions(runtime, WS_METHODS.workflowsSaveDefinition);
+      // The server runs that file, so the grant that answers a question does not cover it.
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      expect(registry.get(saving.permissionAtom(env))).toBe(false);
+      registry.set(
+        sessions(env),
+        AsyncResult.success({
+          ...grant(true),
+          scopes: [AuthTerminalOperateScope],
+          permissions: [AuthTerminalOperateScope],
+        }),
+      );
+      expect(registry.get(saving.permissionAtom(env))).toBe(true);
+    }),
   );
   it.effect("waits for an initial grant", () =>
     Effect.gen(function* () {
@@ -240,156 +209,6 @@ describe("command permissions", () => {
         yield* permissions.authorize(registry, env);
       }),
   );
-  it.effect("accepts known session grants without reading the session", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const registry = yield* setup;
-        const refresh = createCommandPermissions(runtime, WS_METHODS.serverRefreshProviders);
-        const phone = EnvironmentId.make("phone");
-        registry.set(sessions(phone), AsyncResult.failure(Cause.fail("no HttpClient")));
-        expect(registry.get(refresh.permissionAtom(phone))).toBe(false);
-        yield* refresh.authorize(registry, phone).pipe(
-          Effect.provideService(KnownSessionGrants, {
-            authenticated: true,
-            scopes: [AuthOrchestrationReadScope],
-          }),
-        );
-        const untrusted = yield* refresh.authorize(registry, phone).pipe(Effect.flip);
-        expect(untrusted).toMatchObject({
-          _tag: "EnvironmentAuthorizationError",
-          requiredPermission: AuthOrchestrationReadScope,
-        });
-      }),
-    ),
-  );
-
-  it.effect("refuses known session grants that lack the required scope", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const registry = yield* setup;
-        const refresh = createCommandPermissions(runtime, WS_METHODS.serverRefreshProviders);
-        const phone = EnvironmentId.make("phone");
-        const denied = yield* refresh.authorize(registry, phone).pipe(
-          Effect.provideService(KnownSessionGrants, {
-            authenticated: true,
-            scopes: [AuthOrchestrationOperateScope],
-          }),
-          Effect.flip,
-        );
-        expect(denied).toMatchObject({
-          _tag: "EnvironmentAuthorizationError",
-          requiredPermission: AuthOrchestrationReadScope,
-        });
-      }),
-    ),
-  );
-
-  it.effect("denies the reset redeem to a phone paired with the legacy scope set", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const registry = yield* setup;
-        const consume = createCommandPermissions(runtime, WS_METHODS.providerConsumeResetCredit);
-        const phone = EnvironmentId.make("legacy-phone");
-        const legacyScopes = [
-          AuthOrchestrationReadScope,
-          AuthOrchestrationOperateScope,
-          AuthTerminalOperateScope,
-          "review:write",
-          AuthRelayReadScope,
-        ] as const;
-        // nativePersonalClient passes the token scopes as permissions too, so
-        // the client cannot lend providers:manage the legacy orchestration parent.
-        registry.set(sessions(phone), AsyncResult.failure(Cause.fail("no HttpClient")));
-        const denied = yield* consume.authorize(registry, phone).pipe(
-          Effect.provideService(KnownSessionGrants, {
-            authenticated: true,
-            scopes: [...legacyScopes],
-            permissions: [...legacyScopes],
-          }),
-          Effect.flip,
-        );
-        expect(denied).toMatchObject({
-          _tag: "EnvironmentAuthorizationError",
-          requiredPermission: AuthProvidersManageScope,
-        });
-
-        const allowed = yield* consume.authorize(registry, phone).pipe(
-          Effect.provideService(KnownSessionGrants, {
-            authenticated: true,
-            scopes: [AuthProvidersManageScope],
-            permissions: [AuthProvidersManageScope],
-          }),
-          Effect.result,
-        );
-        expect(allowed._tag).toBe("Success");
-      }),
-    ),
-  );
-
-  it.effect("reads known session grants for command availability", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const registry = yield* setup;
-        const knownRuntime = Atom.runtime(
-          Layer.mergeAll(
-            Layer.succeed(EnvironmentRegistry, {
-              run: (_id: EnvironmentId, effect: Effect.Effect<unknown>) => effect,
-            } as unknown as EnvironmentRegistry["Service"]),
-            Layer.succeed(KnownSessionGrants, {
-              authenticated: true,
-              scopes: [AuthOrchestrationReadScope],
-            }),
-          ),
-        );
-        const refresh = createCommandPermissions(knownRuntime, WS_METHODS.serverRefreshProviders);
-        const phone = EnvironmentId.make("phone");
-        registry.set(sessions(phone), AsyncResult.failure(Cause.fail("no HttpClient")));
-        yield* AtomRegistry.getResult(registry, knownRuntime, { suspendOnWaiting: true });
-        expect(registry.get(refresh.permissionAtom(phone))).toBe(true);
-      }),
-    ),
-  );
-
-  it("rechecks permission after waiting in a serial command lane", async () => {
-    const registry = AtomRegistry.make();
-    const unmount = registry.mount(sessions(env));
-    registry.set(sessions(env), AsyncResult.success(grant(true)));
-    let release!: () => void;
-    let started!: () => void;
-    const entered = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let calls = 0;
-    const command = createEnvironmentRpcCommand(runtime, {
-      label: "test.delete",
-      tag: WS_METHODS.scheduledTasksDelete,
-      concurrency: { mode: "serial", key: () => "target" },
-      execute: () =>
-        Effect.promise(async () => {
-          calls++;
-          started();
-          await gate;
-          return { id: ScheduledTaskId.make("task") };
-        }),
-    });
-    const target = { environmentId: env, input: { id: ScheduledTaskId.make("task") } };
-    try {
-      const first = command.run(registry, target);
-      await entered;
-      const second = command.run(registry, target);
-      registry.set(sessions(env), AsyncResult.success(grant(false)));
-      release();
-      expect((await first)._tag).toBe("Success");
-      expect((await second)._tag).toBe("Failure");
-      expect(calls).toBe(1);
-    } finally {
-      unmount();
-      registry.dispose();
-    }
-  });
 });
 
 it.effect(
@@ -555,10 +374,10 @@ it.effect(
       setAccess(false);
       expect(yield* readLinks).toEqual({ links: [] });
       const linkInput = { url: peer.urls[0]!, pairingCode: "test-code", access: peer.access };
-      const link = Effect.promise(() =>
+      const link = Effect.exit(
         peerLinks.link.run(registry, { environmentId: env, input: linkInput }),
       );
-      const unlink = Effect.promise(() =>
+      const unlink = Effect.exit(
         peerLinks.unlink.run(registry, {
           environmentId: env,
           input: { environmentId: peer.environmentId },

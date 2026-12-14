@@ -3,6 +3,19 @@
   "compilerOptions": {
     "incremental": true
   },
-  "include": ["src", "vite.config.ts", "scripts", "integration", "../../scripts/lib"],
-  "exclude": ["**/*.test.ts", "**/*.test.tsx"]
+  "files": [
+    "src/orchestration-v2/Orchestrator.control-reads.test.ts",
+    "src/orchestration-v2/ProjectionStore.test.ts"
+  ],
+  "include": [
+    "src",
+    "vite.config.ts",
+    "scripts",
+    "integration",
+    "../../scripts/lib"
+  ],
+  "exclude": [
+    "**/*.test.ts",
+    "**/*.test.tsx"
+  ]
 }
