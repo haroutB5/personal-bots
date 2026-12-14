@@ -81,7 +81,7 @@ describe("createPersonalClient", () => {
     const { client } = makeClient();
     const double: AtomCommand<number, number, never> = {
       label: "double",
-      run: async (_registry, input) => AsyncResult.success(input * 2),
+      run: (_registry, input) => Effect.succeed(input * 2),
     };
     let run: ((value: number) => Promise<AsyncResult.AsyncResult<number, never>>) | null = null;
     const Probe = () => {
