@@ -631,9 +631,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
       const selected = yield* installation.resolve();
       expect(selected).toMatchObject({ source: "managed", version: assetVersion });
       expect(yield* fs.readFileString(selected.executablePath)).toBe(serverContents);
-      expect(yield* fs.readDirectory(path.join(installation.managedDirectory, "versions"))).toEqual(
-        [assetRelease(yield* releaseAsset()).releaseId],
-      );
+      // hbots hold managed-provider-rollback: the replaced release stays as the "Go back" target.
+      expect(
+        (yield* fs.readDirectory(path.join(installation.managedDirectory, "versions"))).toSorted(),
+      ).toEqual([previousReleaseId, assetRelease(yield* releaseAsset()).releaseId].toSorted());
       expect(requests).toEqual([(yield* releaseAsset()).url]);
     }),
   );
@@ -1254,7 +1255,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
       expect(yield* installation.remove().pipe(Effect.flip)).toMatchObject({ operation: "remove" });
       yield* Scope.close(processScope, Exit.void);
       yield* makeHarness({ native: true, platform: "win32", baseDir });
-      expect(yield* fs.exists(oldExecutable.managedVersionDirectory!)).toBe(false);
+      // hbots hold managed-provider-rollback: the released old version is the newest inactive
+      // release, so startup pruning keeps it for "Go back" instead of deleting it.
+      expect(yield* fs.exists(oldExecutable.managedVersionDirectory!)).toBe(true);
       expect(yield* fs.readFileString(current.executablePath)).toBe(serverContents);
       yield* installation.remove();
       expect(yield* fs.exists(installation.managedDirectory)).toBe(false);

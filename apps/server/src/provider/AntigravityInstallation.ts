@@ -18,6 +18,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -1079,8 +1080,15 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       inactive.push(directory);
     }
     // hbots hold managed-provider-rollback: keep the newest inactive release, the one "Go back"
-    // switches to after an update fails its smoke check.
-    const kept = yield* newestDirectory(fs, inactive);
+    // switches to after an update fails its smoke check. A release from before the Antigravity
+    // CLI cannot be switched back to, so it is pruned like upstream does.
+    const switchable: Array<string> = [];
+    for (const directory of inactive) {
+      if (Exit.isSuccess(yield* Effect.exit(completedRelease(path.basename(directory))))) {
+        switchable.push(directory);
+      }
+    }
+    const kept = yield* newestDirectory(fs, switchable);
     for (const directory of inactive) {
       if (directory === kept) continue;
       yield* removeReleaseDirectory(directory).pipe(Effect.ignore);
