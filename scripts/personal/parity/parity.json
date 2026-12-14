@@ -8,9 +8,9 @@
     "registry": "apps/hbots-mobile/src/parity.ts"
   },
   "totals": {
-    "items": 455,
+    "items": 459,
     "byKind": {
-      "screen": 75,
+      "screen": 79,
       "sheet": 25,
       "action": 64,
       "card": 24,
@@ -21,7 +21,7 @@
     "byStatus": {
       "done": 401,
       "planned": 0,
-      "n/a": 54,
+      "n/a": 58,
       "unassigned": 0
     },
     "userActions": 169,
@@ -92,9 +92,33 @@
       "id": "screen:routes/_chat.index.tsx#chat",
       "kind": "screen",
       "title": "chat/",
-      "web": "routes/_chat.index.tsx:120",
+      "web": "routes/_chat.index.tsx:156",
       "route": "/",
       "component": "ChatIndexRouteView",
+      "layout": false,
+      "scope": "developer-view",
+      "status": "n/a",
+      "reason": "Upstream T3 developer view (Settings > Developer view). Plan section 2 leaves terminal, diff, review and upstream settings out of the phone app."
+    },
+    {
+      "id": "screen:routes/_chat.issues.tsx#issues",
+      "kind": "screen",
+      "title": "/issues",
+      "web": "routes/_chat.issues.tsx:6",
+      "route": "/issues",
+      "component": "IssuesPage",
+      "layout": false,
+      "scope": "developer-view",
+      "status": "n/a",
+      "reason": "Upstream T3 developer view (Settings > Developer view). Plan section 2 leaves terminal, diff, review and upstream settings out of the phone app."
+    },
+    {
+      "id": "screen:routes/_chat.linked.$viaEnvironmentId.$linkedEnvironmentId.$linkedThreadId.tsx#routes-linked-viaenvironmentid-linkedenvironment",
+      "kind": "screen",
+      "title": "routes.linked.$viaEnvironmentId.$linkedEnvironmentId.$linkedThreadId.tsx",
+      "web": "routes/_chat.linked.$viaEnvironmentId.$linkedEnvironmentId.$linkedThreadId.tsx:1",
+      "route": "routes.linked.$viaEnvironmentId.$linkedEnvironmentId.$linkedThreadId.tsx",
+      "component": null,
       "layout": false,
       "scope": "developer-view",
       "status": "n/a",
@@ -104,7 +128,7 @@
       "id": "screen:routes/_chat.new.tsx#new",
       "kind": "screen",
       "title": "/new",
-      "web": "routes/_chat.new.tsx:26",
+      "web": "routes/_chat.new.tsx:32",
       "route": "/new",
       "component": "NewThreadLinkRoute",
       "layout": false,
@@ -116,7 +140,7 @@
       "id": "screen:routes/_chat.pull-requests.tsx#pull-requests",
       "kind": "screen",
       "title": "/pull-requests",
-      "web": "routes/_chat.pull-requests.tsx:30",
+      "web": "routes/_chat.pull-requests.tsx:43",
       "route": "/pull-requests",
       "component": "PullRequestsPage",
       "layout": false,
@@ -344,7 +368,7 @@
       "id": "screen:routes/_chat.settings.providers.tsx#settings-providers",
       "kind": "screen",
       "title": "/settings/providers",
-      "web": "routes/_chat.settings.providers.tsx:35",
+      "web": "routes/_chat.settings.providers.tsx:42",
       "route": "/settings/providers",
       "component": "SettingsProvidersRoute",
       "layout": false,
@@ -368,9 +392,9 @@
       "id": "screen:routes/_chat.settings.secrets.tsx#settings-secrets",
       "kind": "screen",
       "title": "/settings/secrets",
-      "web": "routes/_chat.settings.secrets.tsx:6",
+      "web": "routes/_chat.settings.secrets.tsx:7",
       "route": "/settings/secrets",
-      "component": "SecretsSettingsPanel",
+      "component": "SecretsSettingsRoute",
       "layout": false,
       "scope": "developer-view",
       "status": "n/a",
@@ -425,10 +449,22 @@
       "reason": "Upstream T3 developer view (Settings > Developer view). Plan section 2 leaves terminal, diff, review and upstream settings out of the phone app."
     },
     {
+      "id": "screen:routes/_chat.settings.tools.tsx#settings-tools",
+      "kind": "screen",
+      "title": "/settings/tools",
+      "web": "routes/_chat.settings.tools.tsx:4",
+      "route": "/settings/tools",
+      "component": "ToolsSettingsPanel",
+      "layout": false,
+      "scope": "developer-view",
+      "status": "n/a",
+      "reason": "Upstream T3 developer view (Settings > Developer view). Plan section 2 leaves terminal, diff, review and upstream settings out of the phone app."
+    },
+    {
       "id": "screen:routes/_chat.settings.tsx#settings",
       "kind": "screen",
       "title": "/settings",
-      "web": "routes/_chat.settings.tsx:174",
+      "web": "routes/_chat.settings.tsx:220",
       "route": "/settings",
       "component": "SettingsRouteLayout",
       "layout": true,
@@ -464,7 +500,7 @@
       "id": "screen:routes/_chat.tsx#chat",
       "kind": "screen",
       "title": "chat",
-      "web": "routes/_chat.tsx:31",
+      "web": "routes/_chat.tsx:33",
       "route": "/",
       "component": "ChatRouteLayout",
       "layout": true,
@@ -479,6 +515,18 @@
       "web": "routes/_chat.usage.tsx:5",
       "route": "/usage",
       "component": "UsagePage",
+      "layout": false,
+      "scope": "developer-view",
+      "status": "n/a",
+      "reason": "Upstream T3 developer view (Settings > Developer view). Plan section 2 leaves terminal, diff, review and upstream settings out of the phone app."
+    },
+    {
+      "id": "screen:routes/_chat.workflows.tsx#workflows",
+      "kind": "screen",
+      "title": "/workflows",
+      "web": "routes/_chat.workflows.tsx:29",
+      "route": "/workflows",
+      "component": "WorkflowsPage",
       "layout": false,
       "scope": "developer-view",
       "status": "n/a",
@@ -940,7 +988,7 @@
       "id": "screen:routes/welcome.tsx#welcome",
       "kind": "screen",
       "title": "/welcome",
-      "web": "routes/welcome.tsx:14",
+      "web": "routes/welcome.tsx:16",
       "route": "/welcome",
       "component": "WelcomeRouteView",
       "layout": false,
@@ -1148,9 +1196,9 @@
       "web": "PersonalResetCredits.tsx:117",
       "primitive": "AlertDialog",
       "logic": {
-        "files": 4,
+        "files": 5,
         "inPackage": ["usagePresentation.ts"],
-        "direct": ["usagePresentation.ts"]
+        "direct": ["usePersonalResetCredit.ts", "usagePresentation.ts"]
       },
       "pr": "A2",
       "status": "done",
@@ -2831,7 +2879,7 @@
       "id": "action:PersonalComposer.tsx#photos",
       "kind": "action",
       "title": "Photos",
-      "web": "PersonalComposer.tsx:1310",
+      "web": "PersonalComposer.tsx:1307",
       "via": "menu",
       "logic": {
         "files": 34,
@@ -2852,13 +2900,13 @@
       },
       "pr": "A5",
       "status": "done",
-      "check": "Tap \"Photos\" on Android. The server state changes exactly as the web action at PersonalComposer.tsx:1310 does, checked on the web app."
+      "check": "Tap \"Photos\" on Android. The server state changes exactly as the web action at PersonalComposer.tsx:1307 does, checked on the web app."
     },
     {
       "id": "action:PersonalComposer.tsx#camera",
       "kind": "action",
       "title": "Camera",
-      "web": "PersonalComposer.tsx:1318",
+      "web": "PersonalComposer.tsx:1315",
       "via": "menu",
       "logic": {
         "files": 34,
@@ -2879,13 +2927,13 @@
       },
       "pr": "A5",
       "status": "done",
-      "check": "Tap \"Camera\" on Android. The server state changes exactly as the web action at PersonalComposer.tsx:1318 does, checked on the web app."
+      "check": "Tap \"Camera\" on Android. The server state changes exactly as the web action at PersonalComposer.tsx:1315 does, checked on the web app."
     },
     {
       "id": "action:PersonalComposer.tsx#files",
       "kind": "action",
       "title": "Files",
-      "web": "PersonalComposer.tsx:1327",
+      "web": "PersonalComposer.tsx:1324",
       "via": "menu",
       "logic": {
         "files": 34,
@@ -2906,13 +2954,13 @@
       },
       "pr": "A5",
       "status": "done",
-      "check": "Tap \"Files\" on Android. The server state changes exactly as the web action at PersonalComposer.tsx:1327 does, checked on the web app."
+      "check": "Tap \"Files\" on Android. The server state changes exactly as the web action at PersonalComposer.tsx:1324 does, checked on the web app."
     },
     {
       "id": "action:PersonalComposer.tsx#send-now",
       "kind": "action",
       "title": "Send now",
-      "web": "PersonalComposer.tsx:1461",
+      "web": "PersonalComposer.tsx:1458",
       "via": "menu",
       "logic": {
         "files": 34,
@@ -2933,13 +2981,13 @@
       },
       "pr": "A5",
       "status": "done",
-      "check": "Tap \"Send now\" on Android. The server state changes exactly as the web action at PersonalComposer.tsx:1461 does, checked on the web app."
+      "check": "Tap \"Send now\" on Android. The server state changes exactly as the web action at PersonalComposer.tsx:1458 does, checked on the web app."
     },
     {
       "id": "action:PersonalComposer.tsx#queue-after-this-turn",
       "kind": "action",
       "title": "Queue after this turn",
-      "web": "PersonalComposer.tsx:1470",
+      "web": "PersonalComposer.tsx:1467",
       "via": "menu",
       "logic": {
         "files": 34,
@@ -2960,7 +3008,7 @@
       },
       "pr": "A5",
       "status": "done",
-      "check": "Tap \"Queue after this turn\" on Android. The server state changes exactly as the web action at PersonalComposer.tsx:1470 does, checked on the web app."
+      "check": "Tap \"Queue after this turn\" on Android. The server state changes exactly as the web action at PersonalComposer.tsx:1467 does, checked on the web app."
     },
     {
       "id": "action:PinnedStrip.tsx#unpin",
@@ -5818,7 +5866,7 @@
       "id": "setting:PersonalComposer.tsx#message-message-x",
       "kind": "setting",
       "title": "Message / Message x",
-      "web": "PersonalComposer.tsx:1341",
+      "web": "PersonalComposer.tsx:1338",
       "via": "field",
       "logic": {
         "files": 34,
@@ -6424,7 +6472,7 @@
       "id": "pref:profile#displayName",
       "kind": "pref",
       "title": "displayName",
-      "web": "packages/contracts/src/personalBots.ts:986",
+      "web": "packages/contracts/src/personalBots.ts:985",
       "storage": "server",
       "pr": "A14",
       "status": "done",
@@ -6434,7 +6482,7 @@
       "id": "pref:profile#teamChange",
       "kind": "pref",
       "title": "teamChange",
-      "web": "packages/contracts/src/personalBots.ts:987",
+      "web": "packages/contracts/src/personalBots.ts:986",
       "storage": "server",
       "pr": "A14",
       "status": "done",
@@ -6444,7 +6492,7 @@
       "id": "pref:profile#autoArchiveTaskChats",
       "kind": "pref",
       "title": "autoArchiveTaskChats",
-      "web": "packages/contracts/src/personalBots.ts:991",
+      "web": "packages/contracts/src/personalBots.ts:990",
       "storage": "server",
       "pr": "A14",
       "status": "done",
@@ -6454,7 +6502,7 @@
       "id": "pref:profile#voiceCalls",
       "kind": "pref",
       "title": "voiceCalls",
-      "web": "packages/contracts/src/personalBots.ts:995",
+      "web": "packages/contracts/src/personalBots.ts:994",
       "storage": "server",
       "pr": "A14",
       "status": "done",
@@ -6464,7 +6512,7 @@
       "id": "pref:profile#autoArchiveTaskChatsAfterMinutes",
       "kind": "pref",
       "title": "autoArchiveTaskChatsAfterMinutes",
-      "web": "packages/contracts/src/personalBots.ts:999",
+      "web": "packages/contracts/src/personalBots.ts:998",
       "storage": "server",
       "pr": "A14",
       "status": "done",
@@ -6474,7 +6522,7 @@
       "id": "pref:profile#usageVisibility",
       "kind": "pref",
       "title": "usageVisibility",
-      "web": "packages/contracts/src/personalBots.ts:1002",
+      "web": "packages/contracts/src/personalBots.ts:1001",
       "storage": "server",
       "pr": "A14",
       "status": "done",
@@ -6484,7 +6532,7 @@
       "id": "pref:profile#showToolSteps",
       "kind": "pref",
       "title": "showToolSteps",
-      "web": "packages/contracts/src/personalBots.ts:1009",
+      "web": "packages/contracts/src/personalBots.ts:1008",
       "storage": "server",
       "pr": "A14",
       "status": "done",
@@ -6494,7 +6542,7 @@
       "id": "pref:profile#showRoutinesStrip",
       "kind": "pref",
       "title": "showRoutinesStrip",
-      "web": "packages/contracts/src/personalBots.ts:1011",
+      "web": "packages/contracts/src/personalBots.ts:1010",
       "storage": "server",
       "pr": "A14",
       "status": "done",
