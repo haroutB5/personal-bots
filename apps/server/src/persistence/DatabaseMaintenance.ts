@@ -245,7 +245,8 @@ const lockError =
 const checkBeforeMaintenance = Effect.fn("DatabaseMaintenance.checkBeforeMaintenance")(function* (
   path: string,
 ) {
-  yield* checkDatabaseFile(path).pipe(Effect.mapError(lockError(path)));
+  // Read-only, so a refusal leaves a crash snapshot's WAL unapplied.
+  yield* checkDatabaseFile(path, { refuseUnknown: true }).pipe(Effect.mapError(lockError(path)));
 });
 
 // Node can report ctime as birthtime, so a checkpoint can change it on the same inode.
@@ -270,7 +271,7 @@ const lockExclusively = Effect.fn("DatabaseMaintenance.lockExclusively")(functio
   yield* sql`PRAGMA main.locking_mode = EXCLUSIVE`;
   yield* sql`BEGIN EXCLUSIVE`.pipe(Effect.mapError(lockError(databasePath)));
   yield* sql`COMMIT`;
-  yield* checkMigrations();
+  yield* checkMigrations(undefined, { refuseUnknown: true });
 });
 
 const make = Effect.gen(function* () {

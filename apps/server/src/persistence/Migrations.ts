@@ -618,7 +618,16 @@ export function checkMigrationHistory(
   return { history, latest, preview: history !== recorded };
 }
 
-export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
+export const checkMigrations = Effect.fn("checkMigrations")(function* (
+  throughId?: number,
+  options?: {
+    /**
+     * hbots hold `binary-rollback-unknown-migrations`: startup only warns about migrations this
+     * build does not know, but an offline repair rewrites the file, so it still refuses them.
+     */
+    readonly refuseUnknown?: boolean;
+  },
+) {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
@@ -630,6 +639,19 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   const result = checkMigrationHistory(recorded, throughId);
   if (result.reason !== undefined) {
     return yield* new Migrator.MigrationError({ kind: "BadState", message: result.reason });
+  }
+  if (options?.refuseUnknown === true) {
+    const unknown = result.history.filter(
+      ({ id }) => !manifestNames.has(id) && id > BUILD_MIGRATION_HEAD,
+    );
+    if (unknown.length > 0) {
+      return yield* new Migrator.MigrationError({
+        kind: "BadState",
+        message: `This database recorded migrations this build does not know (${unknown
+          .map(({ id, name }) => `${id}_${name}`)
+          .join(", ")}). Repair it with the build that wrote it.`,
+      });
+    }
   }
   const divergent = result.history.flatMap(({ id, name }) => {
     const expected = manifestNames.get(id);
@@ -650,10 +672,11 @@ export const isDatabaseBusy = (cause: unknown) =>
 // Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
 export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
   filename: string,
-  options?: { readonly writerWorker: boolean },
+  options?: { readonly writerWorker?: boolean; readonly refuseUnknown?: boolean },
 ) {
-  yield* checkMigrations().pipe(
-    Effect.provide(NodeSqliteClient.layer({ ...options, filename, readonly: true })),
+  const { refuseUnknown, ...client } = options ?? {};
+  yield* checkMigrations(undefined, { refuseUnknown: refuseUnknown === true }).pipe(
+    Effect.provide(NodeSqliteClient.layer({ ...client, filename, readonly: true })),
   );
 });
 
