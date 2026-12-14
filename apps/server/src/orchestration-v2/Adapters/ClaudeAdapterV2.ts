@@ -14991,12 +14991,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             callbackOptions.decisionReason ?? "",
           ).trim();
           // The SDK omits the CLI's dangerousRemoval discriminator, so match its removal warnings.
+          // hbots hold safety-check-card: upstream also denies the unsure-parse warning ("can't rule
+          // out a dangerous removal"); hbots asks the user with a card there, as since 1.67.50.
           if (
             toolName === "Bash" &&
             activePermissionMode === "bypassPermissions" &&
             callbackOptions.matchedAskRule === undefined &&
             (/^Dangerous rm(?:dir)?\b/i.test(safetyReason) ||
-              /\bdangerous removal\b/i.test(safetyReason) ||
               safetyReason === "This shell -c script runs rm and could not be checked" ||
               safetyReason === "A permission rule denies a command in this shell -c script")
           ) {

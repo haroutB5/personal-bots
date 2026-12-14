@@ -1684,9 +1684,13 @@ describe("ClaudeAdapterV2 approvals, permissions, settings restrictions & plan m
 
         const safetyReason =
           "Dangerous rm operation not ruled out — the shell may read this command differently than it was parsed";
-        for (const [index, { askRule, reason }] of [
-          { askRule: false, reason: safetyReason },
-          { askRule: true, reason: safetyReason },
+        // hbots hold safety-check-card (1.67.50): the CLI's unsure-parse warning asks the user.
+        const unsureParse =
+          "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal. Read the command, and don't go ahead if you can't tell what it does.";
+        for (const [index, { askRule, reason, asks }] of [
+          { askRule: false, reason: safetyReason, asks: false },
+          { askRule: true, reason: safetyReason, asks: true },
+          { askRule: false, reason: unsureParse, asks: true },
         ].entries()) {
           const decision = yield* h.claude
             .requestToolPermission({
@@ -1711,10 +1715,12 @@ describe("ClaudeAdapterV2 approvals, permissions, settings restrictions & plan m
               Effect.map((result) => ({ type: "decision", result }) as const),
             ),
             h.harness
-              .awaitRequest((r) => r.status === "pending")
+              .awaitRequest(
+                (r) => r.status === "pending" && r.id.includes(`tool-shell-safety-${index}`),
+              )
               .pipe(Effect.map((req) => ({ type: "approval", req }) as const)),
           );
-          assert.equal(first.type, askRule ? "approval" : "decision");
+          assert.equal(first.type, asks ? "approval" : "decision");
           if (first.type === "decision") {
             assert.equal(first.result?.behavior, "deny");
             if (first.result?.behavior === "deny") {
