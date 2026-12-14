@@ -1356,6 +1356,8 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           Layer.mergeAll(
             IdAllocator.layer,
             Layer.mock(CheckpointService.CheckpointServiceV2)({
+              repositoryScopes: () => Effect.succeed([]),
+              capturesSoFar: () => Effect.succeed(0),
               materializeBaselineCheckpoint: () =>
                 Effect.die("baseline materialization must be skipped when ordinal 0 is ready"),
               // A Stop commits while Git captures.

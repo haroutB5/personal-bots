@@ -290,7 +290,7 @@ describe("claudeRateLimitEventToUpdate", () => {
     expect(limits?.windows.find((window) => window.id === "seven_day_fable")).toEqual({
       id: "seven_day_fable",
       kind: "weekly",
-      label: "Weekly · Fable",
+      label: "Fable",
       usedPercent: 100,
       windowDurationMins: 10080,
       resetsAt: "2026-11-15T11:00:00.000Z",

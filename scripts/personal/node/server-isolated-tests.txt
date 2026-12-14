@@ -18,3 +18,4 @@ src/provider/userInputAttachments.test.ts # 8 tests fail reused: child process s
 src/workspace/WorkspaceFileSystem.test.ts # fails reused: network path read returns nothing
 src/provider/ProviderInstanceRegistry.test.ts # 16 tests fail reused: probe status unknown instead of ready
 src/orchestration-v2/PullRequestSyncReactor.test.ts # fails reused: a finished sweep's links count 30, expected 0 (a heap count that other files in the worker change)
+src/provider/Drivers/CodexDriver.test.ts # missing-home probe times out at 120 s reused: its node:fs watch mock misses an fs loaded earlier
