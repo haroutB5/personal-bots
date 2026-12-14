@@ -712,7 +712,10 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           (launch) => launch.command === h.first.executablePath,
         );
         expect(agentLaunches).toHaveLength(2);
-        expect(agentLaunches[0]?.environment?.PB_SECRET_COOLIFY_API_TOKEN).toBeUndefined();
+        // Compare with the session value so a PB_SECRET_* inherited from the host shell cannot flip this.
+        expect(agentLaunches[0]?.environment?.PB_SECRET_COOLIFY_API_TOKEN).not.toBe(
+          "coolify-test-token",
+        );
         expect(agentLaunches[1]?.environment).toMatchObject({
           PB_SECRET_COOLIFY_API_TOKEN: "coolify-test-token",
           T3CODE_THREAD_ID: threadId,
@@ -1179,8 +1182,9 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(models.find((model) => model.slug === "gemini-test-high")).toMatchObject({
           capabilities: {
             optionDescriptors: [
+              // hbots: the picker exposes ACP thought_level under the shared effort descriptor id.
               {
-                id: "thought_level",
+                id: "effort",
                 currentValue: "medium",
                 options: [{ id: "low" }, { id: "medium" }, { id: "high" }],
               },
@@ -1264,9 +1268,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         const levelOf = (snapshot: ServerProvider, slug: string) => {
           const option = snapshot.models
             .find((model) => model.slug === slug)
-            ?.capabilities?.optionDescriptors?.find(
-              (descriptor) => descriptor.id === "thought_level",
-            );
+            ?.capabilities?.optionDescriptors?.find((descriptor) => descriptor.id === "effort");
           return option?.type === "select" ? option.currentValue : undefined;
         };
 
@@ -1278,7 +1280,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         const xhighSelection = {
           instanceId: h.instance.instanceId,
           model: "gemini-test-low",
-          options: [{ id: "thought_level", value: "xhigh" }],
+          options: [{ id: "effort", value: "xhigh" }],
         };
         const nativeSessionId = yield* Effect.scoped(
           Effect.gen(function* () {

@@ -1636,7 +1636,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           {},
           { agentVersion: "1.5.11", holdsFirstPrompt: true },
         );
-        const turn = yield* agy.thread.startTurn("chart");
+        yield* agy.thread.startTurn("chart");
         yield* agy.awaitPromptSettled();
         yield* agy.send(u.msg("Let me check the diff first."));
         yield* agy.send(AGY_USAGE);
@@ -1652,7 +1652,13 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         yield* TestClock.adjust("5 seconds");
         yield* agy.send(u.cmdDone(agy.command));
         yield* agy.releaseSteer;
-        yield* turn.awaitTerminal();
+        // The first prompt only ends once a steer arrives (holdsFirstPrompt), so wait for the
+        // command to complete instead of the turn's terminal state.
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "command_execution" && e.turnItem.status === "completed",
+          "command completed",
+        );
         const promotedCommentary = agy.harness
           .eventsOf("turn_item.updated")
           .filter(
@@ -2371,6 +2377,9 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       );
       const turn = yield* agy.thread.startTurn("research");
       yield* agy.awaitPromptSettled();
+      // hbots settles a reply at usage_update, before the prompt returns. Wait for the prompt
+      // callback to hold the run open for the child, so the report cannot land ahead of it.
+      if (!duringPrompt) yield* Queue.take(agy.promptSettledWithBackgroundWork);
       assert.equal(agy.harness.subagents().at(-1)?.status, duringPrompt ? "idle" : "running");
       if (!duringPrompt) {
         yield* TestClock.adjust("10 minutes");
