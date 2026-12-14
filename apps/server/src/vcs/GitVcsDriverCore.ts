@@ -4975,6 +4975,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               "--cached",
               "--patch",
               "--minimal",
+              // hbots: user prefix settings (diff.mnemonicPrefix) would change the headers.
+              ...PATCH_RENDER_PREFIX_ARGS,
             ],
             {
               env,
@@ -5999,6 +6001,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             "--no-textconv",
             "--patch",
             "--minimal",
+            // hbots: user prefix settings (diff.mnemonicPrefix) would change the headers.
+            ...PATCH_RENDER_PREFIX_ARGS,
             "--end-of-options",
             diffRange,
           ],
