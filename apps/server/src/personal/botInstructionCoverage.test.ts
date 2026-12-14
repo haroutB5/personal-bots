@@ -82,7 +82,6 @@ describe("bot instruction coverage", () => {
       codex: "CodexDeveloperInstructions.ts",
       deepseek: acp,
       fx: acp,
-      grok: acp,
       kiro: acp,
       opencode: "../../../../packages/provider-opencode/src/server/adapter.ts",
     });
