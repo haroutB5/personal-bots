@@ -4312,6 +4312,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const longTurn = tail?.long_turn === 1;
       const workStart = Math.max(boundary.ordinal, tail?.ordinal ?? 0);
       const turnOmittedItemIds: string[] = [];
+      // hbots: [anchor id, omitted reasoning/command item id] pairs for the empty-row count.
+      const turnEmptyCandidates: Array<readonly [string, string]> = [];
       const turnDeferredWorkByAnchorId = new Map<
         string,
         NonNullable<OrchestrationV2TurnItem["deferredWork"]>
@@ -4501,6 +4503,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               const last = visibleRows.at(-1)!;
               for (const deferredRow of visibleRows.slice(1)) {
                 turnOmittedItemIds.push(deferredRow.sourceItemId);
+                if (
+                  deferredRow.item.type === "reasoning" ||
+                  deferredRow.item.type === "command_execution"
+                ) {
+                  turnEmptyCandidates.push([String(anchor.sourceItemId), deferredRow.sourceItemId]);
+                }
               }
               const groupDeferredTurn = visibleRows.some(
                 (row) =>
@@ -4535,6 +4543,42 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }
         }
       }
+      // hbots: empty reasoning or commands among a fold's omitted rows, so the phone's work
+      // count is exact. Same rule as isEmptyWorkItem in threadHistoryPaging.ts; reads `src`.
+      const emptyWorkItemSql = sql`CASE WHEN (src.type = 'reasoning'
+                        AND replace(replace(replace(replace(replace(COALESCE(json_extract(src.payload_json, '$.text'), ''), ' ', ''), char(9), ''), char(10), ''), char(13), ''), char(160), '') IN ('', '{}', '[]'))
+                      OR (src.type = 'command_execution'
+                        AND CASE WHEN instr(COALESCE(json_extract(src.payload_json, '$.input'), ''), ':') > 1 AND substr(COALESCE(json_extract(src.payload_json, '$.input'), ''), 1, instr(COALESCE(json_extract(src.payload_json, '$.input'), ''), ':') - 1) NOT GLOB '*[^A-Za-z0-9_.-]*'
+                          THEN replace(replace(replace(replace(replace(substr(COALESCE(json_extract(src.payload_json, '$.input'), ''), instr(COALESCE(json_extract(src.payload_json, '$.input'), ''), ':') + 1), ' ', ''), char(9), ''), char(10), ''), char(13), ''), char(160), '') IN ('{}', '[]')
+                          ELSE replace(replace(replace(replace(replace(COALESCE(json_extract(src.payload_json, '$.input'), ''), ' ', ''), char(9), ''), char(10), ''), char(13), ''), char(160), '') IN ('', '{}', '[]') END)
+                      THEN 1 ELSE 0 END`;
+      // hbots: a turn fold reads its rows from the fold index alone; count its empty rows by
+      // reading only the omitted reasoning and command payloads, as the SQL window path does.
+      if (turnEmptyCandidates.length > 0) {
+        const emptyRows = yield* sql<{ readonly anchor_id: string; readonly empty_count: number }>`
+          SELECT anchor.value AS anchor_id, SUM(${emptyWorkItemSql}) AS empty_count
+          FROM json_each(${encodeIdList(turnEmptyCandidates.map(([anchorId]) => anchorId))}) AS anchor
+          JOIN json_each(${encodeIdList(turnEmptyCandidates.map(([, itemId]) => itemId))}) AS wanted
+            ON wanted.key = anchor.key
+          CROSS JOIN orchestration_v2_projection_turn_items AS src
+            ON src.turn_item_id = wanted.value
+          GROUP BY anchor_id
+        `;
+        for (const row of emptyRows) {
+          const deferred = turnDeferredWorkByAnchorId.get(row.anchor_id);
+          if (deferred !== undefined) {
+            turnDeferredWorkByAnchorId.set(row.anchor_id, {
+              ...deferred,
+              emptyItemCount: row.empty_count,
+            });
+          }
+        }
+      }
+      for (const [anchorId, deferred] of turnDeferredWorkByAnchorId) {
+        if (deferred.emptyItemCount === undefined) {
+          turnDeferredWorkByAnchorId.set(anchorId, { ...deferred, emptyItemCount: 0 });
+        }
+      }
       const foldableWork = planTurns
         ? sql`(run_status IS NOT 'completed' AND attempt_status = 'superseded')`
         : sql`(run_status = 'completed' OR attempt_status = 'superseded')`;
@@ -4544,8 +4588,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           : sql`turn_item_id NOT IN (SELECT value FROM json_each(${encodeIdList(turnOmittedItemIds)}))`;
       const windowRows = !needsWorkFold
         ? sql`
-                ${eligible}, deferred_work(run_id, first_ordinal, last_ordinal, item_count) AS (
-                  SELECT NULL, NULL, NULL, NULL WHERE 0
+                ${eligible}, deferred_work(run_id, segment, attempt_id, first_ordinal, last_ordinal, item_count) AS (
+                  -- hbots: segment and attempt_id because the payload read joins deferred_empty on them.
+                  SELECT NULL, NULL, NULL, NULL, NULL, NULL WHERE 0
                 ), deferred_empty(run_id, segment, attempt_id, empty_count) AS (
                   SELECT NULL, NULL, NULL, NULL WHERE 0
                 ), window_items AS NOT MATERIALIZED (
@@ -4587,13 +4632,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   -- one), so the phone's work count is exact. Same rule as isEmptyWorkItem in
                   -- threadHistoryPaging.ts. Only the omitted reasoning and command rows are read.
                   SELECT item.run_id, item.segment, item.attempt_id,
-                    SUM(CASE WHEN (src.type = 'reasoning'
-                        AND replace(replace(replace(replace(replace(COALESCE(json_extract(src.payload_json, '$.text'), ''), ' ', ''), char(9), ''), char(10), ''), char(13), ''), char(160), '') IN ('', '{}', '[]'))
-                      OR (src.type = 'command_execution'
-                        AND CASE WHEN instr(COALESCE(json_extract(src.payload_json, '$.input'), ''), ':') > 1 AND substr(COALESCE(json_extract(src.payload_json, '$.input'), ''), 1, instr(COALESCE(json_extract(src.payload_json, '$.input'), ''), ':') - 1) NOT GLOB '*[^A-Za-z0-9_.-]*'
-                          THEN replace(replace(replace(replace(replace(substr(COALESCE(json_extract(src.payload_json, '$.input'), ''), instr(COALESCE(json_extract(src.payload_json, '$.input'), ''), ':') + 1), ' ', ''), char(9), ''), char(10), ''), char(13), ''), char(160), '') IN ('{}', '[]')
-                          ELSE replace(replace(replace(replace(replace(COALESCE(json_extract(src.payload_json, '$.input'), ''), ' ', ''), char(9), ''), char(10), ''), char(13), ''), char(160), '') IN ('', '{}', '[]') END)
-                      THEN 1 ELSE 0 END) AS empty_count
+                    SUM(${emptyWorkItemSql}) AS empty_count
                   FROM work_segments item JOIN deferred_work deferred
                     ON deferred.run_id = item.run_id AND deferred.segment = item.segment
                     AND deferred.attempt_id IS item.attempt_id
@@ -7083,6 +7122,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE thread_id = ${threadId} AND message_id IN ${sql.in(messageIds)}
                 UNION
                 SELECT payload_json, created_at, message_id FROM orchestration_v2_projection_messages
+                  -- hbots: migration 148's (thread_id, role) index would otherwise win and read
+                  -- every user message of a long thread; the partial index holds only commands.
+                  INDEXED BY orchestration_v2_projection_messages_deferred_command_idx
                 WHERE thread_id = ${threadId} AND ${sql.literal(DEFERRED_COMMAND_MESSAGE_CONDITION)}
               ) ORDER BY created_at ASC, message_id ASC
             `.pipe(Effect.flatMap(decodeRows(decodeMessagePayload, threadId)));
