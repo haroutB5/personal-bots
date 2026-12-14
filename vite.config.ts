@@ -304,7 +304,26 @@ const EFFECT_RULES = {
   "effecttsgo/yield-in-call-argument": "off",
 } as const;
 
-export default defineConfig({
+// hbots hold mobile-lint: only the Effect Oxlint (`effect-tsgo vp`, which sets
+// EFFECT_TSGO_OXLINT_BINDING) knows effecttsgo. Plain `vp lint`, the pre-1.68.0 gate command,
+// gets the config without that plugin and its rules instead of rejecting the whole file.
+const EFFECT_OXLINT = process.env.EFFECT_TSGO_OXLINT_BINDING !== undefined;
+type LintRules = Record<string, unknown> | undefined;
+const withoutEffectRules = (rules: LintRules): LintRules =>
+  rules &&
+  Object.fromEntries(Object.entries(rules).filter(([rule]) => !rule.startsWith("effecttsgo/")));
+function dropEffectPlugin(
+  lint:
+    | { plugins?: unknown[]; rules?: LintRules; overrides?: Array<{ rules?: LintRules }> }
+    | undefined,
+): void {
+  if (EFFECT_OXLINT || lint === undefined) return;
+  lint.plugins = lint.plugins?.filter((plugin) => plugin !== "effecttsgo");
+  lint.rules = withoutEffectRules(lint.rules);
+  for (const override of lint.overrides ?? []) override.rules = withoutEffectRules(override.rules);
+}
+
+const config = defineConfig({
   run: {
     cache: taskCacheConfig,
     tasks: {
@@ -1210,3 +1229,6 @@ export default defineConfig({
     },
   },
 });
+dropEffectPlugin(config.lint);
+
+export default config;
