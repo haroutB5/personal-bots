@@ -364,4 +364,10 @@ NodeTest.test("the job never restarts, deploys or arms, and merges only nightly 
   NodeAssert.match(code, /gates\("rerun"\)/);
   NodeAssert.match(code, /verdict\?\.status !== "resolved"\)\s*throw new Stop/);
   NodeAssert.doesNotMatch(code, /":!\.env"/);
+  // The runner refuses a summary with quotes, backticks or $ (13:18Z run), and
+  // a release-tools copy from an earlier notes commit (set aside, never deleted).
+  NodeAssert.match(code, /--summary \$\{q\(runnerSummary\(notes\)\)\}/);
+  NodeAssert.match(code, /replace\(\/\["`\$\]\/g, ""\)/);
+  NodeAssert.match(code, /NodeFS\.renameSync\(dir, aside\)/);
+  NodeAssert.doesNotMatch(code, /rmSync\([^)]*release-tools/);
 });

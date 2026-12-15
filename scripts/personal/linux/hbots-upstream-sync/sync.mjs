@@ -1266,6 +1266,33 @@ function phoneCheck() {
 
 // ---------------------------------------------------------------- 11 ship folder (never arms)
 
+/** The runner takes plain text: at most 400 characters, no quotes, backticks or $. */
+function runnerSummary(notes) {
+  return notes.replace(/["`$]/g, "").replace(/\s+/g, " ").trim().slice(0, 300);
+}
+
+// --prepare copies the release tools to run/release-tools-<version> from the
+// notes commit and refuses an existing copy made from another commit. A re-run
+// of an unshipped candidate has a new notes commit, so the earlier copy is
+// renamed aside (never deleted). The live version's copy is never touched.
+function setAsideStaleTools() {
+  const dir = NodePath.join(
+    NodeOS.homedir(),
+    ".personal-bots",
+    "run",
+    `release-tools-${report.version}`,
+  );
+  if (!NodeFS.existsSync(dir)) return;
+  const liveVersion = /^version=(.+)$/m.exec(
+    NodeFS.readFileSync(NodePath.join(C.releasesDir, report.liveRelease, "VERSION"), "utf8"),
+  )?.[1];
+  if (!liveVersion || liveVersion === report.version)
+    throw new Stop("error", `${dir} belongs to the live version ${liveVersion ?? "(unknown)"}`);
+  const aside = `${dir}.stale-${STAMP}`;
+  NodeFS.renameSync(dir, aside);
+  log(`set aside an earlier candidate's tools copy: ${aside}`);
+}
+
 function handoffText() {
   const r = report;
   const t = r.triage;
@@ -1411,7 +1438,7 @@ REL=$(tr -d '[:space:]' < "$S/RELEASE"); MAIN_SHA=$(tr -d '[:space:]' < "$S/MAIN
 NOTIFY_THREAD=\${NOTIFY_THREAD:-${C.notifyThread}}
 P=(--repo-root ${relWt} --release "$REL" --rollback "$ROLLBACK" --main-sha "$MAIN_SHA" --version ${report.version}
   --migration-before ${report.migrations.before} --migration-after ${report.migrations.after}
-  --summary ${q(notes.slice(0, 300))}
+  --summary ${q(runnerSummary(notes))}
   --notify-thread "$NOTIFY_THREAD")
 `,
   );
@@ -1472,6 +1499,7 @@ rc=$?; echo "rc=$rc" >> "$S/finish-launch.log"; cat "$S/finish-launch.log"; exit
   );
   for (const f of ["prep-runner.sh", "arm.sh", "finish-launch.sh"])
     NodeFS.chmodSync(NodePath.join(S, f), 0o755);
+  setAsideStaleTools();
   const prep = runLogged("bash", [NodePath.join(S, "prep-runner.sh")], {
     logFile: NodePath.join(S, "prep-runner.out"),
   });
