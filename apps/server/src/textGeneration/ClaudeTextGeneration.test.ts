@@ -424,28 +424,4 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
       }),
     ),
   );
-
-  it.effect("answers a tool-less structured prompt through generateStructured", () =>
-    withFakeClaudeEnv(
-      {
-        output: JSON.stringify({ structured_output: { verdict: "keep" } }),
-        cwdMustNotBe: process.cwd(),
-        stdinMustContain: "decide this memory entry",
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generate = textGeneration.generateStructured;
-          expect(generate).toBeDefined();
-          const answer = yield* generate!({
-            prompt: "decide this memory entry",
-            outputSchema: Schema.Struct({ verdict: Schema.String }),
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("claudeAgent"),
-              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
-            },
-          });
-          expect(answer.verdict).toBe("keep");
-        }),
-    ),
-  );
 });

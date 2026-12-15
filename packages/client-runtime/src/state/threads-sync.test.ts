@@ -64,11 +64,7 @@ import {
   type ThreadSnapshotLoadResult,
 } from "./threads.ts";
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
-import {
-  ThreadHistoryPageLoader,
-  ThreadHistoryPageLoadError,
-  type ThreadHistoryPageRequest,
-} from "./threadHistoryHttp.ts";
+import { ThreadHistoryPageLoader } from "./threadHistoryHttp.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -557,27 +553,6 @@ describe("EnvironmentThreads", () => {
       }),
   );
 
-  it.effect("loads the server thread when the cache read never finishes", () =>
-    Effect.gen(function* () {
-      const fiber = yield* makeHarness({
-        loadCached: Effect.never,
-        httpSnapshot: {
-          _tag: "present",
-          snapshot: { snapshotSequence: 7, projection: BASE_PROJECTION },
-        },
-      }).pipe(Effect.forkScoped);
-      yield* TestClock.adjust("450 millis");
-      expect(fiber.pollUnsafe()).toBeUndefined();
-      yield* TestClock.adjust("50 millis");
-      const h = yield* Fiber.join(fiber);
-
-      const state = yield* awaitThreadState(h.observed, (value) => value.status === "live");
-      expect(Option.getOrThrow(state.data)).toEqual(BASE_PROJECTION);
-      expect(yield* Ref.get(h.loaderCalls)).toBe(1);
-      expect(yield* SubscriptionRef.get(h.subscriptionCount)).toBe(1);
-    }),
-  );
-
   it.effect("does not resume past a canceled event whose data was not applied", () =>
     Effect.gen(function* () {
       const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
@@ -961,59 +936,6 @@ describe("EnvironmentThreads", () => {
           message: "History did not advance.",
         });
         expect((yield* SubscriptionRef.get(harness.threadState)).history.loading).toBe(false);
-      }),
-    );
-    it.effect("loads older pages through a provided page loader when there is no HttpClient", () =>
-      Effect.gen(function* () {
-        const older = Array.from({ length: 4 }, (_, index) =>
-          command(`older-${index}`, "completed", 0, index),
-        );
-        const tail = command("tail", "completed", 0, 4);
-        const requests: ThreadHistoryPageRequest[] = [];
-        let fail = true;
-        const harness = yield* makeHarness({
-          historyPaging: "no-http",
-          cached: cachedItem(tail),
-          cachedHistory: { historyCursor: "4", hasMoreHistory: true },
-          historyPageLoader: ThreadHistoryPageLoader.of({
-            load: (_prepared, request) => {
-              requests.push(request);
-              if (fail) {
-                fail = false;
-                return Effect.fail(
-                  new ThreadHistoryPageLoadError({
-                    detail: "Couldn't load earlier messages (503).",
-                  }),
-                );
-              }
-              return Effect.succeed({
-                snapshotSequence: CACHED_SNAPSHOT_SEQUENCE,
-                items: older.map(localRow),
-                nextCursor: null,
-                hasMoreHistory: false,
-              } as never);
-            },
-          }),
-        });
-        expect(yield* harness.loadEarlier()).toEqual({
-          _tag: "error",
-          message: "Couldn't load earlier messages (503).",
-        });
-        expect((yield* SubscriptionRef.get(harness.threadState)).history).toMatchObject({
-          loading: false,
-          error: "Couldn't load earlier messages (503).",
-          historyCursor: "4",
-        });
-        expect(yield* harness.loadEarlier()).toEqual({ _tag: "loaded" });
-        const state = yield* SubscriptionRef.get(harness.threadState);
-        expect(
-          Option.getOrThrow(state.data).visibleTurnItems.map((row) => row.sourceItemId),
-        ).toEqual([...older, tail].map((item) => item.id));
-        expect(state.history).toMatchObject({ hasMoreHistory: false, loading: false, error: null });
-        expect(requests.map(({ cursor, throughEntryId }) => ({ cursor, throughEntryId }))).toEqual([
-          { cursor: "4", throughEntryId: undefined },
-          { cursor: "4", throughEntryId: undefined },
-        ]);
       }),
     );
     const boundary = (fields: object, id = "boundary", ordinal = 2) => ({
@@ -2607,45 +2529,6 @@ describe("EnvironmentThreads", () => {
       );
       expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
       expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE + 4);
-    }),
-  );
-  it.effect(
-    "a phone showing replies once written subscribes for settled text, and resubscribes when the setting changes (1.67.73)",
-    () =>
-      Effect.gen(function* () {
-        const setting = {
-          value: yield* Ref.make(true),
-          changes: yield* Queue.unbounded<boolean>(),
-        };
-        const harness = yield* makeHarness({
-          httpSnapshot: { _tag: "unavailable" },
-          settledTextOnly: setting,
-        });
-        yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
-          Stream.filter((count) => count >= 1),
-          Stream.runHead,
-        );
-        expect(yield* Ref.get(harness.lastSettledTextOnly)).toBe(true);
-
-        // "Show replies as they're written" turned on: the open chat streams again at once.
-        yield* Ref.set(setting.value, false);
-        yield* Queue.offer(setting.changes, false);
-        yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
-          Stream.filter((count) => count >= 2),
-          Stream.runHead,
-        );
-        expect(yield* Ref.get(harness.lastSettledTextOnly)).toBeUndefined();
-      }),
-  );
-
-  it.effect("a client without the reply setting (the web) never asks for settled text", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness({ httpSnapshot: { _tag: "unavailable" } });
-      yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
-        Stream.filter((count) => count >= 1),
-        Stream.runHead,
-      );
-      expect(yield* Ref.get(harness.lastSettledTextOnly)).toBeUndefined();
     }),
   );
 });

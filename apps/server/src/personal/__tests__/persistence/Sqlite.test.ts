@@ -1,0 +1,336 @@
+// hbots: personal tests for src/persistence/Sqlite.test.ts, moved out of upstream's file (phase 3 step 2).
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
+
+import * as ServerConfig from "../../../config.ts";
+import {
+  BUILD_MIGRATION_HEAD,
+  migrationManifest,
+  runMigrations,
+} from "../../../persistence/Migrations.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+
+// Linux names an open, already-deleted file "<path> (deleted)" in /proc/self/fd.
+// SQLite names its temp files "etilqs_*" and, without TMPDIR, puts them in
+// /var/tmp while os.tmpdir() is /tmp, so match the name, not the directory.
+const openDeletedTempFiles = () =>
+  NodeFS.readdirSync("/proc/self/fd").flatMap((fd) => {
+    try {
+      const target = NodeFS.readlinkSync(`/proc/self/fd/${fd}`);
+      return target.includes("/etilqs_") && target.endsWith(" (deleted)") ? [target] : [];
+    } catch {
+      return [];
+    }
+  });
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "keeps a write transaction's statement journal off the temp directory",
+  () => {
+    const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-temp-"));
+    const persistence = SqlitePersistence.layerFromPath(
+      NodePath.join(tempDir, "state.sqlite"),
+    ).pipe(Layer.provide(NodeServices.layer));
+
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE journal_probe(id INTEGER PRIMARY KEY, payload TEXT NOT NULL)`;
+      for (let id = 0; id < 64; id++) {
+        yield* sql`INSERT INTO journal_probe VALUES (${id}, ${"x".repeat(4096)})`;
+      }
+      const before = new Set(openDeletedTempFiles());
+      const opened = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          // A multi-row update can fail halfway, so SQLite journals every page
+          // it changes, here well past the 64 KiB it holds in memory by default.
+          yield* sql`UPDATE journal_probe SET payload = payload || 'y'`;
+          return openDeletedTempFiles().filter((target) => !before.has(target));
+        }),
+      );
+      assert.deepEqual(opened, []);
+    }).pipe(
+      Effect.provide(persistence),
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
+    );
+  },
+);
+
+it.effect("drops planner statistics a database already has", () => {
+  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-stats-"));
+  const dbPath = NodePath.join(tempDir, "state.sqlite");
+  const persistence = () =>
+    SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer));
+
+  return Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE walk_probe(node_id TEXT PRIMARY KEY, parent_node_id TEXT)`;
+      yield* sql`INSERT INTO walk_probe VALUES ('node-1', NULL), ('node-2', 'node-1')`;
+      yield* sql`ANALYZE walk_probe`;
+    }).pipe(Effect.provide(persistence()));
+
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const stats = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM sqlite_stat1
+      `;
+      assert.equal(stats[0]?.count, 0);
+      // A connection still using the old stats scans the table at each step.
+      const plan = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN
+        WITH RECURSIVE retained(node_id) AS (
+          SELECT 'node-2'
+          UNION
+          SELECT parent.parent_node_id FROM walk_probe AS parent
+          INNER JOIN retained ON parent.node_id = retained.node_id
+        )
+        SELECT node_id FROM retained
+      `;
+      assert.include(
+        plan.map((row) => row.detail),
+        "SEARCH parent USING INDEX sqlite_autoindex_walk_probe_1 (node_id=?)",
+      );
+    }).pipe(Effect.provide(persistence()));
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
+  );
+});
+
+it("syncs the WAL only at checkpoints unless the kill switch asks for FULL", () => {
+  assert.strictEqual(SqlitePersistence.sqliteSynchronousFromEnv(undefined), "NORMAL");
+  assert.strictEqual(SqlitePersistence.sqliteSynchronousFromEnv(""), "NORMAL");
+  assert.strictEqual(SqlitePersistence.sqliteSynchronousFromEnv("normal"), "NORMAL");
+  assert.strictEqual(SqlitePersistence.sqliteSynchronousFromEnv("full"), "FULL");
+  assert.strictEqual(SqlitePersistence.sqliteSynchronousFromEnv(" FULL "), "FULL");
+  assert.strictEqual(SqlitePersistence.sqliteSynchronousFromEnv("2"), "FULL");
+});
+
+const readSynchronous = (envValue: string | undefined) => {
+  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-sync-"));
+  const dbPath = NodePath.join(tempDir, "state.sqlite");
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const [row] = yield* sql<{ readonly synchronous: number }>`PRAGMA synchronous`;
+    return row!.synchronous;
+  }).pipe(
+    Effect.provide(SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer))),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromEnv({
+        env: envValue === undefined ? {} : { T3CODE_SQLITE_SYNCHRONOUS: envValue },
+      }),
+    ),
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
+  );
+};
+
+it.effect("opens the server database with synchronous=NORMAL (1) by default", () =>
+  Effect.gen(function* () {
+    assert.strictEqual(yield* readSynchronous(undefined), 1);
+  }),
+);
+
+it.effect("opens the server database with synchronous=FULL (2) when the kill switch is set", () =>
+  Effect.gen(function* () {
+    assert.strictEqual(yield* readSynchronous("full"), 2);
+  }),
+);
+
+it("sizes the page cache at 64 MiB unless the kill switch or a valid size says otherwise", () => {
+  assert.strictEqual(
+    SqlitePersistence.sqliteCacheMbFromEnv(undefined),
+    SqlitePersistence.SQLITE_CACHE_DEFAULT_MB,
+  );
+  assert.strictEqual(SqlitePersistence.sqliteCacheMbFromEnv(""), 64);
+  assert.strictEqual(SqlitePersistence.sqliteCacheMbFromEnv("off"), null);
+  assert.strictEqual(SqlitePersistence.sqliteCacheMbFromEnv(" OFF "), null);
+  assert.strictEqual(SqlitePersistence.sqliteCacheMbFromEnv("0"), null);
+  assert.strictEqual(SqlitePersistence.sqliteCacheMbFromEnv("default"), null);
+  assert.strictEqual(SqlitePersistence.sqliteCacheMbFromEnv("128"), 128);
+  assert.strictEqual(SqlitePersistence.sqliteCacheMbFromEnv("1024"), 1024);
+  assert.strictEqual(SqlitePersistence.sqliteCacheMbFromEnv("4096"), 64);
+  assert.strictEqual(SqlitePersistence.sqliteCacheMbFromEnv("12.5"), 64);
+  assert.strictEqual(SqlitePersistence.sqliteCacheMbFromEnv("lots"), 64);
+});
+
+const readCacheSize = (envValue: string | undefined) => {
+  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-cache-"));
+  const dbPath = NodePath.join(tempDir, "state.sqlite");
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const [row] = yield* sql<{ readonly cache_size: number }>`PRAGMA cache_size`;
+    return row!.cache_size;
+  }).pipe(
+    Effect.provide(SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer))),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromEnv({
+        env: envValue === undefined ? {} : { T3CODE_SQLITE_CACHE_MB: envValue },
+      }),
+    ),
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
+  );
+};
+
+it.effect("opens the server database with a 64 MiB page cache by default", () =>
+  Effect.gen(function* () {
+    assert.strictEqual(yield* readCacheSize(undefined), -64 * 1024);
+  }),
+);
+
+it.effect("keeps SQLite's default page cache (-2000) when the kill switch is set", () =>
+  Effect.gen(function* () {
+    assert.strictEqual(yield* readCacheSize("off"), -2000);
+  }),
+);
+// Fork: the writer already runs on its own worker, so upstream's separate migration worker is
+// not used and only the upgrade itself is checked. 149 is upstream's 081 (upstreamMigrationIds.ts).
+it.effect("upgrades an existing database on the writer connection", () => {
+  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-upgrade-"));
+  const dbPath = NodePath.join(tempDir, "state.sqlite");
+
+  return Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL;`;
+      yield* runMigrations({ toMigrationInclusive: 149 });
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+        SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
+      `;
+      assert.deepStrictEqual(
+        rows.map((row) => [row.migration_id, row.name] as const),
+        migrationManifest,
+      );
+      assert.deepStrictEqual(
+        yield* sql`
+          SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN (
+            'orchestration_v2_projection_nodes_parent_idx',
+            'orchestration_v2_projection_nodes_provider_turn_idx',
+            'orchestration_v2_projection_turn_items_provider_turn_idx'
+          )
+        `,
+        [],
+      );
+    }).pipe(
+      Effect.provide(
+        SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+      ),
+    );
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
+  );
+});
+
+it.effect("names a database file that is not SQLite", () => {
+  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-notadb-"));
+  const dbPath = NodePath.join(tempDir, "state.sqlite");
+  NodeFS.writeFileSync(dbPath, "not a db\n");
+
+  return Effect.gen(function* () {
+    const opened = yield* Effect.void.pipe(
+      Effect.provide(
+        SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+      ),
+      Effect.result,
+    );
+
+    assert.equal(opened._tag, "Failure");
+    if (opened._tag === "Failure") {
+      assert.isTrue(SqlError.isSqlError(opened.failure));
+      assert.include(opened.failure.message, dbPath);
+    }
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
+  );
+});
+
+const migrateTo = (toMigrationInclusive?: number) =>
+  Effect.gen(function* () {
+    const { dbPath } = yield* ServerConfig.ServerConfig;
+    yield* runMigrations({ toMigrationInclusive }).pipe(
+      Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
+    );
+  });
+
+const latestRecordedMigrationId = Effect.gen(function* () {
+  const { dbPath } = yield* ServerConfig.ServerConfig;
+  const rows = yield* Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql<{ readonly id: number }>`
+      SELECT MAX(migration_id) AS id FROM effect_sql_migrations
+    `;
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+  return rows[0]?.id;
+});
+
+const layerT3Home = ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-cli-" });
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig", (it) => {
+  // hbots hold `binary-rollback-unknown-migrations`: upstream's "rejects a newer schema" and
+  // "refuses a migration committed only in the WAL" cases assert a refusal. A binary-only rollback
+  // must still open a database a newer build migrated, so these two assert that it opens, warns,
+  // and leaves the recorded migrations alone.
+  it.effect("opens a newer schema without refusing it or recording over it", () =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      yield* migrateTo();
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
+          VALUES (${BUILD_MIGRATION_HEAD + 1}, 'FutureLayout')`;
+        yield* sql`ANALYZE`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
+      const opened = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerCliConfig),
+        Effect.result,
+      );
+
+      assert.equal(opened._tag, "Success");
+      assert.equal(yield* latestRecordedMigrationId, BUILD_MIGRATION_HEAD + 1);
+    }).pipe(Effect.provide(layerT3Home)),
+  );
+
+  it.effect("opens a newer migration committed only in the WAL without refusing it", () =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* migrateTo();
+      // Save a crash snapshot before closing the last connection checkpoints the WAL.
+      const { main, wal } = yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`PRAGMA journal_mode = WAL`;
+        const main = yield* fs.readFile(dbPath);
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
+          VALUES (${BUILD_MIGRATION_HEAD + 1}, 'FutureInWal')`;
+        return { main, wal: yield* fs.readFile(`${dbPath}-wal`) };
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+      yield* fs.writeFile(dbPath, main);
+      yield* fs.writeFile(`${dbPath}-wal`, wal);
+
+      const opened = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerCliConfig),
+        Effect.result,
+      );
+
+      assert.equal(opened._tag, "Success");
+      assert.equal(yield* latestRecordedMigrationId, BUILD_MIGRATION_HEAD + 1);
+    }).pipe(Effect.provide(layerT3Home)),
+  );
+});

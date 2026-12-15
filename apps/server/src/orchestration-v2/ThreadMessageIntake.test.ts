@@ -9,7 +9,6 @@ import {
   CommandId,
   GuestMessageId,
   MessageId,
-  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -26,7 +25,6 @@ import {
   resolveAttachmentPath,
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
-import { PersonalTurnDecisions } from "../personal/turnContext/PersonalTurnDecisions.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { OrchestratorDispatchError } from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -255,70 +253,5 @@ it.effect("a queued /logout edit without provider management must keep an attach
     ]);
     expect(captured[1]).not.toHaveProperty("attachments");
     expect(captured[2]).not.toHaveProperty("attachments");
-  }).pipe(Effect.provide(layerIntakeTest)),
-);
-
-it.effect("a bot chat takes the bot's selection and title over the client's", () =>
-  Effect.gen(function* () {
-    const captured: OrchestrationV2ServerCommand[] = [];
-    const botSelection = {
-      instanceId: ProviderInstanceId.make("claudeAgent"),
-      model: "claude-new",
-    } as const;
-    yield* dispatchCommand({
-      type: "message.dispatch",
-      commandId: CommandId.make("send-bot-selection"),
-      threadId: ThreadId.make("thread-bot"),
-      messageId: MessageId.make("message-bot"),
-      text: "hello",
-      attachments: [],
-      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-old" },
-      titleSeed: "Client title",
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    }).pipe(
-      Effect.provide(
-        Layer.merge(
-          layerFailingDispatch(captured),
-          Layer.succeed(PersonalTurnDecisions, {
-            modelSelection: () => Effect.succeed(botSelection),
-            titleSeed: () => Effect.succeed("Bot title"),
-          }),
-        ),
-      ),
-      Effect.result,
-    );
-    const command = captured[0];
-    if (command?.type !== "message.dispatch") throw new Error("Expected a message dispatch.");
-    expect(command.modelSelection).toEqual(botSelection);
-    expect(command.titleSeed).toBe("Bot title");
-  }).pipe(Effect.provide(layerIntakeTest)),
-);
-
-it.effect("a thread with no bot keeps the client's selection and seed", () =>
-  Effect.gen(function* () {
-    const captured: OrchestrationV2ServerCommand[] = [];
-    const clientSelection = {
-      instanceId: ProviderInstanceId.make("codex"),
-      model: "gpt-old",
-    } as const;
-    yield* dispatchCommand({
-      type: "message.dispatch",
-      commandId: CommandId.make("send-client-selection"),
-      threadId: ThreadId.make("thread-plain"),
-      messageId: MessageId.make("message-plain"),
-      text: "hello",
-      attachments: [],
-      modelSelection: clientSelection,
-      titleSeed: "Client title",
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    }).pipe(Effect.provide(layerFailingDispatch(captured)), Effect.result);
-    const command = captured[0];
-    if (command?.type !== "message.dispatch") throw new Error("Expected a message dispatch.");
-    expect(command.modelSelection).toEqual(clientSelection);
-    expect(command.titleSeed).toBe("Client title");
   }).pipe(Effect.provide(layerIntakeTest)),
 );

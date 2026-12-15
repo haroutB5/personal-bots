@@ -51,7 +51,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
@@ -782,19 +782,6 @@ describe("ClaudeAdapterV2 query policy, launch args, MCP config & redaction", ()
       [...ClaudeAdapterV2.CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS].sort(),
       readOnlyToolNames,
     );
-  });
-
-  it("keeps the MCP token off the command line unless PERSONAL_MCP_TOKEN_ON_ARGV=1", () => {
-    const session = makeMcpSession(ThreadId.make("thread-claude-mcp-token"));
-    const offArgv = McpProviderSession.claudeMcpAuthorization(session, {});
-    assert.equal(offArgv.header, "Bearer ${T3_MCP_TOKEN}");
-    assert.deepEqual(offArgv.environment, { T3_MCP_TOKEN: "secret-claude-token" });
-
-    const onArgv = McpProviderSession.claudeMcpAuthorization(session, {
-      PERSONAL_MCP_TOKEN_ON_ARGV: "1",
-    });
-    assert.equal(onArgv.header, "Bearer secret-claude-token");
-    assert.deepEqual(onArgv.environment, {});
   });
 
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
@@ -6330,144 +6317,6 @@ describe("ClaudeAdapterV2 streaming, thinking, tool outputs, errors, usage & com
       const terminal = yield* h.awaitTerminal(1);
       assert.equal(terminal.status, "failed");
       if (terminal.status === "failed") assert.equal(terminal.retry?.attempt, 12);
-    }).pipe(Effect.provide(layerAdapterTest)),
-  );
-
-  it.effect("keeps a Bash call's short description beside its command, for the live status", () =>
-    Effect.gen(function* () {
-      const h = yield* makeClaudeHarness();
-      const describedId = "toolu_01BashDescribed";
-      const plainId = "toolu_01BashPlain";
-      yield* h.startTurn("Build it.");
-      yield* h.claude.emitAll([
-        F.assistantToolUse([
-          {
-            id: describedId,
-            name: "Bash",
-            input: {
-              command: "cd apps/mobile && TOKEN=abc ./gradlew assembleRelease",
-              description: "  Build the APK  ",
-            },
-          },
-          { id: plainId, name: "Bash", input: { command: "git status" } },
-        ]),
-        F.toolResult([
-          { toolUseId: describedId, content: "BUILD SUCCESSFUL" },
-          { toolUseId: plainId, content: "On branch main" },
-        ]),
-        F.result({ result: "Done." }),
-      ]);
-      yield* h.awaitTerminal(1);
-
-      const commandItems = (toolUseId: string) =>
-        h.harness
-          .eventsOf("turn_item.updated")
-          .flatMap((event) =>
-            event.turnItem.nativeItemRef?.nativeId === toolUseId &&
-            event.turnItem.type === "command_execution"
-              ? [event.turnItem]
-              : [],
-          );
-      const described = commandItems(describedId);
-      assert.isAbove(described.length, 0);
-      for (const item of described) {
-        assert.equal(item.description, "Build the APK");
-        assert.equal(item.input, "cd apps/mobile && TOKEN=abc ./gradlew assembleRelease");
-      }
-      const plain = commandItems(plainId);
-      assert.isAbove(plain.length, 0);
-      for (const item of plain) assert.isFalse("description" in item);
-    }).pipe(Effect.provide(layerAdapterTest)),
-  );
-
-  it.effect(
-    "labels a personal bot's model-less helpers with the model and effort they run on",
-    () =>
-      Effect.gen(function* () {
-        const GENERAL_TOOL_USE_ID = "toolu-personal-default-general";
-        const EXPLORE_TOOL_USE_ID = "toolu-personal-default-explore";
-        const NAMED_TOOL_USE_ID = "toolu-personal-default-named";
-        const opusSelection = {
-          instanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
-          model: "claude-opus-5-5",
-          options: [{ id: "effort", value: "high" }],
-        } satisfies ModelSelection;
-        const h = yield* makeClaudeHarness({
-          personal: { personalBot: true, personalTaskChat: false },
-          modelSelection: opusSelection,
-        });
-        yield* h.startTurn("Spawn helpers without naming a model.");
-        const agentCall = (id: string, input: Record<string, string>) => ({
-          id,
-          name: "Agent",
-          input: { description: id, prompt: "Check one thing.", ...input },
-        });
-        yield* h.claude.emitAll([
-          F.assistantToolUse([
-            agentCall(GENERAL_TOOL_USE_ID, {}),
-            agentCall(EXPLORE_TOOL_USE_ID, { subagent_type: "Explore" }),
-            agentCall(NAMED_TOOL_USE_ID, {
-              subagent_type: "general-purpose",
-              model: "claude-opus-5-5",
-            }),
-          ]),
-          ...[GENERAL_TOOL_USE_ID, EXPLORE_TOOL_USE_ID, NAMED_TOOL_USE_ID].map((id) =>
-            F.taskStarted({
-              taskId: `task-${id}`,
-              toolUseId: id,
-              description: id,
-              taskType: "local_agent",
-            }),
-          ),
-          F.result({ result: "Spawned the helpers." }),
-        ]);
-        yield* h.awaitTerminal(1);
-
-        const selections = Object.fromEntries(
-          h.harness
-            .eventsOf("subagent.updated")
-            .map((event) => [
-              event.subagent.nativeTaskRef?.nativeId,
-              event.subagent.modelSelection,
-            ]),
-        );
-        const instanceId = opusSelection.instanceId;
-        assert.deepEqual(selections, {
-          [`task-${GENERAL_TOOL_USE_ID}`]: {
-            instanceId,
-            model: "claude-sonnet-5-5",
-            options: [{ id: "effort", value: "high" }],
-          },
-          [`task-${EXPLORE_TOOL_USE_ID}`]: {
-            instanceId,
-            model: "claude-haiku-5-5",
-            options: [{ id: "effort", value: "medium" }],
-          },
-          [`task-${NAMED_TOOL_USE_ID}`]: {
-            instanceId,
-            model: "claude-opus-5-5",
-            options: [{ id: "effort", value: "high" }],
-          },
-        });
-      }).pipe(Effect.provide(layerAdapterTest)),
-  );
-
-  it.effect("reads the reset a 5-hour limit names only in its text", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse("2026-11-14T02:36:01.000Z"));
-      const h = yield* makeClaudeHarness();
-      yield* h.startTurn("Continue.");
-      const text = "You've hit your 5-hour limit · resets 5:50am (Europe/London)";
-      yield* h.claude.emitAll([
-        F.assistantError("rate_limit", { text }),
-        F.result({ result: text, isError: true, terminalReason: "api_error", apiErrorStatus: 429 }),
-      ]);
-      const terminal = yield* h.awaitTerminal(1);
-      assert.equal(terminal.status, "failed");
-      if (terminal.status !== "failed") return;
-      assert.equal(terminal.failure.class, "usage_limit");
-      assert.equal(terminal.failure.message, "Claude API rate limit reached. Try again later.");
-      assert.equal(terminal.failure.resetAt, "2026-11-14T05:50:00.000Z");
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

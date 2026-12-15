@@ -37,7 +37,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -319,64 +318,6 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.isDefined(withT3.additionalContext?.["t3_code_runtime"]);
     }),
   );
-
-  it.effect("carries the bot persona into the runtime context", () =>
-    Effect.gen(function* () {
-      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
-        nativeThreadId: "native-persona",
-        codexInput: [{ type: "text", text: "hello" }],
-        runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-        hasT3Mcp: true,
-        systemInstructions: "BOT PERSONA",
-      });
-
-      assert.include(params.additionalContext?.["t3_code_bot_01"]?.value ?? "", "BOT PERSONA");
-      assert.notInclude(params.additionalContext?.["t3_code_runtime"]?.value ?? "", "BOT PERSONA");
-    }),
-  );
-
-  it.effect("names a bot's extra skill roots to Codex", () =>
-    Effect.gen(function* () {
-      const calls: Array<{ readonly method: string; readonly params: unknown }> = [];
-      const client = {
-        request: (method: string, params: unknown) =>
-          Effect.sync(() => {
-            calls.push({ method, params });
-            return {};
-          }),
-      } as unknown as Parameters<typeof CodexAdapterV2.registerCodexExtraSkillRoots>[0];
-
-      yield* CodexAdapterV2.registerCodexExtraSkillRoots(client, ["/skills/shared", "/skills/bot"]);
-
-      assert.deepEqual(calls, [
-        {
-          method: "skills/extraRoots/set",
-          params: { extraRoots: ["/skills/shared", "/skills/bot"] },
-        },
-      ]);
-    }),
-  );
-
-  it.effect("logs a refused skill-root set and keeps the session running", () => {
-    const lines: Array<string> = [];
-    const sink = Logger.make<unknown, void>(({ logLevel, message }) => {
-      if (logLevel !== "Warn") return;
-      const [text] = Array.isArray(message) ? message : [message];
-      lines.push(String(text));
-    });
-    return Effect.gen(function* () {
-      const client = {
-        request: () => Effect.fail("refused"),
-      } as unknown as Parameters<typeof CodexAdapterV2.registerCodexExtraSkillRoots>[0];
-
-      yield* CodexAdapterV2.registerCodexExtraSkillRoots(client, ["/skills/bot"]);
-
-      assert.deepEqual(lines, [
-        "Codex refused this bot's own skill roots; its plugin skills will be missing.",
-      ]);
-    }).pipe(Effect.provide(Logger.layer([sink], { mergeWithExisting: false })));
-  });
 });
 
 describe("CodexAdapterV2 native protocol logging", () => {
@@ -766,12 +707,12 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
             adapter.openSession({ ...input, personal }),
         },
     {
-    threadId: ThreadId.make(`thread-${scenario}`),
-    providerSessionId: ProviderSessionId.make(`provider-session-${scenario}`),
-    modelSelection: CODEX_TEST_MODEL_SELECTION,
-    runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, ...options.runtimePolicy },
-    promptSuggestions: options.promptSuggestions ?? Effect.succeed(false),
-    backgroundCompaction: options.backgroundCompaction ?? Effect.succeed(false),
+      threadId: ThreadId.make(`thread-${scenario}`),
+      providerSessionId: ProviderSessionId.make(`provider-session-${scenario}`),
+      modelSelection: CODEX_TEST_MODEL_SELECTION,
+      runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, ...options.runtimePolicy },
+      promptSuggestions: options.promptSuggestions ?? Effect.succeed(false),
+      backgroundCompaction: options.backgroundCompaction ?? Effect.succeed(false),
     },
   );
   const thread =
@@ -800,47 +741,6 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
 });
 
 describe("CodexAdapterV2 session lifecycle & initialize", () => {
-  it.effect(
-    "forwards personal env-mode PB_SECRET_* variables into Codex process env and thread shell policy without shadowing T3CODE_THREAD_ID",
-    () =>
-      Effect.gen(function* () {
-        const scenario = "personal-secrets-env";
-        const requests: Array<{ readonly config?: Record<string, unknown> }> = [];
-        let openedEnvironment: NodeJS.ProcessEnv | undefined;
-        yield* openCodexHarness({
-          scenario,
-          personal: {
-            personalBot: true,
-            personalTaskChat: false,
-            secretEnvironment: {
-              PB_SECRET_COOLIFY_API_TOKEN: "coolify-codex-token",
-              T3CODE_THREAD_ID: "should-not-override-thread-id",
-            },
-          },
-          onOpenClient: (environment) => {
-            openedEnvironment = environment;
-          },
-          client: {
-            onRequest: (method, params, _ctrl, fallback) => {
-              if (method === "thread/start") {
-                requests.push(params as { readonly config?: Record<string, unknown> });
-              }
-              return fallback();
-            },
-          },
-        });
-        assert.equal(openedEnvironment?.PB_SECRET_COOLIFY_API_TOKEN, "coolify-codex-token");
-        assert.equal(
-          requests[0]?.config?.["shell_environment_policy.set.PB_SECRET_COOLIFY_API_TOKEN"],
-          "coolify-codex-token",
-        );
-        assert.equal(
-          requests[0]?.config?.["shell_environment_policy.set.T3CODE_THREAD_ID"],
-          `thread-${scenario}`,
-        );
-      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
-  );
-
   it.effect("retires the shared session when the idle app-server process exits", () =>
     Effect.gen(function* () {
       const { harness, thread, controller } = yield* openCodexHarness({
