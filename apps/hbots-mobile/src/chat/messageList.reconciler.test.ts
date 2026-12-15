@@ -40,6 +40,12 @@ vi.mock("./AttachmentImage", async () => {
     PendingAttachmentImage: (props: Record<string, unknown>) => h("PendingAttachmentImage", props),
   };
 });
+vi.mock("./MessageImageCard", async () => {
+  const { createElement: h } = await import("react");
+  return {
+    MessageImageCard: (props: Record<string, unknown>) => h("MessageImageCard", props),
+  };
+});
 vi.mock("./VideoCard", async () => {
   const { createElement: h } = await import("react");
   return {
@@ -489,7 +495,7 @@ describe("MessageList through the reconciler", () => {
     const onOpenFile = vi.fn();
     const text =
       "Here: [the clip](qa/closecall-in-near-baseline.mp4), `/home/h/qa/b.webm` and `/home/h/qa/notes.txt`";
-    mount(props({ items: [message("a0", "assistant", text)], onOpenFile }));
+    mount(props({ threadId: "thread-1", items: [message("a0", "assistant", text)], onOpenFile }));
     const cards = hosts("VideoPosterCard");
     expect(cards.map((card) => card.props.name)).toEqual([
       "closecall-in-near-baseline.mp4",
@@ -526,6 +532,40 @@ describe("MessageList through the reconciler", () => {
     ]);
     expect(strings()).toContain("report.pdf");
     expect(strings()).toContain("old.avi");
+  });
+
+  it("R21 embedded and linked images draw inline cards without stray exclamation marks, and embedded videos draw play cards", () => {
+    const onOpenFile = vi.fn();
+    const text = [
+      "Screenshots",
+      "",
+      "![Onboarding](/home/h/shots/v02-class.png)",
+      "",
+      "![Demo](/home/h/shots/demo.mp4)",
+      "",
+      "See [verdict](/home/h/shots/v07-verdict.jpg) and [README.md](/home/h/README.md)",
+    ].join("\n");
+    mount(props({ threadId: "thread-1", items: [message("a0", "assistant", text)], onOpenFile }));
+
+    expect(strings()).not.toContain("!");
+    const images = hosts("MessageImageCard");
+    expect(images.map((node) => ({ path: node.props.path, name: node.props.name }))).toEqual([
+      { path: "/home/h/shots/v02-class.png", name: "v02-class.png" },
+      { path: "/home/h/shots/v07-verdict.jpg", name: "v07-verdict.jpg" },
+    ]);
+    const videos = hosts("VideoPosterCard");
+    expect(videos.map((node) => node.props.name)).toEqual(["demo.mp4"]);
+
+    for (const image of images) act(() => image.props.onPress());
+    for (const video of videos) act(() => video.props.onPress());
+    expect(onOpenFile.mock.calls.map((call) => call[0])).toEqual([
+      { path: "/home/h/shots/v02-class.png", messageId: "a0" },
+      { path: "/home/h/shots/v07-verdict.jpg", messageId: "a0" },
+      { path: "/home/h/shots/demo.mp4", messageId: "a0" },
+    ]);
+    expect(
+      hosts("Pressable", (node) => node.props.accessibilityLabel === "Open README.md"),
+    ).toHaveLength(1);
   });
 
   it("R12 choices appear when sending becomes possible", () => {

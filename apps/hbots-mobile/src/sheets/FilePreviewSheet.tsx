@@ -25,6 +25,7 @@ import { tokens } from "../shell/tokens";
 import { decodeTextHead, PreviewTooLargeError, readTextHead } from "./boundedPreview";
 import {
   FILE_PREVIEW_TOO_LARGE_TEXT,
+  IMAGE_PREVIEW_MAX_BYTES,
   VIDEO_PREVIEW_MAX_BYTES,
   VIDEO_TOO_LARGE_TEXT,
   filePreviewErrorText,
@@ -44,7 +45,6 @@ const TEXT_READ_TIMEOUT_MS = 15_000;
 const TEXT_READ_BYTES = 1024 * 1024;
 /** Above this many characters the sheet draws lines lazily. */
 const LAZY_TEXT_CHARS = 20_000;
-const IMAGE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 const IMAGE_SIZE_TIMEOUT_MS = 15_000;
 /** The image box and the video's ceiling: 480 px, or 60% of a short or landscape window. */
 const PREVIEW_BOX_MAX_HEIGHT = 480;

@@ -104,8 +104,8 @@ const MAX_DESTINATION_LENGTH = 4096;
 const MAX_DESTINATION_PARENS = 32;
 
 const ESCAPABLE = /[!-/:-@[-`{-~]/u;
-const HAS_INLINE_SYNTAX = /[\\`[<*_~]/u;
-const SPECIAL = /[\\`[<*_~]|https?:\/\//giu;
+const HAS_INLINE_SYNTAX = /[\\`![<*_~]/u;
+const SPECIAL = /[\\`![<*_~]|https?:\/\//giu;
 const AUTOLINK = /<(https?:\/\/[^\s<>]+)>/iuy;
 /** A web address written out in plain text. Only http and https count. */
 const BARE_ADDRESS = /https?:\/\/[^\s<>`*]+/iuy;
@@ -236,7 +236,12 @@ interface LinkMatch {
 }
 
 /** A `[label](destination "title")` starting at `start`, or null. */
-function linkAt(source: string, start: number, runs: BacktickRuns): LinkMatch | null {
+function linkAt(
+  source: string,
+  start: number,
+  runs: BacktickRuns,
+  allowEmptyLabel = false,
+): LinkMatch | null {
   let depth = 0;
   let index = start + 1;
   for (;;) {
@@ -260,7 +265,7 @@ function linkAt(source: string, start: number, runs: BacktickRuns): LinkMatch | 
     index += 1;
   }
   const labelEnd = index;
-  if (labelEnd === start + 1 || source[labelEnd + 1] !== "(") return null;
+  if ((!allowEmptyLabel && labelEnd === start + 1) || source[labelEnd + 1] !== "(") return null;
   let at = skipSpace(source, labelEnd + 2);
   let destination: string;
   if (source[at] === "<") {
@@ -392,13 +397,14 @@ export function plainText(spans: ReadonlyArray<InlineSpan>): string {
 }
 
 function makeLink(label: string, href: string, depth: number): InlineSpan {
-  const children = inline(label, depth + 1, LABEL);
+  const children = label.length === 0 ? [] : inline(label, depth + 1, LABEL);
   const text = plainText(children);
   const target = linkTarget(href);
-  if (target.kind === "file") return fileLink(target.path, text);
+  if (target.kind === "file") return fileLink(target.path, text || fileBasename(target.path));
+  const linkText = text || href;
   return isPlainText(children)
-    ? { kind: "link", text, href }
-    : { kind: "link", text, href, spans: children };
+    ? { kind: "link", text: linkText, href }
+    : { kind: "link", text: linkText, href, spans: children };
 }
 
 function append(list: NodeList, node: Node): void {
@@ -465,6 +471,14 @@ function scan(source: string, depth: number, options: InlineOptions): NodeList {
       pushSpan(codeSpan(source.slice(index + run, close), options.files));
       index = close + run;
       continue;
+    }
+    if (char === "!" && source[index + 1] === "[" && options.links) {
+      const image = linkAt(source, index + 1, runs, true);
+      if (image !== null) {
+        pushSpan(makeLink(source.slice(index + 2, image.labelEnd), image.destination, depth));
+        index = image.end;
+        continue;
+      }
     }
     if (char === "[" && options.links) {
       const link = linkAt(source, index, runs);

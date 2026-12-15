@@ -63,6 +63,9 @@ export type FilePreviewSource =
 /** The sentence both routes show when the file is beyond the phone's preview cap. */
 export const FILE_PREVIEW_TOO_LARGE_TEXT = "This file is too large to preview on the phone.";
 
+/** The largest image the phone decodes inline or in the preview sheet. */
+export const IMAGE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
+
 /** The largest video the phone streams. Seeking reads by range, so memory is not the limit; a
  * file past this is a long download over mobile data, which the computer handles better. */
 export const VIDEO_PREVIEW_MAX_BYTES = 500 * 1024 * 1024;
@@ -153,6 +156,11 @@ const TEXT_EXTENSIONS =
 const IMAGE_EXTENSIONS = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
 /** The containers Android's player opens. Other video types (avi, mkv) stay unsupported. */
 const VIDEO_EXTENSIONS = /\.(?:mp4|m4v|mov|webm)$/i;
+
+/** Whether a linked path or a file name is an image the phone shows inline. */
+export function isImagePath(path: string): boolean {
+  return IMAGE_EXTENSIONS.test(path.trim());
+}
 
 /** Whether a linked path or a file name is a video the phone plays. */
 export function isVideoPath(path: string): boolean {

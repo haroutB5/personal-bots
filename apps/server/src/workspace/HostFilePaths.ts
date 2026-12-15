@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the home folder and path map come from the process, like the migration that reads the same map.
+// oxlint-disable effecttsgo/node-builtin-import -- the home folder and path map come from the process, like the migration that reads the same map.
 /** Where a chat path lives on this host and which host files may never be shown.
  * `hostPathCandidates` lists every place it can mean, best guess first.
  * `isProtectedHostPath` checks the requested path and the real path, so a
@@ -138,13 +138,29 @@ const PROTECTED_PREFIXES = [
   "/etc/sudoers.d",
 ];
 
-// The Bots data root keeps its database and settings beside the media folders.
-// Only media folders are for showing; `browser-artifacts` holds the screenshots
-// bots embed. Everything else under `userdata` stays private.
+// Only media folders and Antigravity's `brain/<conversation-id>` artifact dirs
+// (excluding `.system_generated`) are showable; everything else under `userdata`
+// stays private.
 const SHOWABLE_BOTS_DATA_DIRS = new Set(["attachments", "browser-artifacts"]);
+const ANTIGRAVITY_PROFILE_HASH = /^[0-9a-f]{64}$/;
+function isAntigravityArtifactDir(tail: ReadonlyArray<string>): boolean {
+  return (
+    tail.length >= 6 &&
+    tail[0] === "providers" &&
+    tail[1] === "antigravity" &&
+    ANTIGRAVITY_PROFILE_HASH.test(tail[2] ?? "") &&
+    tail[3] === "antigravity-acp" &&
+    tail[4] === "brain" &&
+    (tail[5] ?? "").length > 0 &&
+    !tail.slice(5).includes(".system_generated")
+  );
+}
 function isProtectedBotsData(segments: ReadonlyArray<string>): boolean {
   const index = segments.lastIndexOf("userdata");
-  return index >= 0 && !SHOWABLE_BOTS_DATA_DIRS.has(segments[index + 1] ?? "");
+  if (index < 0) return false;
+  const tail = segments.slice(index + 1);
+  if (SHOWABLE_BOTS_DATA_DIRS.has(tail[0] ?? "")) return false;
+  return !isAntigravityArtifactDir(tail);
 }
 
 const PROTECTED_CONFIG_DIRS = new Set([

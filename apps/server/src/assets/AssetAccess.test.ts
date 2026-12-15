@@ -29,12 +29,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import {
-  HttpClientRequest,
-  HttpClientResponse,
-  HttpRouter,
-  HttpServerResponse,
-} from "effect/http";
+import { HttpClientRequest, HttpClientResponse, HttpRouter, HttpServerResponse } from "effect/http";
 import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./AssetSigner.ts";
@@ -2503,6 +2498,81 @@ describe("message-file grant", () => {
       ]);
       expect(yield* resolveAsset(token, "plan.md")).toBeNull();
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "serves Antigravity brain artifacts linked with markdown image syntax and refuses sibling state",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-message-file-agy-brain-" });
+        const cwd = path.join(home, "work");
+        const acpDir = path.join(
+          home,
+          ".personal-bots",
+          "dev",
+          "userdata",
+          "providers",
+          "antigravity",
+          "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32",
+          "antigravity-acp",
+        );
+        const shotDir = path.join(
+          acpDir,
+          "brain",
+          "156330c8-7692-4d44-91e9-812f7e5ba0e1",
+          "scratch",
+          "verify-shots",
+        );
+        const sysDir = path.join(
+          acpDir,
+          "brain",
+          "156330c8-7692-4d44-91e9-812f7e5ba0e1",
+          ".system_generated",
+          "logs",
+        );
+        yield* fs.makeDirectory(cwd);
+        yield* fs.makeDirectory(shotDir, { recursive: true });
+        yield* fs.makeDirectory(sysDir, { recursive: true });
+        const shotPath = path.join(shotDir, "v08-drawer.png");
+        const transcriptPath = path.join(sysDir, "transcript.jsonl");
+        const oauthTokenPath = path.join(acpDir, "antigravity-oauth-token");
+        // Minimal valid 1x1 PNG header so inline preview validation and dimension reading succeed.
+        yield* fs.writeFile(
+          shotPath,
+          Uint8Array.from([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89,
+          ]),
+        );
+        yield* fs.writeFileString(transcriptPath, "{}");
+        yield* fs.writeFileString(oauthTokenPath, "{}");
+        useMessages([
+          conversationMessage({
+            id: "message-1",
+            threadId: "thread-1",
+            role: "assistant",
+            text: `![Drawer](${shotPath})\n[log](${transcriptPath})\n[tok](${oauthTokenPath})`,
+          }),
+        ]);
+
+        const issued = yield* issueAs(messageFile({ path: shotPath, disposition: "inline" }), {
+          cwd,
+          home,
+        });
+        expect(issued.imageDimensions).toEqual({ width: 1, height: 1 });
+        const token = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length).split("/")[0]!;
+        expect(yield* resolveAsset(token, "v08-drawer.png")).toMatchObject({ kind: "file" });
+
+        for (const denied of [transcriptPath, oauthTokenPath]) {
+          const error = yield* issueAs(messageFile({ path: denied }), { cwd, home }).pipe(
+            Effect.flip,
+          );
+          expect(error._tag, denied).toBe("AssetProtectedFileError");
+        }
+      }).pipe(Effect.provide(layerTest)),
   );
 });
 

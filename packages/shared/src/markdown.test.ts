@@ -68,4 +68,34 @@ describe("parseMarkdown on hostile input", () => {
     const spans = onlyParagraph(parseMarkdown(`[site](${href})`).blocks);
     expect(spans[0]).toMatchObject({ kind: "link", text: "site", href });
   });
+
+  it("parses markdown image embeds without a stray exclamation mark and grants their paths", () => {
+    const imgPath = "/home/harout/shots/v02-class.png";
+    const videoPath = "/home/harout/shots/demo.mp4";
+    const block = parseMarkdown(`![Onboarding Class Picker](${imgPath})`).blocks[0];
+    expect(block).toMatchObject({
+      kind: "paragraph",
+      files: [{ path: imgPath, label: "Onboarding Class Picker", name: "v02-class.png" }],
+      spans: [
+        { kind: "file", path: imgPath, label: "Onboarding Class Picker", name: "v02-class.png" },
+      ],
+    });
+    const emptyAlt = parseMarkdown(`![](${videoPath})`).blocks[0];
+    expect(emptyAlt).toMatchObject({
+      kind: "paragraph",
+      files: [{ path: videoPath, label: "demo.mp4", name: "demo.mp4" }],
+    });
+    expect(
+      messageFileLinkPaths(
+        `![Shot](${imgPath})\n\n![](${videoPath})\n\n![File](file:///tmp/pic.jpg)`,
+      ),
+    ).toEqual(new Set([imgPath, videoPath, "/tmp/pic.jpg"]));
+
+    // Ordinary exclamation marks and unclosed image openers stay literal and linear.
+    expect(plainText(onlyParagraph(parseMarkdown("Done! Check x != y.").blocks))).toBe(
+      "Done! Check x != y.",
+    );
+    const hostile = "![a](".repeat(SIZE / 5);
+    expect(plainText(onlyParagraph(parseMarkdown(hostile).blocks))).toBe(hostile);
+  });
 });

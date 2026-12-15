@@ -101,8 +101,9 @@ import {
 } from "./messageRows";
 import { MarkInteractiveTouchProvider, useMarkInteractiveTouch } from "./messageTouch";
 import { AttachmentImage, PendingAttachmentImage } from "./AttachmentImage";
+import { MessageImageCard, type MessageMediaContext } from "./MessageImageCard";
 import { VideoAttachmentCard, VideoPosterCard } from "./VideoCard";
-import { isPlayableVideoAttachment, isVideoPath } from "../sheets/filePreviewModel";
+import { isImagePath, isPlayableVideoAttachment, isVideoPath } from "../sheets/filePreviewModel";
 import { PageFrame } from "./PageFrame";
 import { ChoiceButtons } from "./ChoiceButtons";
 import { LiveWorkRow } from "./LiveWorkRow";
@@ -225,12 +226,14 @@ function SpanText({
   spans,
   style,
   containerStyle,
+  media,
   onOpenFile,
   onOpenLink,
 }: {
   readonly spans: ReadonlyArray<InlineSpan>;
   readonly style?: object;
   readonly containerStyle?: object;
+  readonly media?: MessageMediaContext | undefined;
   readonly onOpenFile?: ((path: string) => void) | undefined;
   readonly onOpenLink?: ((href: string) => void) | undefined;
 }) {
@@ -240,6 +243,7 @@ function SpanText({
         spans={spans}
         style={style}
         containerStyle={containerStyle}
+        media={media}
         onOpenFile={onOpenFile}
         onOpenLink={onOpenLink}
       />
@@ -359,12 +363,14 @@ function SpanFlow({
   spans,
   style,
   containerStyle,
+  media,
   onOpenFile,
   onOpenLink,
 }: {
   readonly spans: ReadonlyArray<InlineSpan>;
   readonly style?: object;
   readonly containerStyle?: object;
+  readonly media?: MessageMediaContext | undefined;
   readonly onOpenFile?: ((path: string) => void) | undefined;
   readonly onOpenLink?: ((href: string) => void) | undefined;
 }) {
@@ -378,7 +384,9 @@ function SpanFlow({
           {line.pieces.map((piece) => {
             if (piece.kind === "break") return null;
             if (piece.kind === "file") {
-              return <FileChip key={piece.key} file={piece.file} onOpenFile={onOpenFile} />;
+              return (
+                <FileChip key={piece.key} file={piece.file} media={media} onOpenFile={onOpenFile} />
+              );
             }
             const word = piece.word;
             const href = word.href;
@@ -433,9 +441,11 @@ function fileIcon(name: string) {
 
 function FileChip({
   file,
+  media,
   onOpenFile,
 }: {
   readonly file: FileLink;
+  readonly media?: MessageMediaContext | undefined;
   readonly onOpenFile?: ((path: string) => void) | undefined;
 }) {
   const name = file.name || file.label;
@@ -445,6 +455,19 @@ function FileChip({
     return (
       <VideoPosterCard
         name={name}
+        onPress={onOpenFile === undefined ? undefined : () => onOpenFile(file.path)}
+      />
+    );
+  }
+  // An image linked or embedded in an assistant message renders inline automatically; a tap
+  // opens the full zoomable preview sheet.
+  if (media !== undefined && (isImagePath(file.path) || isImagePath(name))) {
+    return (
+      <MessageImageCard
+        media={media}
+        path={file.path}
+        name={name}
+        label={file.label}
         onPress={onOpenFile === undefined ? undefined : () => onOpenFile(file.path)}
       />
     );
@@ -471,15 +494,22 @@ function FileChip({
 
 function FileChips({
   files,
+  media,
   onOpenFile,
 }: {
   readonly files: ReadonlyArray<FileLink>;
+  readonly media?: MessageMediaContext | undefined;
   readonly onOpenFile?: ((path: string) => void) | undefined;
 }) {
   return (
     <View style={styles.fileList}>
       {files.map((file) => (
-        <FileChip key={`${file.path}:${file.label}`} file={file} onOpenFile={onOpenFile} />
+        <FileChip
+          key={`${file.path}:${file.label}`}
+          file={file}
+          media={media}
+          onOpenFile={onOpenFile}
+        />
       ))}
     </View>
   );
@@ -489,6 +519,9 @@ function MarkdownBody({
   text,
   parsedBlocks,
   messageId,
+  threadId,
+  native,
+  chat,
   onOpenFile,
   onOpenLink,
   tone,
@@ -496,6 +529,9 @@ function MarkdownBody({
   readonly text: string;
   readonly parsedBlocks?: ReadonlyArray<MarkdownBlock> | undefined;
   readonly messageId?: string | null;
+  readonly threadId?: string | undefined;
+  readonly native?: NativePersonal | undefined;
+  readonly chat?: ChatEnvironment | undefined;
   readonly onOpenFile?: ((request: FileOpenRequest) => void) | undefined;
   readonly onOpenLink?: ((href: string) => void) | undefined;
   readonly tone: "assistant" | "user";
@@ -508,6 +544,17 @@ function MarkdownBody({
         : (path: string) => onOpenFile({ path, messageId: MessageId.make(messageId) }),
     [messageId, onOpenFile],
   );
+  const media = useMemo<MessageMediaContext | undefined>(
+    () =>
+      native !== undefined &&
+      chat !== undefined &&
+      threadId !== undefined &&
+      threadId.length > 0 &&
+      messageId != null
+        ? { native, chat, threadId, messageId }
+        : undefined,
+    [chat, messageId, native, threadId],
+  );
   const blocks = useMemo(
     () => positionalBlockKeys(parsedBlocks ?? markdownBlocks(text)),
     [parsedBlocks, text],
@@ -515,7 +562,14 @@ function MarkdownBody({
   return (
     <View style={styles.markdown}>
       {blocks.map(({ key, item: block }) => (
-        <Block key={key} block={block} onOpenFile={openFile} onOpenLink={onOpenLink} tone={tone} />
+        <Block
+          key={key}
+          block={block}
+          media={media}
+          onOpenFile={openFile}
+          onOpenLink={onOpenLink}
+          tone={tone}
+        />
       ))}
     </View>
   );
@@ -641,6 +695,7 @@ function TableGrid({
 
 interface BlockProps {
   readonly block: MarkdownBlock;
+  readonly media?: MessageMediaContext | undefined;
   readonly onOpenFile?: ((path: string) => void) | undefined;
   readonly onOpenLink?: ((href: string) => void) | undefined;
   readonly tone: "assistant" | "user";
@@ -653,6 +708,7 @@ const Block = memo(
   BlockBody,
   (previous, next) =>
     previous.tone === next.tone &&
+    previous.media === next.media &&
     previous.onOpenFile === next.onOpenFile &&
     previous.onOpenLink === next.onOpenLink &&
     previous.quoted === next.quoted &&
@@ -689,11 +745,11 @@ function ListMarker({
   return <Text style={[base, styles.marker]}>{marker}</Text>;
 }
 
-function BlockBody({ block, onOpenFile, onOpenLink, tone, quoted }: BlockProps) {
+function BlockBody({ block, media, onOpenFile, onOpenLink, tone, quoted }: BlockProps) {
   const toneText = tone === "user" ? styles.userText : styles.assistantText;
   const base = quoted === true ? [toneText, styles.quoteText] : toneText;
   if ("files" in block && block.files !== undefined) {
-    return <FileChips files={block.files} onOpenFile={onOpenFile} />;
+    return <FileChips files={block.files} media={media} onOpenFile={onOpenFile} />;
   }
   switch (block.kind) {
     case "heading":
@@ -701,6 +757,7 @@ function BlockBody({ block, onOpenFile, onOpenLink, tone, quoted }: BlockProps) 
         <SpanText
           spans={block.spans}
           style={[base, styles[`heading${block.level}`]]}
+          media={media}
           onOpenFile={onOpenFile}
           onOpenLink={onOpenLink}
         />
@@ -722,6 +779,7 @@ function BlockBody({ block, onOpenFile, onOpenLink, tone, quoted }: BlockProps) 
             spans={block.spans}
             style={block.task === "done" ? [base, styles.taskDone] : base}
             containerStyle={styles.flex}
+            media={media}
             onOpenFile={onOpenFile}
             onOpenLink={onOpenLink}
           />
@@ -734,6 +792,7 @@ function BlockBody({ block, onOpenFile, onOpenLink, tone, quoted }: BlockProps) 
             <Block
               key={key}
               block={item}
+              media={media}
               onOpenFile={onOpenFile}
               onOpenLink={onOpenLink}
               tone={tone}
@@ -749,6 +808,7 @@ function BlockBody({ block, onOpenFile, onOpenLink, tone, quoted }: BlockProps) 
         <SpanText
           spans={block.spans}
           style={base}
+          media={media}
           onOpenFile={onOpenFile}
           onOpenLink={onOpenLink}
         />
@@ -1117,6 +1177,7 @@ export interface SelectTextRequest {
 }
 
 interface RowShared {
+  readonly threadId: string;
   readonly native: NativePersonal;
   readonly chat: ChatEnvironment;
   readonly botName: string;
@@ -1444,6 +1505,9 @@ const ChatRow = memo(function ChatRow({ inputs, shared }: RowViewProps) {
             text={body}
             parsedBlocks={blocks}
             messageId={String(message.id)}
+            threadId={shared.threadId}
+            native={native}
+            chat={chat}
             tone="assistant"
             onOpenFile={onOpenFile}
             onOpenLink={onOpenLink}
@@ -1653,6 +1717,7 @@ export function MessageList({
   const hasRetryPending = onRetryPending !== undefined;
   const shared = useMemo<RowShared>(
     () => ({
+      threadId,
       native,
       chat,
       botName,
@@ -1673,7 +1738,17 @@ export function MessageList({
         ? (id) => latestHandlers.current.onRetryPending?.(id)
         : undefined,
     }),
-    [native, chat, botName, currentUserId, hasOpenFile, hasOpenLink, hasChoose, hasRetryPending],
+    [
+      threadId,
+      native,
+      chat,
+      botName,
+      currentUserId,
+      hasOpenFile,
+      hasOpenLink,
+      hasChoose,
+      hasRetryPending,
+    ],
   );
   // A day divider's words depend on today's date. The day key makes a new day a new context, so
   // "Today" turns to "Yesterday" on its own, whatever the card context does.
