@@ -356,4 +356,12 @@ NodeTest.test("the job never restarts, deploys or arms, and merges only nightly 
   // release worktree instead of bumping again or shipping a stale worktree.
   NodeAssert.match(code, /already set on the branch/);
   NodeAssert.match(code, /git\(relWt, \["checkout", "--quiet", "--detach", mainSha\]\)/);
+  // Repair (12:34Z run): the agent gets the failing lines; gate-evidence's own
+  // notes edit is not a repair; nothing changed means one unchanged re-run;
+  // an unresolved verdict never commits; .env is never named in a pathspec.
+  NodeAssert.match(code, /failureExcerpt\(/);
+  NodeAssert.match(code, /filter\(\(l\) => l\.slice\(3\) !== notesPath\)/);
+  NodeAssert.match(code, /gates\("rerun"\)/);
+  NodeAssert.match(code, /verdict\?\.status !== "resolved"\)\s*throw new Stop/);
+  NodeAssert.doesNotMatch(code, /":!\.env"/);
 });

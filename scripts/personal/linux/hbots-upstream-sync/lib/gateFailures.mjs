@@ -1,0 +1,45 @@
+// What a red gate run tells the repair agent, and how a re-run is judged.
+//
+// gate-evidence.mjs keeps one log per gate (and per server lane) under
+// <release>/gate-evidence-logs/. The repair agent cannot read outside the
+// worktree, so the job hands it the failing lines itself.
+
+/** Gate ids marked FAIL in the gates summary lines ("server-tests: FAIL (...)"). */
+export function failedGates(summaryLines) {
+  const ids = new Set();
+  for (const line of summaryLines ?? []) {
+    const m = /^([a-z0-9-]+): FAIL\b/.exec(line);
+    if (m) ids.add(m[1]);
+  }
+  return [...ids];
+}
+
+const FAILURE_LINE =
+  /(^|\s)(FAIL|×|✗)\s|AssertionError|^\s*Error:|Tests\s+\d+ failed|Test Files\s+\d+ failed|exit code [1-9]/;
+
+/**
+ * The failing lines of one gate log, each with a few lines of context, with
+ * ANSI colours removed, capped at `maxLines`.
+ */
+export function failureExcerpt(logText, { context = 6, maxLines = 80 } = {}) {
+  const lines = String(logText ?? "")
+    .replace(/\u001b\[[0-9;]*m/g, "")
+    .split("\n");
+  const keep = new Set();
+  lines.forEach((line, i) => {
+    if (FAILURE_LINE.test(line))
+      for (let j = i; j <= Math.min(lines.length - 1, i + context); j++) keep.add(j);
+  });
+  const out = [];
+  let last = -2;
+  for (const i of [...keep].sort((a, b) => a - b)) {
+    if (i !== last + 1 && out.length) out.push("...");
+    out.push(lines[i]);
+    last = i;
+    if (out.length >= maxLines) {
+      out.push("... (cut)");
+      break;
+    }
+  }
+  return out.join("\n");
+}

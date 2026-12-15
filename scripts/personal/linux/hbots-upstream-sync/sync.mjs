@@ -61,6 +61,7 @@ import {
 import { classifyConflicts, MECHANICAL, tierCounts } from "./lib/conflicts.mjs";
 import { readDecisionLog, sortDecisions } from "./lib/decisions.mjs";
 import { carriedEvidence } from "./lib/notes.mjs";
+import { failedGates, failureExcerpt } from "./lib/gateFailures.mjs";
 
 const HERE = NodePath.dirname(new URL(import.meta.url).pathname);
 const HOME = NodeOS.homedir();
@@ -757,6 +758,8 @@ function resolveAgent(task, name) {
     "Bash(git checkout --theirs *)",
     "Bash(node *)",
     "Bash(bash /home/harout/Claude/AI/dev-team/tools/heavy-job.sh *)",
+    "Bash(/home/harout/Claude/AI/dev-team/tools/heavy-job.sh *)",
+    "Bash(git rev-parse *)",
     "Bash(head *)",
     "Bash(tail *)",
     "Bash(grep *)",
@@ -1071,22 +1074,79 @@ function gatesWithRepair() {
   if (gates("first")) return;
   if (opt["no-agent"])
     throw new Stop("red", `gates red on ${report.release} (agent off); log ${report.gates.log}`);
-  const red = report.gates.summary.filter((l) => /FAIL/.test(l));
+  const firstRed = report.gates.summary.filter((l) => /FAIL/.test(l));
+  // gate-evidence.mjs writes its (FAIL) notes block into the HANDOFF in the
+  // worktree; that is not a repair, and the next gate run replaces it.
+  const notesPath = `docs/releases/HANDOFF-${report.version.replace(/\./g, "")}.md`;
+  const changed = () =>
+    gitLines(WT, ["status", "--porcelain"]).filter((l) => l.slice(3) !== notesPath);
+  const before = changed();
+  if (before.length)
+    throw new Stop("error", `the worktree changed during the gates: ${before.join(", ")}`);
+  // A tracked notes file left modified would make the next gate run's tree
+  // dirty (evidence FAIL). Put back the committed copy; only the generated
+  // FAIL block is lost, and the next run writes a new one.
+  if (gitLines(WT, ["ls-files", "--", notesPath]).length)
+    git(WT, ["restore", "--staged", "--worktree", "--", notesPath]);
+
+  const logDir = NodePath.join(C.releasesDir, report.release, "gate-evidence-logs");
+  const excerpts = failedGates(report.gates.summary).map((id) => {
+    const files = NodeFS.existsSync(logDir)
+      ? NodeFS.readdirSync(logDir).filter((f) => f === `${id}.log` || f.startsWith(`${id}.`))
+      : [];
+    const parts = files
+      .filter((f) => f.endsWith(".log"))
+      .map((f) => {
+        const text = failureExcerpt(NodeFS.readFileSync(NodePath.join(logDir, f), "utf8"));
+        return text ? `### ${f}\n\n\`\`\`\n${text}\n\`\`\`` : "";
+      })
+      .filter(Boolean);
+    return parts.length
+      ? `## ${id}\n\n${parts.join("\n\n")}`
+      : `## ${id}\n\n(no failing lines found)`;
+  });
   const verdict = resolveAgent(
-    `These release gates are red after the merge (log ${report.gates.log}). Fix the cause; never skip or delete a test:\n${red.map((l) => `- ${l}`).join("\n")}`,
+    [
+      `These release gates are red on ${report.release} (full log ${report.gates.log}; per-gate logs in ${logDir}). Fix the cause; never skip, weaken or delete a test.`,
+      "If the failure is a timing race in a test (it passes alone and the code it covers did not change in this branch), fix the race in the test without weakening what it checks, or change nothing and say so in reasons.",
+      ...firstRed.map((l) => `- ${l}`),
+      "",
+      "# Failing lines",
+      "",
+      ...excerpts,
+    ].join("\n"),
     "repair",
   );
-  if (gitLines(WT, ["status", "--porcelain", "--untracked-files=no"]).length) {
-    git(WT, ["add", "-A", "--", ".", ":!.env"]);
-    git(WT, [
-      "commit",
-      "-q",
-      "-m",
-      `fix(sync): repair gates after merging upstream nightly ${report.nightly?.id ?? ""}`,
-      "-m",
-      `Agent verdict: ${verdict?.status ?? "none"}. ${(verdict?.reasons ?? []).join("; ")}\n\nVerified: the job re-runs the full gates on this commit.`,
-    ]);
+  const edits = changed();
+  if (!edits.length) {
+    // Nothing to fix (or nothing the agent could fix): re-run once on the same
+    // release. Green means a flaky test, reported as a risk; red stops.
+    log(
+      `repair agent changed nothing (verdict ${verdict?.status ?? "none"}); re-running the gates once on ${report.release} to rule out a flaky test`,
+    );
+    report.flakyRerun = { release: report.release, firstRed, reasons: verdict?.reasons ?? [] };
+    if (!gates("rerun"))
+      throw new Stop(
+        "red",
+        `gates red twice on ${report.release} with no change (${firstRed.join("; ")}); log ${report.gates.log}`,
+      );
+    report.flakyRerun.green = true;
+    return;
   }
+  if (verdict?.status !== "resolved")
+    throw new Stop(
+      "red",
+      `the repair agent edited ${edits.length} file(s) but did not call the gates fixed (${verdict?.status ?? "no verdict"}: ${(verdict?.reasons ?? []).join("; ")}); its edits are left uncommitted in ${WT} for review`,
+    );
+  git(WT, ["add", "-A", "--", ".", `:!${notesPath}`]);
+  git(WT, [
+    "commit",
+    "-q",
+    "-m",
+    `fix(sync): repair gates ${report.nightly ? `after merging upstream nightly ${report.nightly.id}` : `on ${report.branch}`}`,
+    "-m",
+    `Agent verdict: ${verdict.status}. ${(verdict.reasons ?? []).join("; ")}\n\nVerified: the job re-runs the full gates on this commit.`,
+  ]);
   stage();
   if (!gates("after-repair"))
     throw new Stop(
@@ -1241,6 +1301,7 @@ function handoffText() {
     ...(r.heldUpstream?.held?.length
       ? [`- Still held from earlier syncs: ${r.heldUpstream.held.join(", ")}.`]
       : []),
+    ...(r.flakyRerun?.green ? [`- ${flakyLine(r)}`] : []),
     ...(r.runtimeExternals?.length
       ? [
           `- Runtime externals moved upstream: ${r.runtimeExternals.map((e) => `${e.name} ${e.from} -> ${e.to} (ours ${e.ours})`).join("; ")}.`,
@@ -1473,6 +1534,7 @@ function plainSummary() {
     out.push(
       `Phone-compat to review: ${r.phoneCompat.review.map((f) => `${f.key.split("::")[1]} (+${f.added.length})`).join(", ")}.`,
     );
+  if (r.flakyRerun?.green) out.push(`Risk: ${flakyLine(r)}.`);
   if (r.reasons.length) out.push(`Notes: ${r.reasons.join("; ")}.`);
   return out.join("\n").slice(0, 1950);
 }
@@ -1580,6 +1642,10 @@ function noticeHeadline() {
 }
 
 /** One short line per held item or stop reason; the report has the rest. */
+function flakyLine(r) {
+  return `flaky gate: red on the first run (${r.flakyRerun.firstRed.join("; ")}), green on an unchanged re-run of ${r.flakyRerun.release}; the test needs a fix`;
+}
+
 function noticeItems() {
   const r = report;
   const clip = (t, max = 200) => (t.length > max ? `${t.slice(0, max - 1)}…` : t);
@@ -1597,6 +1663,7 @@ function noticeItems() {
     for (const s of r.conflictStops ?? []) items.push(clip(`conflicts: ${s}`));
   if (r.outcome === "conflicts") items.push(clip(`conflicts: ${r.stopReason}`));
   if (["red", "error"].includes(r.outcome)) items.push(clip(`${r.outcome}: ${r.stopReason ?? ""}`));
+  if (r.flakyRerun?.green) items.push(clip(flakyLine(r)));
   if (r.phoneCompat?.review?.length)
     items.push(
       clip(

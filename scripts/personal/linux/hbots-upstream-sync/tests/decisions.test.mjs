@@ -96,3 +96,41 @@ NodeTest.test("the HANDOFF keeps gate-evidence's block for this release only", (
   );
   NodeAssert.equal(carriedEvidence("# no block\n", "2dbe8d7074a8"), null);
 });
+
+// ---------------------------------------------------------------- red gates
+
+import { failedGates, failureExcerpt } from "../lib/gateFailures.mjs";
+
+NodeTest.test("a red gate run hands the repair agent its failing lines", () => {
+  NodeAssert.deepEqual(
+    failedGates([
+      "server-tests: FAIL (exit 1, 1029 s, 4 jobs)",
+      "web-tests: PASS (exit 0, 118 s, 1 job)",
+      "FAIL: /x/gate-evidence.json",
+    ]),
+    ["server-tests"],
+  );
+  // The 15 Dec 12:43Z server lane 1 failure, as vitest printed it (with colour codes).
+  const log = [
+    "\u001b[32m ✓\u001b[39m src/a.test.ts (3 tests)",
+    " ❯ src/provider/providerMaintenanceRunner.test.ts (29 tests | 1 failed) 944ms",
+    "   × a caller that goes away does not cancel a queued update 19ms",
+    "",
+    " FAIL  src/provider/providerMaintenanceRunner.test.ts > a caller that goes away does not cancel a queued update",
+    "AssertionError: expected false to equal true",
+    ...Array.from({ length: 30 }, (_, i) => `filler ${i}`),
+    " Test Files  1 failed | 178 passed (179)",
+  ].join("\n");
+  const out = failureExcerpt(log, { context: 2 });
+  NodeAssert.match(out, /× a caller that goes away/);
+  NodeAssert.match(out, /AssertionError: expected false to equal true/);
+  NodeAssert.match(out, /Test Files {2}1 failed/);
+  NodeAssert.doesNotMatch(out, /\u001b\[/);
+  NodeAssert.doesNotMatch(out, /filler 20/);
+  NodeAssert.match(out, /\.\.\./);
+  NodeAssert.equal(failureExcerpt("all good\n"), "");
+  NodeAssert.ok(
+    failureExcerpt(Array(500).fill("FAIL  x").join("\n"), { maxLines: 10 }).split("\n").length <=
+      11,
+  );
+});
