@@ -1,6 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - a plain directory inbox written by scripts/personal/notify-release.ps1; renames are the whole protocol.
-// @effect-diagnostics globalDateInEffect:off - result timestamps and filesystem mtimes use the host wall clock.
-// @effect-diagnostics preferSchemaOverJson:off - the runner owns this small local JSON protocol.
+// oxlint-disable effecttsgo/global-date-in-effect -- result timestamps and filesystem mtimes use the host wall clock.
 /**
  * Release-landed wake-up: tells the chat that asked for an hbots release how
  * it went, the moment the release waiter knows.
@@ -102,7 +100,92 @@ export const ReleaseNotice = Schema.Struct({
 });
 export type ReleaseNotice = typeof ReleaseNotice.Type;
 
-const decodeNotice = Schema.decodeUnknownOption(Schema.fromJsonString(ReleaseNotice));
+const decodeReleaseNotice = Schema.decodeUnknownOption(Schema.fromJsonString(ReleaseNotice));
+
+/**
+ * The daily upstream sync job's report (`scripts/personal/linux/hbots-upstream-sync`,
+ * 15 Dec 2026). It is not a release: it has no version or release sha, the
+ * job never installs, restarts or arms anything, and its text never says
+ * "re-arm". ready: a candidate is staged with green gates and a rehearsal and
+ * waits for Harout's ship OK. held: items need a decision or an engineering
+ * fix. conflicts: the merge needs a person or bot. red: the sync branch
+ * failed its gates or rehearsal. error: the job stopped before a result.
+ * The job writes it only when the live server's bundle carries the kind name
+ * (older servers would reject it), so keep the literal "upstream_sync".
+ */
+export const UPSTREAM_SYNC_NOTICE_KIND = "upstream_sync";
+export const UpstreamSyncNotice = Schema.Struct({
+  kind: Schema.Literal(UPSTREAM_SYNC_NOTICE_KIND),
+  threadId: Schema.optional(Text),
+  nightly: Schema.String,
+  outcome: Schema.Literals(["ready", "held", "conflicts", "red", "error"]),
+  headline: Schema.String,
+  items: Schema.optional(Schema.Array(Schema.String)),
+  candidateVersion: Schema.optional(Text),
+  reportPath: Schema.optional(Text),
+  writtenAt: Schema.optional(Text),
+});
+export type UpstreamSyncNotice = typeof UpstreamSyncNotice.Type;
+
+const decodeSyncNotice = Schema.decodeUnknownOption(Schema.fromJsonString(UpstreamSyncNotice));
+
+export type InboxNotice = ReleaseNotice | UpstreamSyncNotice;
+
+const isSyncNotice = (notice: InboxNotice): notice is UpstreamSyncNotice =>
+  "kind" in notice && notice.kind === UPSTREAM_SYNC_NOTICE_KIND;
+
+const decodeNotice = (text: string): Option.Option<InboxNotice> => {
+  const release = decodeReleaseNotice(text);
+  return Option.isSome(release) ? release : decodeSyncNotice(text);
+};
+
+const SYNC_HEADLINE_MAX_CHARS = 300;
+const SYNC_ITEM_MAX_CHARS = 240;
+const SYNC_ITEMS_SHOWN = 12;
+
+const oneLine = (text: string, max: number) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+/**
+ * The sync report turn. The headline comes first: the chat row shows the
+ * first line (old phones too, which only know the release-landed marker).
+ * No line may start with "Release ", which the row label would pick instead.
+ */
+export function upstreamSyncNoticeText(notice: UpstreamSyncNotice): string {
+  const items = (notice.items ?? [])
+    .map((item) => oneLine(item, SYNC_ITEM_MAX_CHARS))
+    .filter((item) => item.length > 0);
+  const shown = items.slice(0, SYNC_ITEMS_SHOWN);
+  const candidate = (notice.candidateVersion ?? "").trim();
+  const next =
+    notice.outcome === "ready"
+      ? `A candidate${candidate.length > 0 ? ` (hbots ${candidate})` : ""} is staged with green gates and a migration rehearsal. Shipping it needs Harout's OK; nothing is armed.`
+      : notice.outcome === "held"
+        ? "Nothing was merged. The held items need a decision or an engineering fix first."
+        : notice.outcome === "conflicts"
+          ? "Nothing was merged. The conflicts need a merge by hand or by a bot on the sync branch, then the job's --resume."
+          : notice.outcome === "red"
+            ? "The sync branch failed its gates or its rehearsal. Nothing ships; see the report."
+            : "The job stopped on an error before a result. See the report and its log.";
+  const headline = oneLine(notice.headline, SYNC_HEADLINE_MAX_CHARS).replace(
+    /^Release /,
+    "Upstream ",
+  );
+  return [
+    headline.length > 0
+      ? headline
+      : `Upstream sync: nightly ${oneLine(notice.nightly, 60)} ${notice.outcome}.`,
+    "Upstream sync report from the app's daily sync job (the user did not type this). The job never installs, restarts or arms anything.",
+    ...shown.map((item) => `- ${item}`),
+    items.length > shown.length ? `- and ${items.length - shown.length} more in the report` : "",
+    notice.reportPath ? `Report: ${notice.reportPath}` : "",
+    next,
+  ]
+    .filter((line) => line.length > 0)
+    .join("\n");
+}
 
 const exitText = (code: number | null | undefined) =>
   code === null || code === undefined ? "not run" : `exit ${code}`;
@@ -149,7 +232,9 @@ export function releaseNoticeText(notice: ReleaseNotice): string {
     .join("\n");
 }
 
-const noticeContext: OrchestrationMessageContext = {
+// Both kinds use the release-landed marker: a new marker would be a new
+// member of a closed list that installed phones decode (phone-compat).
+const noticeContextFor = (provider: string): OrchestrationMessageContext => ({
   version: 1,
   records: [
     {
@@ -157,10 +242,12 @@ const noticeContext: OrchestrationMessageContext = {
       contextId: ComposerContextId.make(PERSONAL_CHAT_NOTICE_CONTEXT_KIND),
       label: "Chat notice",
       kind: PERSONAL_CHAT_NOTICE_CONTEXT_KIND,
-      payload: { notice: "release-landed", provider: "Release" },
+      payload: { notice: "release-landed", provider },
     },
   ],
-};
+});
+const noticeContext = noticeContextFor("Release");
+const syncNoticeContext = noticeContextFor("Upstream sync");
 
 /** File name without `.json`, reduced to what a message id may carry. */
 const noticeIdOf = (fileName: string) =>
@@ -226,7 +313,7 @@ export const make = Effect.gen(function* () {
       );
       if (text === null) return yield* reject(fileName, "unreadable or too large");
       const decoded = decodeNotice(text.replace(/^﻿/, ""));
-      if (Option.isNone(decoded)) return yield* reject(fileName, "not a release notice");
+      if (Option.isNone(decoded)) return yield* reject(fileName, "not a release or sync notice");
       const notice = decoded.value;
       const rawThreadId = (notice.threadId ?? "").trim();
       if (rawThreadId.length === 0) return yield* reject(fileName, "no thread id");
@@ -296,16 +383,18 @@ export const make = Effect.gen(function* () {
       yield* engine.send({
         threadId,
         messageId: MessageId.make(`${RELEASE_NOTICE_MESSAGE_ID_PREFIX}${noticeId}`),
-        text: releaseNoticeText(notice),
+        text: isSyncNotice(notice) ? upstreamSyncNoticeText(notice) : releaseNoticeText(notice),
         attachments: [],
-        context: noticeContext,
+        context: isSyncNotice(notice) ? syncNoticeContext : noticeContext,
         mode: "start",
         ...(modelSelection !== undefined ? { modelSelection } : {}),
       });
       yield* Effect.logInfo("release notice posted", {
         file: fileName,
         threadId,
-        version: notice.version,
+        ...(isSyncNotice(notice)
+          ? { kind: notice.kind, nightly: notice.nightly }
+          : { version: notice.version }),
         outcome: notice.outcome,
       });
       return { status: "posted", threadId } as const;

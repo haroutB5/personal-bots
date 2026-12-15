@@ -1,6 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - writes notice files into the test server's inbox like notify-release.ps1 does.
-// @effect-diagnostics preferSchemaOverJson:off - writes the notice JSON verbatim, as the script does.
-// @effect-diagnostics globalDateInEffect:off - fixture exercises wall-clock file freshness and throttling.
+// oxlint-disable effecttsgo/global-date-in-effect -- fixture exercises wall-clock file freshness and throttling.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
@@ -328,6 +326,94 @@ describe("PersonalReleaseNotices", () => {
     }).pipe(Effect.provide(makeLayer(harness)));
   });
 
+  it.effect("an upstream sync report posts once in its own words, never as a release", () => {
+    const harness = makePersonalEngineHarness();
+    return Effect.gen(function* () {
+      yield* linkCtoChat;
+      yield* writeNotice("sync-held.json", {
+        kind: "upstream_sync",
+        threadId: CTO_CHAT,
+        nightly: "20261215.6253",
+        outcome: "held",
+        headline:
+          "Upstream sync: nightly 20261215.6253 held (2 phone-compat, 2 decisions), no candidate.",
+        items: [
+          "phone-compat: new keybinding commands thread.recent.next, thread.recent.previous",
+          "decision: thread title style",
+          ...Array.from({ length: 14 }, (_, i) => `conflict ${i}`),
+        ],
+        reportPath: "/home/x/.personal-bots/upstream-sync-linux/runs/1/report.md",
+      });
+      const service = yield* PersonalReleaseNotices;
+      expect(yield* service.sweep).toEqual([{ status: "posted", threadId: CTO_CHAT }]);
+      expect(yield* service.sweep).toEqual([]);
+      const turns = messageDispatches(harness);
+      expect(turns).toHaveLength(1);
+      const lines = turns[0]!.text.split("\n");
+      expect(lines[0]).toBe(
+        "Upstream sync: nightly 20261215.6253 held (2 phone-compat, 2 decisions), no candidate.",
+      );
+      expect(lines).toContain(
+        "- phone-compat: new keybinding commands thread.recent.next, thread.recent.previous",
+      );
+      expect(lines).toContain("- and 4 more in the report");
+      expect(lines).toContain(
+        "Report: /home/x/.personal-bots/upstream-sync-linux/runs/1/report.md",
+      );
+      expect(turns[0]!.text).toContain("Nothing was merged.");
+      // Release-waiter words, a release sha or a re-arm instruction never appear,
+      // and no line starts with "Release " (the chat row label would pick it).
+      expect(turns[0]!.text).not.toMatch(
+        /re-arm|not activated|stopped before the restart|\(release /,
+      );
+      expect(lines.some((line) => line.startsWith("Release "))).toBe(false);
+      expect(turns[0]!.context?.records[0]).toMatchObject({
+        payload: { notice: "release-landed", provider: "Upstream sync" },
+      });
+    }).pipe(Effect.provide(makeLayer(harness)));
+  });
+
+  it.effect("a ready sync report names the candidate and says shipping needs Harout's OK", () => {
+    const harness = makePersonalEngineHarness();
+    return Effect.gen(function* () {
+      yield* linkCtoChat;
+      yield* writeNotice("sync-ready.json", {
+        kind: "upstream_sync",
+        threadId: CTO_CHAT,
+        nightly: "20261216.6300",
+        outcome: "ready",
+        headline: "Release candidate ready from nightly 20261216.6300",
+        candidateVersion: "1.68.2",
+      });
+      const service = yield* PersonalReleaseNotices;
+      yield* service.sweep;
+      const text = messageDispatches(harness)[0]!.text;
+      expect(text.split("\n")[0]).toBe("Upstream candidate ready from nightly 20261216.6300");
+      expect(text).toContain("A candidate (hbots 1.68.2) is staged");
+      expect(text).toContain("needs Harout's OK; nothing is armed.");
+      expect(text).not.toContain("re-arm");
+    }).pipe(Effect.provide(makeLayer(harness)));
+  });
+
+  it.effect("a sync report with an unknown outcome is rejected and posts nothing", () => {
+    const harness = makePersonalEngineHarness();
+    return Effect.gen(function* () {
+      yield* linkCtoChat;
+      yield* writeNotice("sync-bad.json", {
+        kind: "upstream_sync",
+        threadId: CTO_CHAT,
+        nightly: "20261215.6253",
+        outcome: "live",
+        headline: "x",
+      });
+      const service = yield* PersonalReleaseNotices;
+      expect(yield* service.sweep).toEqual([
+        { status: "rejected", reason: "not a release or sync notice" },
+      ]);
+      expect(messageDispatches(harness)).toHaveLength(0);
+    }).pipe(Effect.provide(makeLayer(harness)));
+  });
+
   it.effect("no thread id, a plain thread or a broken file posts nothing", () => {
     const harness = makePersonalEngineHarness();
     return Effect.gen(function* () {
@@ -635,7 +721,7 @@ describe("PersonalReleaseNotices with T3CODE_PERSONAL_SCHEDULERS (restored test 
         release: "abc123def456",
         outcome: "live",
         smokeExit: 0,
-        logPath: "C:\Users\Ht\.personal-bots\logs\restart-1.66.48.log",
+        logPath: "C:\\Users\\Ht\\.personal-bots\\logs\\restart-1.66.48.log",
       });
       const service = yield* PersonalReleaseNotices;
       const outcomes = yield* service.sweep;

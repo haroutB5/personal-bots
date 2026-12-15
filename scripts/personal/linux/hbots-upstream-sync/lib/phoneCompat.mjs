@@ -115,9 +115,9 @@ export function extractLists(source, file) {
     lists.set(key, set);
     if (refs.length) spreads.set(key, [...(spreads.get(key) ?? []), ...refs]);
   };
-  const decls = [...src.matchAll(/(?:^|\n)[ \t]*(?:export\s+)?(?:declare\s+)?(?:const|let|class)\s+(\w+)/g)].map(
-    (m) => ({ name: m[1], at: m.index + m[0].length }),
-  );
+  const decls = [
+    ...src.matchAll(/(?:^|\n)[ \t]*(?:export\s+)?(?:declare\s+)?(?:const|let|class)\s+(\w+)/g),
+  ].map((m) => ({ name: m[1], at: m.index + m[0].length }));
   const ownerAt = (pos) => {
     let owner = "(top)";
     for (const d of decls) {
@@ -210,7 +210,9 @@ export function diffLists({ ours, mergeBase, theirs }) {
     if (!before) continue;
     const old = mergeBase.get(key) ?? new Set();
     const added = [...after].filter((m) => !before.has(m) && !old.has(m)).sort();
-    const removed = [...(old.size ? old : before)].filter((m) => !after.has(m) && before.has(m)).sort();
+    const removed = [...(old.size ? old : before)]
+      .filter((m) => !after.has(m) && before.has(m))
+      .sort();
     if (added.length || removed.length) findings.push({ key, added, removed });
   }
   return findings.sort((a, b) => a.key.localeCompare(b.key));
@@ -224,16 +226,35 @@ function matches(rule, key) {
 }
 
 /** Adds `level` (hold | review | safe) and `why` to each finding. */
-export function classify(findings, policy) {
+/** The marker in the base's old-client filter that says it is an allowlist per client generation. */
+export const KEYBINDING_GUARD_FILE =
+  "apps/server/src/personal/clientCompat/oldClientKeybindings.ts";
+export const KEYBINDING_GUARD_MARKER = "hbots-compat:keybinding-allowlist";
+
+/**
+ * options.keybindingsGuarded: the base filters keybindings per client
+ * generation (frozen allowlists, `openKeybindingCommands` gets everything),
+ * so a new upstream command never reaches a phone that cannot decode it.
+ */
+export function classify(findings, policy, options = {}) {
   return findings.map((f) => {
-    if (f.added.length === 0) return { ...f, level: "safe", why: "members removed only (old phones never receive them)" };
+    if (f.added.length === 0)
+      return { ...f, level: "safe", why: "members removed only (old phones never receive them)" };
     if ((policy.keybindingLists ?? []).some((r) => matches(r, f.key))) {
-      return {
-        ...f,
-        level: "hold",
-        why:
-          "new keybinding commands: phones on 1.68.x decode keybinding commands as a closed list and reject the whole server config (the 1.68.0 'Loading chat' break). The old-client filter (apps/server/src/personal/clientCompat/oldClientKeybindings.ts) only covers pre-1.68 clients, so it needs a new client capability flag before this ships.",
-      };
+      // The guard filters by command only: other lists in keybindings.ts (the
+      // whenAst node types) still reach every phone.
+      const commandList = /COMMANDS$/.test(f.key.split("::")[1] ?? "");
+      return options.keybindingsGuarded && commandList
+        ? {
+            ...f,
+            level: "safe",
+            why: "new keybinding commands: filtered by the server for every client that does not declare openKeybindingCommands (1.67.x gets 1.67.95's commands, 1.68.0-1.68.1 get 1.68.1's).",
+          }
+        : {
+            ...f,
+            level: "hold",
+            why: "new keybinding commands: a 1.67.x phone rejects the whole server config on one it does not know (the 1.68.0 'Loading chat' break), and this base's old-client filter is a fixed denylist that does not cover them. Needs the per-generation allowlist (openKeybindingCommands) first, or for a non-command list, a filter of its own.",
+          };
     }
     const hold = (policy.hold ?? []).find((r) => matches(r, f.key));
     if (hold) return { ...f, level: "hold", why: hold.reason };

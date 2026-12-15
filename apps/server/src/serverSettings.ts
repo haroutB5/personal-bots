@@ -177,6 +177,8 @@ const normalizeServerSettings = (
 export interface SettingsClient {
   readonly secretReferences: boolean;
   readonly httpUsageLimitSources?: boolean;
+  /** Drops keybinding commands it does not know; see personal/clientCompat/oldClientKeybindings.ts. */
+  readonly openKeybindingCommands?: boolean;
 }
 
 export function redactServerSettingsForClient(

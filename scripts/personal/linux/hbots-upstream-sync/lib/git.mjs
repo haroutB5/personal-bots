@@ -1,25 +1,33 @@
-import { spawnSync } from "node:child_process";
+import * as NodeChildProcess from "node:child_process";
 
 const MAX = 512 * 1024 * 1024;
 
 export function git(cwd, args, { allowFail = false, input, env } = {}) {
-  const r = spawnSync("git", args, {
+  const r = NodeChildProcess.spawnSync("git", args, {
     cwd,
     encoding: "utf8",
     maxBuffer: MAX,
     input,
     env: env ? { ...process.env, ...env } : process.env,
   });
-  const out = { code: r.status ?? 1, stdout: (r.stdout ?? "").replace(/\s+$/, ""), stderr: (r.stderr ?? "").trim() };
+  const out = {
+    code: r.status ?? 1,
+    stdout: (r.stdout ?? "").replace(/\s+$/, ""),
+    stderr: (r.stderr ?? "").trim(),
+  };
   if (out.code !== 0 && !allowFail) {
-    throw new Error(`git ${args.join(" ")} failed (${out.code}): ${out.stderr || out.stdout}`.slice(0, 4000));
+    throw new Error(
+      `git ${args.join(" ")} failed (${out.code}): ${out.stderr || out.stdout}`.slice(0, 4000),
+    );
   }
   return out;
 }
 
 export const gitText = (cwd, args) => git(cwd, args).stdout;
 export const gitLines = (cwd, args) =>
-  git(cwd, args).stdout.split("\n").filter((l) => l.length > 0);
+  git(cwd, args)
+    .stdout.split("\n")
+    .filter((l) => l.length > 0);
 
 export function revParse(cwd, ref) {
   const r = git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { allowFail: true });
@@ -32,7 +40,9 @@ export function isAncestor(cwd, a, b) {
 
 /** Map of path -> text for every blob under `prefix` at `ref` that `keep(path)` accepts. */
 export function readFilesAt(cwd, ref, prefix, keep = () => true) {
-  const listing = git(cwd, ["ls-tree", "-r", "-z", "--full-tree", ref, "--", prefix], { allowFail: true });
+  const listing = git(cwd, ["ls-tree", "-r", "-z", "--full-tree", ref, "--", prefix], {
+    allowFail: true,
+  });
   if (listing.code !== 0) return new Map();
   const entries = (listing.stdout + "\0")
     .split("\0")
@@ -45,7 +55,7 @@ export function readFilesAt(cwd, ref, prefix, keep = () => true) {
     .filter((e) => e.type === "blob" && keep(e.path));
   const files = new Map();
   if (entries.length === 0) return files;
-  const r = spawnSync("git", ["cat-file", "--batch"], {
+  const r = NodeChildProcess.spawnSync("git", ["cat-file", "--batch"], {
     cwd,
     input: entries.map((e) => e.oid).join("\n") + "\n",
     maxBuffer: MAX,

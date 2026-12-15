@@ -23,6 +23,12 @@ export const CLIENT_CAPABILITIES_QUERY_PARAM = "clientCapabilities";
 export const SETTINGS_SECRET_REFERENCES_CAPABILITY = "settingsSecretReferences";
 /** Usage limit sources may be of kind "http", not only "cliproxy". */
 export const HTTP_USAGE_LIMIT_SOURCES_CAPABILITY = "httpUsageLimitSources";
+/**
+ * The client drops keybinding commands it does not know (ForwardCompatibleArray,
+ * also in RPC responses), so the server may send every command. Without it the
+ * server sends only the commands that client's release knew.
+ */
+export const OPEN_KEYBINDING_COMMANDS_CAPABILITY = "openKeybindingCommands";
 
 export const ExecutionEnvironmentPlatformOs = Schema.Literals([
   "darwin",
