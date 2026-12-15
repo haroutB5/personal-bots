@@ -1,7 +1,14 @@
-// Upstream sync and dependency updates for the Linux host. These are the only
-// commands that move the checkout itself, so every step is logged, the tree
-// must be clean, and a failed release is rolled back to the previous binary.
-// The database is never restored automatically.
+// Upstream sync and dependency updates for the Linux host.
+//
+// --mode upstream hands over to the daily upstream sync
+// (scripts/personal/linux/hbots-upstream-sync/sync.mjs): it merges only upstream
+// nightly tags, in its own worktree (_wt/hbots-sync), and stops at "ready to
+// ship". It never restarts or deploys; the release runner ships with Harout's OK.
+// The old in-place merge of raw upstream/main with a restart is gone.
+//
+// --mode updates (dependency update) is unchanged: every step is logged, the
+// tree must be clean, and a failed release is rolled back to the previous
+// binary. The database is never restored automatically.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -9,6 +16,17 @@ import { runSmoke } from "./smoke.mjs";
 import { stageRelease } from "./build.mjs";
 import { activeReleaseName } from "./release.mjs";
 import { restartServer } from "./server.mjs";
+
+export const SYNC_WORKTREE = "/home/harout/Claude/AI/_wt/hbots-sync";
+
+/** Runs the daily upstream sync job; returns its exit code. */
+export function runDailyUpstreamSync({ repoRoot, nodeExe = process.execPath, apply = false, worktree = SYNC_WORKTREE }) {
+  const job = path.join(repoRoot, "scripts", "personal", "linux", "hbots-upstream-sync", "sync.mjs");
+  if (!fs.existsSync(job)) throw new Error(`Missing ${job}`);
+  if (!fs.existsSync(worktree)) throw new Error(`The sync worktree ${worktree} does not exist (git worktree add it first).`);
+  const result = spawnSync(nodeExe, [job, ...(apply ? ["--run"] : [])], { cwd: worktree, stdio: "inherit" });
+  return result.status ?? 1;
+}
 
 function git(repoRoot, args, { allowFail = false } = {}) {
   const result = spawnSync("git", args, { cwd: repoRoot, encoding: "utf8" });
@@ -49,6 +67,11 @@ export async function upstreamSync({
   skipSmoke = false,
   keepReleases = 5,
 }) {
+  if (mode === "upstream") {
+    const code = runDailyUpstreamSync({ repoRoot, nodeExe, apply: !dryRun });
+    if (code !== 0) throw new Error(`The daily upstream sync exited ${code}.`);
+    return { ok: true, dryRun, steps: ["daily upstream sync (see its report)"] };
+  }
   const steps = [];
   const log = (line) => {
     steps.push(line);
@@ -58,50 +81,30 @@ export async function upstreamSync({
   const branch = git(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout;
   const dirty = git(repoRoot, ["status", "--porcelain", "--untracked-files=no"]).stdout;
   if (dirty) throw new Error("Refusing to sync: the checkout has uncommitted changes. Commit or discard them first (never by force).");
-  const remote = git(repoRoot, ["remote"], { allowFail: true }).stdout.split(/\r?\n/);
-  if (mode === "upstream" && !remote.includes("upstream")) throw new Error("No 'upstream' remote in this checkout.");
 
   log(`mode=${mode} branch=${branch} dryRun=${dryRun}`);
   const rollback = activeReleaseName(paths);
   log(`rollback target: ${rollback ?? "none"}`);
 
   if (dryRun) {
-    if (mode === "upstream") {
-      log("would: git fetch upstream --prune");
-      log("would: git merge upstream/main --no-edit (skip when already up to date)");
-    } else {
-      log("would: vp i (dependency update; lockfile backed up first)");
-    }
+    log("would: vp i (dependency update; lockfile backed up first)");
     log("would: gate (server personal tests, server tsc, web personal tests)");
     log("would: stage a release with copy-externals");
     log("would: restart, smoke (no tunnel), roll back the binary on failure");
     return { ok: true, dryRun: true, steps };
   }
 
-  if (mode === "upstream") {
-    log("git fetch upstream --prune");
-    git(repoRoot, ["fetch", "upstream", "--prune"]);
-    const behind = git(repoRoot, ["rev-list", "--count", "HEAD..upstream/main"]).stdout;
-    if (behind === "0") {
-      log("already up to date; nothing to do");
-      return { ok: true, steps, noop: true };
-    }
-    log(`merging upstream/main (${behind} commit(s))`);
-    const merge = spawnSync("git", ["merge", "upstream/main", "--no-edit"], { cwd: repoRoot, stdio: "inherit" });
-    if (merge.status !== 0) throw new Error("Merge failed or has conflicts. Resolve them by hand; nothing was built or restarted.");
-  } else {
-    const lock = path.join(repoRoot, "pnpm-lock.yaml");
-    const lockBackup = `${lock}.pre-update`;
-    fs.copyFileSync(lock, lockBackup);
-    try {
-      vp(repoRoot, ["i"], nodeExe, "dependency install");
-    } catch (error) {
-      fs.copyFileSync(lockBackup, lock);
-      fs.rmSync(lockBackup, { force: true });
-      throw error;
-    }
+  const lock = path.join(repoRoot, "pnpm-lock.yaml");
+  const lockBackup = `${lock}.pre-update`;
+  fs.copyFileSync(lock, lockBackup);
+  try {
+    vp(repoRoot, ["i"], nodeExe, "dependency install");
+  } catch (error) {
+    fs.copyFileSync(lockBackup, lock);
     fs.rmSync(lockBackup, { force: true });
+    throw error;
   }
+  fs.rmSync(lockBackup, { force: true });
 
   if (!skipGate) runGate({ repoRoot, nodeExe });
 
