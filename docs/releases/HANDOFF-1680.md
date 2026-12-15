@@ -2,7 +2,7 @@
 
 Branch `release/hbots-16800` from `742faf8563` (1.67.95's notes commit; release `2c1974a8e0b7`, live). Built in worktree `_wt/hbots-16800`. Phase 1 of `dev-team/plans/hbots-upstream-strategy.md`.
 
-- Release `86c38d7a27ed`, rollback `2c1974a8e0b7` (1.67.95, live).
+- Release `a9a2a9380ff6`, rollback `2c1974a8e0b7` (1.67.95, live). The first attempt, `86c38d7a27ed`, activated at 01:36:40Z on 15 Dec and rolled back cleanly on its smoke (see "First activation rolled back").
 - **Schema migration 171 → 215** (44 upstream migrations appended at hbots ids 172–215). Rehearsed on the 4.36 GB production snapshot: 45.3 s, WAL peak 286 MB, integrity ok; killed at 22.6 s and rerun, it finishes (13.4 s) with integrity ok and the same row counts. **Binary rollback onto the 215 schema is proven**: 1.67.95 starts on it in 4.6 s, logs the divergent-history warning and serves the shell and every thread.
 - Upstream pin: nightly `v0.1.17-nightly.20261214.6195` = `939a15fda5b`, merged with `git merge` (merge commit `97fd7eba068`, not squashed), so upstream history is in our ancestry from here on. Merge base `7bd9134824d`; 8,213 upstream commits.
 - **Full track, new APK required:** the shared client packages changed (client-runtime, contracts), so this ships the server release and the arm64 Android APK (`latest.json`).
@@ -63,6 +63,15 @@ Branch `release/hbots-16800` from `742faf8563` (1.67.95's notes commit; release 
 
 `PERSONAL_BOT_UPSTREAM_GUIDANCE=on` (server env; unset = off) gives personal bots upstream's new guidance: the Claude `send_to_user` instructions and the browser-tool instructions (system prompt and prompt-borne copies for OpenCode, Cursor and ACP). Off for now by Harout's decision (14 Dec). Non-bot sessions always get it. Code: `packages/provider-core/src/server/orchestrationInstructions.ts` (`upstreamGuidanceFor`), `ClaudeAdapterV2.ts`. The new upstream MCP tools (issues, workflow, feedback, theme, `send_to_user`, PR and CI tools) are hidden from bots in `McpToolExposure.ts`, so the bot context budget holds.
 
+## First activation rolled back (15 Dec, `86c38d7a27ed`)
+
+The post-restart smoke failed with `connect status --json has no endpointUrl`; the runner rolled back to 1.67.95 and its smoke passed (tunnel linked, same endpoint). The 1.68.0 server itself was fine: migrations 171 → 215 ran, the managed relay client 2026.10.4 installed and the tunnel registered at 01:39:09.
+
+- **Cause:** upstream raised the relay-client minimum to cloudflared 2026.10.3, and `/usr/bin/cloudflared` is 2026.10.2. `connect status --json` now logs `WARN Skipping an incompatible relay client on PATH { executablePath: ... }` twice, and logs go to stdout, before the JSON. The smoke parses from the first `{`, which fell inside the warning, so `JSON.parse` threw. `runCloudCommand`'s `quietLogs` had only reached layer construction, never the command (true in 1.67.95 as well, where nothing warned).
+- **Fix** (`a9a2a9380ff`): `quietLogs` quiets the command too, as `resolveCliAuthConfig` does. A connect test puts a fake 2020 cloudflared on PATH: without `--json` the warning is logged; with `--json` nothing is logged and stdout parses as JSON. It fails on the old code.
+- **Proof:** on an isolated base dir built from the 01:36 backup (secrets and settings only), the smoke's own `connectStatus()` returns null with `86c38d7a27ed` and the endpoint with `a9a2a9380ff6`; 1.67.95 prints clean JSON on the same copy.
+- The smoke and the runner are unchanged.
+
 ## Fixes made after the merge
 
 - **`/ws` frames split twice** (`bbdf3ecba0f`): the merge kept upstream's `splitLargeSocketFrames` in the upgrade and ours in `socketFrameWrapper`. Each 48 KB part was split again, and the phone's single join returned a frame starting with a record separator. A phone asking for parts without deflate (an older phone, or `socket-deflate` switched off) could not decode any reply over 48 KB. The busy-pong test now sends a config over 48 KB and failed on the double split before the fix.
@@ -108,6 +117,7 @@ Branch `release/hbots-16800` from `742faf8563` (1.67.95's notes commit; release 
 | `7be1f283088`                                              | Android verify: each boot poll has its own 5 s timeout (one wedged `adb shell getprop` hung a QA run)                                                                                                                                                                                                                    |
 | `db1eb751941`, `3f7e2ae7dd8`                               | Plain `vp lint` reads the root config without the Effect plugin (hold `mobile-lint`); the filter typechecks under `exactOptionalPropertyTypes`                                                                                                                                                                           |
 | `86c38d7a27e`                                              | The release APK build checks bundle duplicates as the app gate does: real paths (expo's async-require module sat under the app's symlink) and exactly the two known upstream pairs (`@noble/hashes` 1.8 + 2.4 via gt-i18n, `escape-string-regexp` 4 + 5 via remark-gfm, both stateless); any other duplicate still fails |
+| `a9a2a9380ff`                                              | `connect status --json` (and every `--json` cloud command) keeps log lines out of stdout: the first activation rolled back because a relay-client warning printed before the JSON                                                                                                                                        |
 | `b63874ac345`                                              | Redaction test times the 60 KB `curl -u` mask as the best of three (48 ms in a loaded gate against a 20 ms budget; the bug it guards took 1018 ms)                                                                                                                                                                       |
 
 ## Verification
@@ -115,6 +125,7 @@ Branch `release/hbots-16800` from `742faf8563` (1.67.95's notes commit; release 
 - **Migration rehearsal** (`qa/hbots-16800/mig/rehearsal-a9d342eadaf8.log`, snapshot copies only): figures above. Schema-only check (`mig/schema/run-a9d3.log`): all 33 indexes 1.67.95 forces with `INDEXED BY` are unchanged on the 215 schema, and the new index names exist. A test pins the rollback reads (`upstreamIndexes166to170.test.ts` "keeps the indexes 1.67.95 forces"); it fails on the old migrations.
 - **Rollback proof:** 1.67.95 (`2c1974a8e0b7`) on the migrated 215 database: ready in 4.6 s, `WARN Database migration history diverges from this build`, shell and all 8 probe threads 200, integrity ok afterwards.
 - **Gates on `86c38d7a27ed`: PASS, 11 of 11 plus the background arm64 release build** (`~/.personal-bots/releases/86c38d7a27ed/gate-evidence.json`, 1,062 s at 5 cores; every check ran whole because the toolchain changed). Server tests 8,756 passed in 4 lanes, web 2,383, Android app 3,064 (bundle scan included), personal-client 1,194; e2e, parity, server and web typecheck, Kotlin and release-tools pass. The arm64 APK is signed, versionName 1.68.0 (1068000), manifest checks ok, bundle duplicate check ok (2,654 modules); sha256 `df81debd4d3b3a4a70b47feaf6713fa870bcd7c06ec510e4dd219cb044a7b73c`.
+- **Gates on `a9a2a9380ff6` (the shipped release): PASS, 11 of 11** (`~/.personal-bots/releases/a9a2a9380ff6/gate-evidence.json`, 948 s at 5 cores, every check whole, tree clean). Server tests 8,756 passed in 4 lanes, `hbots-mobile` 2,383, `web-tests` 3,064, personal-client 1,194; e2e, parity, server and web typecheck, Kotlin and release-tools pass. **APK not rebuilt:** `a9a2a9380ff` changes only `apps/server`, which is in neither the app bundle nor the APK, so the arm64 APK built on `86c38d7a27ed` ships (same sha256).
 - Gate failures fixed on the way: the hbots-mobile gate runs the live release's plain `vp lint .` (hold `mobile-lint`, `db1eb751941`, `3f7e2ae7dd8`); one load-sensitive redaction timing (`b63874ac345`); the release build's bundle duplicate check (`86c38d7a27e`).
 - **Server tests** (Node 24.22.3, the production runtime, in-scope dirs): lane run c, 2 shards: 8,750 passed (reuse and isolated parts), 3 failed in the reuse lane, and all three pass alone twice. AttachmentUpload and ConnectReachability failed in two reuse runs and now run isolated. providerMaintenanceRunner failed once in three runs.
 - **Server typecheck** 5 configs exit 0; frozen-lockfile install passes (re-checked after the polyfill dependencies). Adapter tests 221/221 after `da7d9544481`.
@@ -122,6 +133,9 @@ Branch `release/hbots-16800` from `742faf8563` (1.67.95's notes commit; release 
 - **Reviews:** R1 (server hold regressions: 0 high or medium; low: `warmSpawnImage` dropped in ClaudeAdapterV2, Windows only) and R2 (clients and migrations: 2 high fixed in `da85803de17`) in `qa/hbots-16800/review/`.
 
 ## Not proved
+
+- **Migration time on the live database:** the first activation took 141 s for migrations 171 → 215 (01:36:42 → 01:39:03), against 45.3 s in the snapshot rehearsal. Server identity passed 2.5 min after start, inside the runner's window. The database stays at 215, so the next activation runs no migration.
+- **Keybindings after the rollback:** 1.68.0 added its new default commands (`terminal.previous` and others) to `keybindings.json`. 1.67.95 ignores those five entries and skips its default-keybinding sync until 1.68.0 is live again. This is harmless.
 
 - **Future keybinding commands:** 1.68.0's contracts still decode keybinding commands as a closed list, so a command a later upstream merge adds will break 1.68.0 phones the same way unless the filter list grows with it. Run the previous APK against each new server before shipping.
 - **Rows 1.67.95 writes after a rollback** miss `inline_work_output` (R2 M1). They show as before, without the new inline output. After rolling forward again, run migration 095's backfill once (its `UPDATE ... WHERE type = 'dynamic_tool' AND ... LIKE` predicates from `Migrations/095_*.ts`) to set them.
@@ -137,7 +151,7 @@ Branch `release/hbots-16800` from `742faf8563` (1.67.95's notes commit; release 
 
 ## Gate evidence
 
-<!-- gate-evidence:begin sha=86c38d7a27ed72cddf428dd5101068c35eb2ebde release=86c38d7a27ed json-sha256=10f2c3ea2d305b9c9a90ff36c87603b342d6ea79851917d30b8646865246ccc8 result=PASS -->
+<!-- gate-evidence:begin sha=a9a2a9380ff62e5d5c7eadbaeec648495bf21f17 release=a9a2a9380ff6 json-sha256=02f47cd914dfbcd85ac8fd1a55b0e8c56f33d7b846effcdb15f4da23c07c2a4e result=PASS -->
 
 - server-tests: PASS, exit 0
 - server-tsc: PASS, exit 0
@@ -2362,19 +2376,18 @@ Branch `release/hbots-16800` from `742faf8563` (1.67.95's notes commit; release 
 <!-- gate-timing:begin -->
 
 ```
-gate timing: 1061 s wall, 2416 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 12534 MB, swap growth 0 MB, peak load 10.3
+gate timing: 947 s wall, 2329 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 17144 MB, swap growth 0 MB, peak load 9.4
   preflight            guards   start    0 s      4 s   1 job  PASS  |#
-  server-tests         whole    start    4 s   1005 s   4 jobs PASS  |#########################################################
-  server-tsc           whole    start  431 s     43 s   1 job  PASS  |                        ##
-  web-tests            whole    start  671 s    135 s   1 job  PASS  |                                      ########
-  web-tsc              whole    start  486 s     15 s   1 job  PASS  |                           #
-  e2e                  whole    start    4 s    280 s   1 job  PASS  |################
-  personal-client      whole    start  377 s     54 s   1 job  PASS  |                     ###
-  hbots-mobile         whole    start  806 s     88 s   1 job  PASS  |                                              #####
-  hbots-mobile-kotlin  whole    start  500 s    110 s   1 job  PASS  |                            ######
-  parity               whole    start  474 s     11 s   1 job  PASS  |                           #
-  release-tools        whole    start    0 s    671 s   1 job  PASS  |######################################
-  arm64 build (bg)     android  start  894 s    167 s   1 job  PASS  |                                                   #########
+  server-tests         whole    start    4 s    943 s   4 jobs PASS  |############################################################
+  server-tsc           whole    start  428 s     39 s   1 job  PASS  |                           ##
+  web-tests            whole    start  650 s    126 s   1 job  PASS  |                                         ########
+  web-tsc              whole    start  467 s     17 s   1 job  PASS  |                              #
+  e2e                  whole    start    4 s    278 s   1 job  PASS  |##################
+  personal-client      whole    start  377 s     51 s   1 job  PASS  |                        ###
+  hbots-mobile         whole    start  776 s     93 s   1 job  PASS  |                                                 ######
+  hbots-mobile-kotlin  whole    start  484 s    107 s   1 job  PASS  |                               #######
+  parity               whole    start  451 s     21 s   1 job  PASS  |                             #
+  release-tools        whole    start    0 s    650 s   1 job  PASS  |#########################################
 ```
 
 <!-- gate-timing:end -->
