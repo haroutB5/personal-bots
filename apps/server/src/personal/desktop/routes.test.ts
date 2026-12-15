@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - the socket handler is callback-based; the tests wait on its promises.
+// oxlint-disable effecttsgo/global-timers -- The socket handler is callback-based; the tests wait on its promises.
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -14,7 +14,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter } from "effect/http";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { EnvironmentAuth, ServerAuthMissingCredentialError } from "../../auth/EnvironmentAuth.ts";
 import { SessionStore } from "../../auth/SessionStore.ts";
@@ -37,6 +37,7 @@ import {
 
 const disposers: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const dispose of disposers.splice(0)) await dispose();
 });
 
@@ -491,7 +492,10 @@ describe("personal desktop live view socket", () => {
         return Promise.resolve(focus);
       },
     });
-    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    // The look timers run on a fake clock: under gate load a real 40 ms sleep
+    // could end before the 10 ms second look, so the test advanced exactly.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
     socket.handler.handle(json({ _tag: "Control", on: true }));
     await wait(20);
     expect(socket.sent).toEqual([
@@ -533,7 +537,10 @@ describe("personal desktop live view socket", () => {
 
   it("answers a click with the number it carried, so the app can tell which one", async () => {
     const socket = socketFixture({ focus: () => Promise.resolve({ editable: false }) });
-    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    // The look timers run on a fake clock: under gate load a real 40 ms sleep
+    // could end before the 10 ms second look, so the test advanced exactly.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
     socket.handler.handle(json({ _tag: "Control", on: true }));
     await wait(20);
     const before = socket.sent.length;
@@ -551,7 +558,10 @@ describe("personal desktop live view socket", () => {
     const socket = socketFixture({
       focus: () => new Promise((resolve) => answers.push(resolve)),
     });
-    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    // The look timers run on a fake clock: under gate load a real 40 ms sleep
+    // could end before the 10 ms second look, so the test advanced exactly.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
     socket.handler.handle(json({ _tag: "Control", on: true }));
     await wait(10);
     socket.handler.handle(json({ _tag: "Pointer", action: "click", ...point }));
