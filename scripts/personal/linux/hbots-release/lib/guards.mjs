@@ -63,6 +63,15 @@ export function testMigrations(a) {
   return { before, after };
 }
 
+/**
+ * The level the live database is at just before the restart. Normally --migration-before. With
+ * --migrations-already-applied (an earlier activation of this same release migrated the live database and was
+ * then rolled back for another reason) it is --migration-after: the backup copy is checked against that level.
+ */
+export function liveMigrationBefore(a) {
+  return Number(a[a["migrations-already-applied"] ? "migration-after" : "migration-before"]);
+}
+
 export function testActiveRelease(cfg, a, { allowTarget = false } = {}) {
   let cur = "";
   try {
@@ -227,6 +236,12 @@ export async function runGuards(cfg, a, names, ctx, flags) {
   save("preflight");
   const levels = await step("guards.migrations", async () => testMigrations(a));
   result.migrationLevelsFromSource = levels;
+  if (a["migrations-already-applied"]) {
+    result.migrationsAlreadyApplied = true;
+    note(
+      `--migrations-already-applied: source levels ${levels.before} -> ${levels.after} verified from git; the live database is taken to be at ${levels.after} already (an earlier activation migrated it), so the startup may run no migration and the backup is checked at ${levels.after}.`,
+    );
+  }
   const skipBackup =
     Number(a["migration-before"]) === Number(a["migration-after"]) &&
     !a["force-backup"] &&
@@ -238,7 +253,7 @@ export async function runGuards(cfg, a, names, ctx, flags) {
       ? "--compact-db (the pre-restart backup is verified before VACUUM)"
       : a["force-backup"] && levels.before === levels.after
         ? "--force-backup"
-        : `migration ${levels.before} -> ${levels.after}`;
+        : `migration ${levels.before} -> ${levels.after}${a["migrations-already-applied"] ? " (already applied on the live database)" : ""}`;
   if (!skipBackup) {
     await step("guards.reflink-and-disk", async () => {
       const probe = reflinkProbe(cfg);

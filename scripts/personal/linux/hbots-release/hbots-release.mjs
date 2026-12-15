@@ -19,7 +19,7 @@ import { OPTIONS, assertParams } from "./lib/options.mjs";
 import { errMsg, makeRun, readJson, round1, run, runAsync, systemctl } from "./lib/util.mjs";
 import { checkPins, writePins } from "./lib/pins.mjs";
 import { treeInfo, verifySeal, writeLegacySeal, writeSeal } from "./lib/seal.mjs";
-import { runGuards, smokeCli, testActiveRelease } from "./lib/guards.mjs";
+import { liveMigrationBefore, runGuards, smokeCli, testActiveRelease } from "./lib/guards.mjs";
 import {
   heavyLockHeld,
   quickIdleCheck,
@@ -592,7 +592,7 @@ async function main() {
           };
           if (!name) throw new Error("the state folder holds no database to compact");
           const verified = await step("backup.verify-before-compact", () =>
-            verifyDatabaseCopy(cfg, backupDir, name, a["migration-before"]),
+            verifyDatabaseCopy(cfg, backupDir, name, liveMigrationBefore(a)),
           );
           Object.assign(result.compact, {
             backupVerified: true,
@@ -675,7 +675,7 @@ async function main() {
 
     // The backup copy is checked at background priority while the new release is already up.
     const backupCheck = backupDir
-      ? verifyBackup(cfg, backupDir, a["migration-before"]).then(
+      ? verifyBackup(cfg, backupDir, liveMigrationBefore(a)).then(
           (r) => ({ ok: true, r }),
           (e) => ({ ok: false, e }),
         )
