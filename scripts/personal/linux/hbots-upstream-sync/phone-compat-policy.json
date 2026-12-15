@@ -1,0 +1,12 @@
+{
+  "$comment": "Phone-compat drift policy for the daily upstream sync (lib/phoneCompat.mjs). Keys are <file>::<Owner>[.field] or <file>::tag:<field>. keybindingLists and hold: new members hold the run for a human. safe: reviewed, new members never break an older phone build. Anything else is 'review': listed in the report, and the previous phone APK must pass the emulator check against the candidate before it is called ready.",
+  "keybindingLists": [
+    { "prefix": "packages/contracts/src/keybindings.ts::", "reason": "Keybinding commands reach the phone in server.getConfig and the config stream as a closed list (1.68.0 'Loading chat')." }
+  ],
+  "hold": [],
+  "safe": [
+    { "pattern": "::tag:_tag$", "reason": "Tagged error classes: an old client already fails the request that returns one; an unknown tag cannot break a request that succeeds." },
+    { "key": "packages/contracts/src/ipc.ts::DesktopUpdateStatusSchema", "reason": "Desktop (Electron) IPC only; hbots ships no desktop app." },
+    { "prefix": "packages/contracts/src/desktopBrowser.ts::", "reason": "Desktop browser bridge only; not sent to the phone." }
+  ]
+}
