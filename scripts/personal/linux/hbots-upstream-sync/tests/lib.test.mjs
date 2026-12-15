@@ -372,4 +372,9 @@ NodeTest.test("the job never restarts, deploys or arms, and merges only nightly 
   NodeAssert.doesNotMatch(code, /rmSync\([^)]*release-tools/);
   // A setup failure of the old-phone check is retried once, never called red.
   NodeAssert.match(code, /verdict\.kind === "setup"\)\s*throw new Stop\(\s*"error"/);
+  // ... after a wait, so a rate-limited or dropped quick tunnel can recover.
+  NodeAssert.match(
+    code,
+    /spawnSync\("sleep", \[String\(C\.phoneSetupRetryWaitSec\)\]\);\s*r = runOnce\(\)/,
+  );
 });

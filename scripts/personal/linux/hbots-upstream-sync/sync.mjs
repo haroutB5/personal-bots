@@ -90,6 +90,9 @@ const DEFAULTS = {
   agentTimeoutMin: 60,
   oldPhoneApk: `${AI}/dev-team/qa/hbots-16800/apk/hbots-1680-x86_64-b.apk`,
   phoneFlows: "1,9,12",
+  // verify.sh uses a free trycloudflare quick tunnel; a setup failure (429
+  // rate limit, lost link) usually clears within minutes.
+  phoneSetupRetryWaitSec: 600,
 };
 
 const { values: opt } = NodeUtil.parseArgs({
@@ -1243,7 +1246,7 @@ function phoneCheck() {
       },
     );
   // verify.sh exit 2 / "RESULT SETUP-FAIL" is not an app verdict (rig, link
-  // or tunnel; the 13:42Z run lost the tunnel at flow 1): run it once more.
+  // or tunnel; 13:42Z lost the tunnel, 14:25Z got a 429): wait, run once more.
   let r = runOnce();
   let verdict = emulatorVerdict(NodeFS.readFileSync(logFile, "utf8"), r.code);
   let setupRetries = 0;
@@ -1252,6 +1255,8 @@ function phoneCheck() {
       `old-phone check did not reach an app verdict (${verdict.line || `exit ${r.code}`}); running it once more`,
     );
     setupRetries = 1;
+    log(`waiting ${C.phoneSetupRetryWaitSec} s before the second try`);
+    NodeChildProcess.spawnSync("sleep", [String(C.phoneSetupRetryWaitSec)]);
     r = runOnce();
     verdict = emulatorVerdict(NodeFS.readFileSync(logFile, "utf8"), r.code);
   }
