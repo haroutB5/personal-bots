@@ -732,6 +732,10 @@
       "types": "./src/mcpToolStepLabel.ts",
       "import": "./src/mcpToolStepLabel.ts"
     },
+    "./personalUsageLimits": {
+      "types": "./src/personalUsageLimits.ts",
+      "import": "./src/personalUsageLimits.ts"
+    },
     "./pinOrderKey": {
       "types": "./src/pinOrderKey.ts",
       "import": "./src/pinOrderKey.ts"

@@ -10,7 +10,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
-import { usageResetSinceReading, windowHasReset } from "@t3tools/shared/usageLimits";
+import { usageResetSinceReading, windowHasReset } from "@t3tools/shared/personalUsageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 
 import { formatUsd } from "./formatUsd.ts";

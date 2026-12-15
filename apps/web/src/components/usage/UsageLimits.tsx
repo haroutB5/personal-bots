@@ -13,13 +13,13 @@ import {
   RESET_CREDIT_PAIR_AGAIN_TEXT,
   resetCreditOffer,
 } from "~/features/personal/usagePresentation";
+import { windowAsOf } from "@t3tools/shared/personalUsageLimits";
 import {
   type LimitPace,
   paceOf,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
-  windowAsOf,
   type ResetCreditChoice,
 } from "@t3tools/shared/usageLimits";
 import { GaugeIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react";
@@ -292,12 +292,22 @@ function useResetCredit(environmentId: EnvironmentId, ledgerLabel: string | unde
   const [status, setStatus] = useState<string | null>(null);
 
   const redeem = async () => {
-    setConfirming(false);
-    if (!confirming || busy || !choice) return;
-    if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) {
+    // A device that lost providers:manage is told to pair again instead of nothing happening.
+    if (
+      confirming &&
+      !busy &&
+      choice &&
+      !readEnvironmentScope(environmentId, AuthProvidersManageScope)
+    )
       setStatus(RESET_CREDIT_PAIR_AGAIN_TEXT);
+    setConfirming(false);
+    if (
+      !confirming ||
+      busy ||
+      !choice ||
+      !readEnvironmentScope(environmentId, AuthProvidersManageScope)
+    )
       return;
-    }
     setBusy(true);
     setStatus(null);
     const result = await consume({ environmentId, input: choice.input });
@@ -403,7 +413,8 @@ export function ResetCredits({
       {resetCreditChoices(credits, input, now, Boolean(ledgerLabel), m).map((choice) => (
         <div key={choice.key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="tabular-nums">{choice.summary}</span>
-          {offer._tag === "Hidden" || choice.availableCount === 0 ? null : offer._tag === "Redeem" ? (
+          {offer._tag === "Hidden" || choice.availableCount === 0 ? null : offer._tag ===
+            "Redeem" ? (
             <Button size="xs" variant="outline" disabled={busy} onClick={() => confirm(choice)}>
               {busy ? gt`Using…` : choice.actionLabel}
             </Button>

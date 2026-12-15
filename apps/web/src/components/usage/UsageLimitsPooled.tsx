@@ -13,18 +13,14 @@ import {
   formatResetsIn,
 } from "@t3tools/shared/usageLimitsCopy";
 import { T, useGT, useMessages } from "gt-react";
-import type { EnvironmentId } from "@t3tools/contracts";
 import { AlertTriangleIcon, ExternalLinkIcon } from "lucide-react";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { environmentPresentations } from "../../state/presentation";
-import {
-  useHiddenUsageProviders,
-  usePersonalEnvironmentId,
-} from "~/features/personal/usePersonalBots";
 import { ensureLocalApi } from "../../localApi";
 import { useClientSettings } from "../../hooks/useSettings";
 import { Button } from "../ui/button";
 import { OpenAI } from "../Icons";
+import { useShownUsagePresentations } from "~/features/personal/usage/useShownUsagePresentations";
 import { Alert, AlertTitle } from "../ui/alert";
 import { UsageAccessQuestion, type UsageAccessPrompt } from "./UsageAccessDialog";
 import { UsageLimitLedger } from "./UsageLimitLedger";
@@ -64,30 +60,9 @@ export function UsageLimitsSection({
   readonly accessPrompts: readonly UsageAccessPrompt[];
 }) {
   const now = Math.max(refreshedAt, Date.parse(`${useNowMinute()}:00Z`));
-  const allPresentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
-  // Providers the owner turned "Show usage" off for on the bots server stay hidden here too.
-  const personalEnvironmentId = usePersonalEnvironmentId();
-  const hiddenPersonalInstances = useHiddenUsageProviders(personalEnvironmentId);
-  const presentations = !hiddenPersonalInstances?.size
-    ? allPresentations
-    : new Map(
-      [...allPresentations].map(([id, presentation]): [EnvironmentId, typeof presentation] => {
-        const config = presentation.serverConfig;
-        if (id !== personalEnvironmentId || config === null) return [id, presentation];
-        return [
-          id,
-          {
-            ...presentation,
-            serverConfig: {
-              ...config,
-              providers: config.providers.filter(
-                (provider) => !hiddenPersonalInstances.has(provider.instanceId),
-              ),
-            },
-          },
-        ];
-      }),
-    );
+  const presentations = useShownUsagePresentations(
+    useAtomValue(environmentPresentations.presentationsWithProvidersAtom),
+  );
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const gt = useGT();
   const m = useMessages();

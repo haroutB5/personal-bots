@@ -4,7 +4,7 @@ import {
   ServerSettingsError,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
-import { nextUsageResetAt, usageResetSinceReading } from "@t3tools/shared/usageLimits";
+import { nextUsageResetAt, usageResetSinceReading } from "@t3tools/shared/personalUsageLimits";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

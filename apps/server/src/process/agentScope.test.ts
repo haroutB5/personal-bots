@@ -19,7 +19,7 @@ import * as ServerConfig from "../config.ts";
 import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
-import { leftoverStopDecision, make, ownedAgentSlice } from "./agentScope.ts";
+import { make, ownedAgentSlice } from "./agentScope.ts";
 
 const GiB = 1024 ** 3;
 const memory = vi.hoisted(() => ({ total: 16 * 1024 ** 3, swapKb: 2 * 1024 ** 2 }));
@@ -27,37 +27,6 @@ vi.mock("node:os", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:os")>()),
   totalmem: () => memory.total,
 }));
-
-describe("leftoverStopDecision", () => {
-  it("stops only under hbots.service, and never for a test process on the live state dir", () => {
-    const throwaway = NodePath.join(NodeOS.tmpdir(), "t3-agent-scope-test");
-    const live = NodePath.join(NodeOS.homedir(), ".personal-bots", "dev");
-    const serviceCgroup =
-      "0::/user.slice/user-1000.slice/user@1000.service/app.slice/hbots.service\n";
-
-    expect(leftoverStopDecision(throwaway, {}, serviceCgroup)).toEqual({ stop: true });
-    expect(
-      leftoverStopDecision(throwaway, {}, "0::/user.slice/user-1000.slice/session-1.scope"),
-    ).toEqual({ stop: false, reason: "not running under hbots.service" });
-    // A process a bot launched inherits INVOCATION_ID but lives in another cgroup.
-    expect(
-      leftoverStopDecision(
-        live,
-        { INVOCATION_ID: "x" },
-        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/agent-1.scope\n",
-      ),
-    ).toEqual({ stop: false, reason: "not running under hbots.service" });
-    expect(leftoverStopDecision(live, { VITEST: "1" }, serviceCgroup)).toEqual({
-      stop: false,
-      reason: "test process on the live state dir",
-    });
-    expect(leftoverStopDecision(live, { NODE_ENV: "test" }, serviceCgroup)).toEqual({
-      stop: false,
-      reason: "test process on the live state dir",
-    });
-    expect(leftoverStopDecision(live, {}, serviceCgroup)).toEqual({ stop: true });
-  });
-});
 
 interface FakeUnit {
   activeState: string;

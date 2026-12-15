@@ -10,7 +10,8 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
-import { scopedWeeklyWindowId, windowHasReset } from "@t3tools/shared/usageLimits";
+import { windowHasReset } from "@t3tools/shared/personalUsageLimits";
+import { scopedWeeklyWindowId } from "@t3tools/shared/usageLimits";
 import {
   clampPercent,
   makeUnavailableUsageLimits,

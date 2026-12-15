@@ -23,9 +23,9 @@ import {
   paceRemainingPercent,
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
-  windowAsOf,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
+import { windowAsOf } from "./personalUsageLimits.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 

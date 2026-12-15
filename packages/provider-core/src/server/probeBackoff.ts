@@ -4,7 +4,7 @@
  * @module server/probeBackoff
  */
 import type { ServerProviderUsageLimits } from "@t3tools/contracts";
-import { nextUsageResetAt } from "@t3tools/shared/usageLimits";
+import { nextUsageResetAt } from "@t3tools/shared/personalUsageLimits";
 import * as Duration from "effect/Duration";
 
 /** The longest gap backoff will stretch a probe interval to. */

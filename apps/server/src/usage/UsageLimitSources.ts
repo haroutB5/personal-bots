@@ -26,13 +26,13 @@ import * as Stream from "effect/Stream";
 import * as HttpClientError from "effect/http/HttpClientError";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import { probeBackoffInterval } from "@t3tools/provider-core/server/probeBackoff";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
+import { makeUsageSourceBackoff } from "../personal/usage/usageSourceBackoff.ts";
 
 const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
 const decodeHttpQuotaResponse = Effect.fn("UsageLimitSources.decodeHttpQuotaResponse")(function* (
@@ -186,11 +186,7 @@ export const make = Effect.gen(function* () {
     PubSub.shutdown,
   );
 
-  /**
-   * `unreachable` is only for a hub that was actually asked and did not
-   * answer; a missing management key is the user's own configuration, costs no
-   * request, and must not push the poll into backoff.
-   */
+  const backoff = yield* makeUsageSourceBackoff;
   const readSource = Effect.fn("UsageLimitSources.readSource")(function* (
     id: UsageLimitSourceId,
     config: UsageLimitSourceConfig,
@@ -221,16 +217,10 @@ export const make = Effect.gen(function* () {
     const managementKey = yield* readManagementKey(config);
     if (config.kind === "http") {
       if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) {
-        return {
-          snapshot: { ...base, accounts: [], error: "Invalid HTTP quota source URL." },
-          unreachable: false,
-        };
+        return { ...base, accounts: [], error: "Invalid HTTP quota source URL." };
       }
       if (typeof config.managementKey !== "string" && !managementKey) {
-        return {
-          snapshot: { ...base, accounts: [], error: "Could not resolve the quota source token." },
-          unreachable: false,
-        };
+        return { ...base, accounts: [], error: "Could not resolve the quota source token." };
       }
       const request = HttpClientRequest.get(url).pipe(
         HttpClientRequest.setHeader("Accept", "application/json"),
@@ -247,41 +237,27 @@ export const make = Effect.gen(function* () {
           Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
           Effect.timeout("10 seconds"),
           Effect.result,
+          Effect.tap(backoff.observe),
         );
       return result._tag === "Success"
-        ? {
-            snapshot: { ...base, accounts: [], quotaAccounts: result.success.accounts },
-            unreachable: false,
-          }
-        : {
-            snapshot: { ...base, accounts: [], error: "Could not read the HTTP quota source." },
-            unreachable: true,
-          };
+        ? { ...base, accounts: [], quotaAccounts: result.success.accounts }
+        : { ...base, accounts: [], error: "Could not read the HTTP quota source." };
     }
     if (managementKey.length === 0) {
-      return {
-        snapshot: { ...base, accounts: [], error: missingManagementKey(config) },
-        unreachable: false,
-      };
+      return { ...base, accounts: [], error: missingManagementKey(config) };
     }
     const accounts = yield* api
       .readAccounts({ url: config.url, managementKey })
-      .pipe(Effect.result);
+      .pipe(Effect.result, Effect.tap(backoff.observe));
     if (accounts._tag === "Failure") {
       yield* Effect.logDebug("usage limit source read failed", { id, cause: accounts.failure });
-      return {
-        snapshot: { ...base, accounts: [], error: accounts.failure.detail },
-        unreachable: true,
-      };
+      return { ...base, accounts: [], error: accounts.failure.detail };
     }
     const { unreadProviders } = accounts.success;
     return {
-      snapshot: {
-        ...base,
-        accounts: accounts.success.accounts,
-        ...(unreadProviders.length > 0 ? { unreadProviders } : {}),
-      },
-      unreachable: false,
+      ...base,
+      accounts: accounts.success.accounts,
+      ...(unreadProviders.length > 0 ? { unreadProviders } : {}),
     };
   });
 
@@ -296,7 +272,6 @@ export const make = Effect.gen(function* () {
 
   // Serialize refreshes so slow old-settings reads cannot resurrect removed sources after newer refreshes.
   const refreshLock = yield* Semaphore.make(1);
-  const failureStreakRef = yield* Ref.make(0);
   const refresh = Effect.gen(function* () {
     const settings = yield* settingsService.getSettings.pipe(
       Effect.orElseSucceed((): ServerSettings | null => null),
@@ -304,22 +279,13 @@ export const make = Effect.gen(function* () {
     const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
       ([, config]) => config.enabled,
     );
-    const results = yield* Effect.forEach(
+    const snapshots = yield* Effect.forEach(
       entries,
       ([id, config]) => readSource(id as UsageLimitSourceId, config),
       { concurrency: "unbounded" },
     );
-    yield* Ref.set(
-      failureStreakRef,
-      results.some((result) => result.unreachable) ? (yield* Ref.get(failureStreakRef)) + 1 : 0,
-    );
-    yield* publish(
-      keepLastGoodReadings(
-        yield* Ref.get(stateRef),
-        results.map((result) => result.snapshot),
-      ),
-    );
-  }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
+    yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
+  }).pipe(backoff.round, refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
 
   // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
   const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
@@ -345,7 +311,7 @@ export const make = Effect.gen(function* () {
       input.creditId,
     );
     // A redemption changes the reading, so a refused re-read must not bring back the one before it.
-    const { snapshot } = yield* readSource(input.sourceId, config);
+    const snapshot = yield* readSource(input.sourceId, config);
     const previous = yield* Ref.get(stateRef);
     yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
     return result;
@@ -377,15 +343,17 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL),
   );
   yield* Effect.forever(
-    Effect.gen(function* () {
-      const wait = probeBackoffInterval(yield* interval, yield* Ref.get(failureStreakRef));
-      yield* Effect.sleep(Duration.isPositive(wait) ? wait : "60 seconds");
-      const current = yield* interval;
-      const shouldRun = Duration.isPositive(current)
-        ? yield* backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })
-        : false;
-      if (shouldRun) yield* refresh;
-    }).pipe(Effect.ignoreCause({ log: true })),
+    interval.pipe(
+      Effect.flatMap((wait) => Effect.sleep(Duration.isPositive(wait) ? wait : "60 seconds")),
+      Effect.andThen(interval),
+      Effect.flatMap((current) =>
+        Duration.isPositive(current)
+          ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })
+          : Effect.succeed(false),
+      ),
+      Effect.flatMap((shouldRun) => (shouldRun ? backoff.whenDue(interval, refresh) : Effect.void)),
+      Effect.ignoreCause({ log: true }),
+    ),
   ).pipe(Effect.forkScoped);
 
   yield* refresh.pipe(Effect.forkScoped);

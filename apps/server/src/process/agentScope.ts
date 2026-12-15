@@ -1,7 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- unit names and RAM size come from the host.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
 
 import {
   type AgentControlGroups,
@@ -21,6 +20,7 @@ import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
+import { mayStopLeftoverAgents } from "../personal/process/leftoverAgents.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
 import { windowsKillJob } from "./windowsJob.ts";
@@ -36,29 +36,6 @@ const AGENTS_PARENT_PROPERTIES = ["CPUWeight=10", "IOWeight=10", "TasksMax=25%"]
 export function ownedAgentSlice(stateDir: string): string {
   const hash = NodeCrypto.createHash("sha256").update(stateDir).digest("hex").slice(0, 12);
   return `app-t3code-agents-${hash}.slice`;
-}
-
-const LIVE_STATE_DIR = NodePath.join(NodeOS.homedir(), ".personal-bots", "dev");
-
-export type LeftoverStopDecision =
-  | { readonly stop: true }
-  | { readonly stop: false; readonly reason: string };
-
-/** Stopping the whole slice from a test or a dev process kills every live bot. */
-export function leftoverStopDecision(
-  stateDir: string,
-  environment: NodeJS.ProcessEnv,
-  cgroup: string,
-): LeftoverStopDecision {
-  const testing = Boolean(environment.VITEST) || environment.NODE_ENV === "test";
-  if (testing && NodePath.resolve(stateDir) === NodePath.resolve(LIVE_STATE_DIR)) {
-    return { stop: false, reason: "test process on the live state dir" };
-  }
-  // The cgroup alone: systemd's INVOCATION_ID is inherited by every process a
-  // bot launches, so it cannot tell the real service from its children.
-  const underService = /(?:^|\/)hbots\.service(?:\/|$)/m.test(cgroup);
-  if (!underService) return { stop: false, reason: "not running under hbots.service" };
-  return { stop: true };
 }
 
 const GiB = 1024 ** 3;
@@ -216,17 +193,7 @@ export const make = Effect.gen(function* () {
     systemctl: string,
   ) {
     if (hasOtherLiveOwner) return;
-    const cgroup = yield* fileSystem
-      .readFileString("/proc/self/cgroup")
-      .pipe(Effect.orElseSucceed(() => ""));
-    const decision = leftoverStopDecision(stateDir, hostEnvironment, cgroup);
-    if (!decision.stop) {
-      yield* Effect.logDebug("Not stopping agents left by a previous server", {
-        slice: ownedSlice,
-        reason: decision.reason,
-      });
-      return;
-    }
+    if (!(yield* mayStopLeftoverAgents(fileSystem, stateDir, hostEnvironment, ownedSlice))) return;
     const shown = yield* run(systemctl, [
       "--user",
       "show",
