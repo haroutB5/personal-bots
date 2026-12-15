@@ -89,7 +89,7 @@
       "upstream": "7bd9134824"
     }
   ],
-  "$acceptedComment": "Decisions the owner has already answered. A key listed here is settled: ship that upstream change like any other improvement, never hold it and never ask again. Remove an entry only if the owner changes his mind.",
+  "$acceptedComment": "Decisions the owner has already answered. A key listed here is settled: ship that upstream change like any other improvement, never hold it and never ask again. The daily sync also matches a triage decision by `aliases` (other names it has been given) and by upstream `shas`. Remove an entry only if the owner changes his mind.",
   "accepted": [
     {
       "key": "rich-text-composer-default",
@@ -100,6 +100,20 @@
       "key": "opencode-session-titles",
       "decidedOn": "2026-09-26",
       "decision": "Take upstream 2679d279ce (OpenCode generates its own session titles). Its titles reach personal bot threads only through personalProviderTitleAllowed: never over a manual rename, never on task/routine/group chats, and on a user-started chat only in place of the placeholder or first-message seed, once."
+    },
+    {
+      "key": "thread-title-style-short",
+      "aliases": ["thread-titles-short-sentence-case"],
+      "shas": ["b6d2b6a2130"],
+      "decidedOn": "2026-12-15",
+      "decision": "Take upstream b6d2b6a2130: the short sentence-case thread title prompt (2-4 words, about 24 characters). The personal guard that blocks renaming bot, task and routine threads stays."
+    },
+    {
+      "key": "usage-by-account-withdrawn",
+      "aliases": ["usage-page-per-account-revert"],
+      "shas": ["8a6dda0df6c"],
+      "decidedOn": "2026-12-15",
+      "decision": "Take upstream 8a6dda0df6c: revert the per-account usage page to pooled usage. Keep the fork's reset credit flow (held item claude-reset-credit-options stays held)."
     }
   ]
 }

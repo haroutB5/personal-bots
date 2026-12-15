@@ -10,6 +10,7 @@ Policy (the owner's, final):
 - Already decided, never ask again: take upstream's paragraph streaming default; upstream's automatic retitling must not rename personal bot/task/routine threads (a personal guard enforces this; a change that bypasses the guard IS a decision).
 - Do not re-ask a decision that is already in `held-upstream.json`'s `held`; mention it in `summary` as still pending.
 - A decision whose `key` appears in `held-upstream.json`'s `accepted` is settled: ship those commits like any other improvement and never list them under `decisions`.
+- Entries also carry `aliases` and upstream `shas`. A change made by the same upstream commits is the same decision, whatever you would call it: reuse the entry's `key` or `id` as your decision id.
 
 For each relevant commit give `class` (fix | improvement | inert | needs_decision), benefit and risk. Omit purely inert commits from `relevant` unless they carry risk.
 

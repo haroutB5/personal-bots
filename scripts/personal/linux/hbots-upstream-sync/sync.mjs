@@ -59,6 +59,7 @@ import {
   KEYBINDING_GUARD_MARKER,
 } from "./lib/phoneCompat.mjs";
 import { classifyConflicts, MECHANICAL, tierCounts } from "./lib/conflicts.mjs";
+import { readDecisionLog, sortDecisions } from "./lib/decisions.mjs";
 
 const HERE = NodePath.dirname(new URL(import.meta.url).pathname);
 const HOME = NodeOS.homedir();
@@ -135,6 +136,7 @@ NodeFS.mkdirSync(RUN_DIR, { recursive: true });
 const LOG = NodePath.join(RUN_DIR, "sync.log");
 const T0 = Date.now();
 const timings = {};
+let decisionLog = { held: [], accepted: [] };
 const report = {
   stamp: STAMP,
   mode: MODE,
@@ -520,12 +522,11 @@ function analyse() {
     log(`new upstream folders (need gateScope rows): ${report.newFolders.join(", ")}`);
 
   // Pending holds (on the base).
-  const held = JSON.parse(
-    showFile(WT, baseSha, "scripts/personal/sync/held-upstream.json") ?? "{}",
-  );
+  const held = readDecisionLog(showFile(WT, baseSha, "scripts/personal/sync/held-upstream.json"));
+  decisionLog = held;
   report.heldUpstream = {
-    held: (held.held ?? []).map((h) => h.id),
-    accepted: (held.accepted ?? []).map((h) => h.key),
+    held: held.held.map((h) => h.id),
+    accepted: held.accepted.map((h) => h.key),
   };
 }
 
@@ -666,13 +667,20 @@ function decide() {
       id: "migrations-non-additive",
       why: `non-additive upstream migrations (DROP/RENAME/DELETE FROM): ${m.nonAdditive.join(", ")}`,
     });
-  const known = new Set([...report.heldUpstream.held, ...report.heldUpstream.accepted]);
-  for (const d of report.triage?.decisions ?? []) {
-    if (!known.has(d.id))
-      holds.push({
-        id: `decision:${d.id}`,
-        why: `${d.whatChanged} Recommended: ${d.recommendation}`,
-      });
+  // Decisions already in held-upstream.json (by id, alias or upstream sha)
+  // never hold the run again: accepted ones ship, held ones stay pending.
+  const sorted = sortDecisions(report.triage?.decisions ?? [], decisionLog);
+  report.decisionsKnown = [
+    ...sorted.settled.map((s) => ({ id: s.decision.id, key: s.key, by: s.by, status: "accepted" })),
+    ...sorted.pending.map((s) => ({ id: s.decision.id, key: s.key, by: s.by, status: "held" })),
+  ];
+  for (const k of report.decisionsKnown)
+    log(`decision ${k.id}: already ${k.status} as ${k.key} (matched by ${k.by})`);
+  for (const d of sorted.fresh) {
+    holds.push({
+      id: `decision:${d.id}`,
+      why: `${d.whatChanged} Recommended: ${d.recommendation}`,
+    });
   }
   if (report.triage?.status === "needs_judgment") {
     holds.push({ id: "triage-needs-judgment", why: (report.triage.reasons ?? []).join("; ") });
@@ -1485,9 +1493,11 @@ function reportMarkdown() {
       "",
       r.triage.summary ?? "",
       "",
-      ...(r.triage.decisions ?? []).map(
-        (d) => `- decision \`${d.id}\`: ${d.whatChanged} (recommended: ${d.recommendation})`,
-      ),
+      ...(r.triage.decisions ?? []).map((d) => {
+        const k = (r.decisionsKnown ?? []).find((x) => x.id === d.id);
+        const note = k ? ` [already ${k.status} as \`${k.key}\`]` : "";
+        return `- decision \`${d.id}\`${note}: ${d.whatChanged} (recommended: ${d.recommendation})`;
+      }),
       "",
     );
   lines.push(
