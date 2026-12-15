@@ -61,7 +61,7 @@ import {
 import { classifyConflicts, MECHANICAL, tierCounts } from "./lib/conflicts.mjs";
 import { readDecisionLog, sortDecisions } from "./lib/decisions.mjs";
 import { carriedEvidence } from "./lib/notes.mjs";
-import { failedGates, failureExcerpt } from "./lib/gateFailures.mjs";
+import { emulatorVerdict, failedGates, failureExcerpt } from "./lib/gateFailures.mjs";
 
 const HERE = NodePath.dirname(new URL(import.meta.url).pathname);
 const HOME = NodeOS.homedir();
@@ -1220,27 +1220,41 @@ function phoneCheck() {
     "apps/hbots-mobile/.claude/skills/verify-hbots-android/scripts/verify.sh",
   );
   const logFile = NodePath.join(Q, "emulator-old-phone.out");
-  const r = heavy(
-    "old-phone emulator",
-    [
-      "bash",
-      verify,
-      C.oldPhoneApk,
-      `hbots-sync-${report.version}-oldphone`,
-      "--only",
-      C.phoneFlows,
-    ],
-    {
-      lane: "android",
-      env: {
-        VERIFY_RELEASE: report.release,
-        HBOTS_VERIFY_EVIDENCE: NodePath.join(Q, "emulator"),
-        ADB_MDNS_AUTO_CONNECT: "0",
+  const runOnce = () =>
+    heavy(
+      "old-phone emulator",
+      [
+        "bash",
+        verify,
+        C.oldPhoneApk,
+        `hbots-sync-${report.version}-oldphone`,
+        "--only",
+        C.phoneFlows,
+      ],
+      {
+        lane: "android",
+        env: {
+          VERIFY_RELEASE: report.release,
+          HBOTS_VERIFY_EVIDENCE: NodePath.join(Q, "emulator"),
+          ADB_MDNS_AUTO_CONNECT: "0",
+        },
+        logFile,
+        waitSeconds: 3600,
       },
-      logFile,
-      waitSeconds: 3600,
-    },
-  );
+    );
+  // verify.sh exit 2 / "RESULT SETUP-FAIL" is not an app verdict (rig, link
+  // or tunnel; the 13:42Z run lost the tunnel at flow 1): run it once more.
+  let r = runOnce();
+  let verdict = emulatorVerdict(NodeFS.readFileSync(logFile, "utf8"), r.code);
+  let setupRetries = 0;
+  if (verdict.kind === "setup") {
+    log(
+      `old-phone check did not reach an app verdict (${verdict.line || `exit ${r.code}`}); running it once more`,
+    );
+    setupRetries = 1;
+    r = runOnce();
+    verdict = emulatorVerdict(NodeFS.readFileSync(logFile, "utf8"), r.code);
+  }
   const free = NodeChildProcess.spawnSync(
     "bash",
     [NodePath.join(C.devTeam, "tools", "emulator-free.sh")],
@@ -1253,11 +1267,19 @@ function phoneCheck() {
     apk: C.oldPhoneApk,
     log: logFile,
     emulatorFree: free.status === 0,
+    verdict: verdict.kind,
+    result: verdict.line,
+    setupRetries,
   };
   log(
     `old-phone emulator flows ${C.phoneFlows}: exit ${r.code} in ${r.seconds} s; emulator-free exit ${free.status}`,
   );
-  if (r.code !== 0)
+  if (verdict.kind === "setup")
+    throw new Stop(
+      "error",
+      `the old-phone check could not be set up twice (not an app verdict): ${verdict.line || `exit ${r.code}`}; log ${logFile}`,
+    );
+  if (verdict.kind !== "pass")
     throw new Stop(
       "red",
       `the previous phone build failed flows ${C.phoneFlows} against ${report.release}; log ${logFile}`,

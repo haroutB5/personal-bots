@@ -370,4 +370,6 @@ NodeTest.test("the job never restarts, deploys or arms, and merges only nightly 
   NodeAssert.match(code, /replace\(\/\["`\$\]\/g, ""\)/);
   NodeAssert.match(code, /NodeFS\.renameSync\(dir, aside\)/);
   NodeAssert.doesNotMatch(code, /rmSync\([^)]*release-tools/);
+  // A setup failure of the old-phone check is retried once, never called red.
+  NodeAssert.match(code, /verdict\.kind === "setup"\)\s*throw new Stop\(\s*"error"/);
 });

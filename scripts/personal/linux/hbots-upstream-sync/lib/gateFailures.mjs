@@ -43,3 +43,20 @@ export function failureExcerpt(logText, { context = 6, maxLines = 80 } = {}) {
   }
   return out.join("\n");
 }
+
+/**
+ * The verdict of the newest run in a verify.sh log (the log is appended to).
+ * "setup" is not an app verdict: the rig, link or tunnel failed (exit 2).
+ * @returns {{ kind: "pass" | "fail" | "setup" | "none", line: string }}
+ */
+export function emulatorVerdict(logText, exitCode) {
+  const results = String(logText ?? "")
+    .split("\n")
+    .filter((l) => /^RESULT /.test(l));
+  const line = results.at(-1) ?? "";
+  if (/^RESULT SETUP-FAIL/.test(line) || (exitCode === 2 && !/^RESULT (PASS|FAIL)/.test(line)))
+    return { kind: "setup", line };
+  if (exitCode === 0 && /^RESULT PASS/.test(line)) return { kind: "pass", line };
+  if (exitCode === 0 && !line) return { kind: "none", line };
+  return { kind: "fail", line };
+}

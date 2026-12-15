@@ -134,3 +134,27 @@ NodeTest.test("a red gate run hands the repair agent its failing lines", () => {
       11,
   );
 });
+
+// ---------------------------------------------------------------- old-phone verdicts
+
+import { emulatorVerdict } from "../lib/gateFailures.mjs";
+
+NodeTest.test(
+  "a lost tunnel is a setup failure, not an app verdict; the newest RESULT counts",
+  () => {
+    const pass =
+      "RESULT PASS in 147s total, 1s waiting for a heavy-job slot, 146s of work (emulator boot 26s, setup+drive 60s, flows 48s), device laptop";
+    const setup =
+      "RESULT SETUP-FAIL (link lost at flow 1 (chat-send-reply), not an app verdict, flows 1,9,12 not judged, rerun: the public tunnel URL does not answer (http 000)) in 148s total";
+    const fail = "RESULT FAIL (flow 9 long-press-reply) in 130s total";
+    NodeAssert.equal(emulatorVerdict(`${pass}\n...\n${setup}\n`, 2).kind, "setup");
+    NodeAssert.equal(emulatorVerdict(`${setup}\n...\n${pass}\n`, 0).kind, "pass");
+    NodeAssert.equal(emulatorVerdict(`${pass}\n${fail}\n`, 1).kind, "fail");
+    NodeAssert.equal(emulatorVerdict("verify: usage\n", 2).kind, "setup");
+    NodeAssert.equal(
+      emulatorVerdict(`${pass}\n`, 1).kind,
+      "fail",
+      "a non-zero exit is never a pass",
+    );
+  },
+);
