@@ -29,13 +29,16 @@
 //                 the candidate on the emulator (team verify script, android lane)
 //  11 ship        HANDOFF commit, release worktree, ship folder (params, arm and
 //                 finish scripts), runner --prepare/--guards-only/--dry-run
-//  12 notify      release-notice inbox -> chat (plain summary, holds, risks)
+//  12 notify      upstream_sync notice -> chat (headline, held items, report path)
 //
 // Usage:
 //   sync.mjs                 preflight + analysis only (no branch, no notice)
 //   sync.mjs --run           the whole job (the systemd unit runs this)
 //   sync.mjs --resume        continue the current sync branch at step 6 after a
 //                            human or bot resolved and committed the merge
+//   sync.mjs --candidate     steps 6-12 on the current branch with no upstream
+//                            merge: a release candidate of our own work, made
+//                            ready to ship the same way (never main itself)
 //   options: --nightly TAG --base REF --no-agent --no-notify --push
 //            --max-agent-files N --skip-emulator --force --config FILE
 import * as NodeChildProcess from "node:child_process";
@@ -90,6 +93,7 @@ const { values: opt } = NodeUtil.parseArgs({
   options: {
     run: { type: "boolean", default: false },
     resume: { type: "boolean", default: false },
+    candidate: { type: "boolean", default: false },
     nightly: { type: "string" },
     base: { type: "string" },
     config: { type: "string" },
@@ -121,7 +125,7 @@ const runbook = (name) =>
     "utf8",
   );
 const HEAVY = NodePath.join(C.devTeam, "tools", "heavy-job.sh");
-const MODE = opt.resume ? "resume" : opt.run ? "run" : "preflight";
+const MODE = opt.candidate ? "candidate" : opt.resume ? "resume" : opt.run ? "run" : "preflight";
 
 // ---------------------------------------------------------------- run dir, log, timing
 
@@ -422,7 +426,7 @@ function analyse() {
     JSON.stringify(classified, null, 2),
   );
   log(
-    `dry merge: ${conflicted.length} conflicted NodePath(s) ${JSON.stringify(report.conflicts.tiers)}`,
+    `dry merge: ${conflicted.length} conflicted path(s) ${JSON.stringify(report.conflicts.tiers)}`,
   );
 
   // Phone-compat drift in the contracts the phone decodes.
@@ -927,7 +931,9 @@ function bumpVersion() {
     "commit",
     "-q",
     "-m",
-    `chore(release): hbots ${version} (daily upstream sync ${report.nightly?.id ?? ""})`.trim(),
+    report.candidateOnly
+      ? `chore(release): hbots ${version}`
+      : `chore(release): hbots ${version} (daily upstream sync ${report.nightly?.id ?? ""})`.trim(),
     "-m",
     "Verified: version files only; the gates run on this commit.",
   ]);
@@ -1021,8 +1027,7 @@ function gates(label) {
     NodePath.join(Q, "timing.log"),
     `gates(${label}) rc=${r.code} ${r.seconds}s ${rel} track=${track}\n`,
   );
-  const summary = fs
-    .readFileSync(logFile, "utf8")
+  const summary = NodeFS.readFileSync(logFile, "utf8")
     .split("\n")
     .filter((l) =>
       /^(tier|release track|gate scope|preflight|arm64 build|[a-z0-9-]+: (PASS|FAIL|SKIP|DEFR|DEFERRED)|PASS|FAIL)/.test(
@@ -1180,7 +1185,9 @@ function handoffText() {
   const r = report;
   const t = r.triage;
   const lines = [
-    `# ${r.version}: daily upstream sync to nightly ${r.nightly?.id ?? "(resume)"}`,
+    r.candidateOnly
+      ? `# ${r.version}: candidate of ${r.branch} (no new upstream)`
+      : `# ${r.version}: daily upstream sync to nightly ${r.nightly?.id ?? "(resume)"}`,
     "",
     `Branch \`${r.branch}\` from \`${r.baseSha.slice(0, 11)}\` (${r.baseRef}). Built by the daily upstream sync (\`scripts/personal/linux/hbots-upstream-sync/sync.mjs\`, run ${STAMP}), which never restarts or arms hbots.`,
     "",
@@ -1488,6 +1495,9 @@ function noticeHeadline() {
   const r = report;
   const n = r.nightly ? `nightly ${r.nightly.id}` : "the sync branch";
   const count = (prefix) => (r.holds ?? []).filter((h) => h.id.startsWith(prefix)).length;
+  if (r.outcome === "ready" && r.candidateOnly) {
+    return `Upstream sync: candidate hbots ${r.version} from ${r.branch} staged, no new upstream (gates green, migration rehearsed in ${r.rehearsal?.steps?.migrate?.seconds ?? "?"} s).`;
+  }
   if (r.outcome === "ready") {
     return `Upstream sync: ${n} ready, candidate hbots ${r.version} staged (gates green, migration rehearsed in ${r.rehearsal?.steps?.migrate?.seconds ?? "?"} s).`;
   }
@@ -1598,7 +1608,27 @@ async function main() {
   }
   try {
     await step("preflight", preflight);
-    if (MODE === "resume") {
+    if (MODE === "candidate") {
+      const branch = gitText(WT, ["branch", "--show-current"]);
+      const head = revParse(WT, "HEAD");
+      if (!branch || branch === "main" || branch.endsWith("/main") || head === report.baseSha)
+        throw new Stop(
+          "error",
+          `--candidate needs a branch with commits on top of ${report.baseRef} (on ${branch || "detached HEAD"})`,
+        );
+      if (!isAncestor(WT, report.baseSha, head))
+        throw new Stop(
+          "error",
+          `${branch} does not contain ${report.baseRef}; rebase or merge it first`,
+        );
+      report.branch = branch;
+      report.candidateOnly = true;
+      report.nightly = null;
+      report.migrations = { before: maxMigrationAt(report.baseSha) };
+      report.commits = null;
+      report.ownCommits = Number(gitText(WT, ["rev-list", "--count", `${report.baseSha}..HEAD`]));
+      log(`candidate of ${branch}: ${report.ownCommits} commit(s) on top of ${report.baseRef}`);
+    } else if (MODE === "resume") {
       const branch = gitText(WT, ["branch", "--show-current"]);
       if (!branch.startsWith("sync/upstream-"))
         throw new Stop(
