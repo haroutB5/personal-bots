@@ -2,7 +2,7 @@
 
 Branch `release/hbots-16800` from `742faf8563` (1.67.95's notes commit; release `2c1974a8e0b7`, live). Built in worktree `_wt/hbots-16800`. Phase 1 of `dev-team/plans/hbots-upstream-strategy.md`.
 
-- Release `a9a2a9380ff6`, rollback `2c1974a8e0b7` (1.67.95, live). The first attempt, `86c38d7a27ed`, activated at 01:36:40Z on 15 Dec and rolled back cleanly on its smoke (see "First activation rolled back").
+- Release `a9a2a9380ff6`, rollback `2c1974a8e0b7` (1.67.95, live). The first attempt, `86c38d7a27ed`, activated at 01:36:40Z on 15 Dec and rolled back cleanly on its smoke (see "First activation rolled back"). The second, `a9a2a9380ff6` itself at 02:56:47Z, passed the smoke and rolled back on the runner's migration-evidence check, because the first attempt had already migrated the live database (see "Second activation rolled back"). Re-arm with `--migrations-already-applied`.
 - **Schema migration 171 → 215** (44 upstream migrations appended at hbots ids 172–215). Rehearsed on the 4.36 GB production snapshot: 45.3 s, WAL peak 286 MB, integrity ok; killed at 22.6 s and rerun, it finishes (13.4 s) with integrity ok and the same row counts. **Binary rollback onto the 215 schema is proven**: 1.67.95 starts on it in 4.6 s, logs the divergent-history warning and serves the shell and every thread.
 - Upstream pin: nightly `v0.1.17-nightly.20261214.6195` = `939a15fda5b`, merged with `git merge` (merge commit `97fd7eba068`, not squashed), so upstream history is in our ancestry from here on. Merge base `7bd9134824d`; 8,213 upstream commits.
 - **Full track, new APK required:** the shared client packages changed (client-runtime, contracts), so this ships the server release and the arm64 Android APK (`latest.json`).
@@ -71,6 +71,16 @@ The post-restart smoke failed with `connect status --json has no endpointUrl`; t
 - **Fix** (`a9a2a9380ff`): `quietLogs` quiets the command too, as `resolveCliAuthConfig` does. A connect test puts a fake 2020 cloudflared on PATH: without `--json` the warning is logged; with `--json` nothing is logged and stdout parses as JSON. It fails on the old code.
 - **Proof:** on an isolated base dir built from the 01:36 backup (secrets and settings only), the smoke's own `connectStatus()` returns null with `86c38d7a27ed` and the endpoint with `a9a2a9380ff6`; 1.67.95 prints clean JSON on the same copy.
 - The smoke and the runner are unchanged.
+
+## Second activation rolled back (15 Dec, `a9a2a9380ff6`)
+
+The smoke passed in full: local, tunnel linked true, stable for 120 s, no migration or SQL errors. The runner's extended check then failed with `Startup log does not show migrations reaching 215 (ran=false, ids=none)` and rolled back to 1.67.95, whose smoke passed. 1.67.95 runs on schema 215 as rehearsed.
+
+- **Cause:** the first attempt (01:36Z) had already migrated the live database 171 → 215 (`server-20261215.log`, "Migrations ran successfully", 172–215). So the second start correctly ran no migration. The runner could not express that: its guards tie `--migration-before` to the rollback release's git level (171), and its log check demands a migration run whenever the levels differ.
+- **Runner change** (the commit after this notes commit on `release/hbots-16800`, `scripts/personal/linux/hbots-release` only, not part of the release artifact): an explicit opt-in flag, `--migrations-already-applied`. The guards still check 171 and 215 against git. After the restart, a log that runs no migration passes only when it has no migration step, no diverging migration history and no migration or SQL errors, and the result records `migrationEvidence: "already-applied"`. A log that migrates to any level other than 215 still fails. The fresh backup copy is checked at 215 instead of 171; without this, the 02:56 backup (taken from the 215 database) would have failed its check after the release was verified. The default is unchanged.
+- **Proof:** `tests/migrations-already-applied.test.mjs` (6 cases; 3 fail on the old `verify.mjs`). The real 02:56 startup section of `server-20261215.log` (bytes 76535–87133, up to the rollback restart) fails the old check without the flag and passes with it (0 errors, 10 warnings, the same counts the 02:59 run recorded).
+- **Re-arm:** `qa/hbots-16800/ship/params.sh` passes the flag. The release, its gate evidence and its APK are unchanged.
+- **Trunk:** the finisher fast-forwards trunk to the notes commit only, so the runner commit reaches trunk with the next merge of this branch.
 
 ## Fixes made after the merge
 
