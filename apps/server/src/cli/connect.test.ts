@@ -3,6 +3,7 @@ import * as NodeHttp from "node:http";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import { assert, it } from "@effect/vitest";
@@ -11,6 +12,7 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Option from "effect/Option";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -76,11 +78,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         readonly linkMode?: "managed" | "publish_only";
         /** Linked from desktop, web, or mobile: no CLI-desired link is stored. */
         readonly linkedByApp?: boolean;
+        readonly json?: boolean;
+        /** Run with only this directory on PATH. */
+        readonly pathDirectory?: string;
       },
     ) =>
       Effect.gen(function* () {
         const requests: Array<string> = [];
         const warnings: Array<string> = [];
+        const logs: Array<string> = [];
         const server = yield* Effect.acquireRelease(
           Effect.callback<NodeHttp.Server>((resume) => {
             const listening = NodeHttp.createServer((request, response) => {
@@ -139,9 +145,23 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         yield* Command.runWith(makeCli({ cloudEnabled: true }), { version: "0.0.0" })([
           "connect",
           options?.command ?? "unlink",
+          ...(options?.json ? ["--json"] : []),
           "--base-dir",
           baseDir,
         ]).pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make(({ logLevel, message }) => {
+                logs.push(`${logLevel} ${String(message)}`);
+              }),
+            ]),
+          ),
+          options?.pathDirectory === undefined
+            ? (effect) => effect
+            : Effect.provideService(HostProcess.Environment, {
+                ...process.env,
+                PATH: options.pathDirectory,
+              }),
           // TestConsole has no reader for Console.warn.
           Effect.updateService(Console.Console, (console) => ({
             ...console,
@@ -151,7 +171,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
           })),
         );
 
-        return { requests, warnings, printed: (yield* TestConsole.logLines).join("\n") };
+        return {
+          requests,
+          warnings,
+          logs,
+          printed: (yield* TestConsole.logLines).join("\n"),
+        };
       }).pipe(
         Effect.scoped,
         Effect.provide(
@@ -188,6 +213,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
 
         assert.deepEqual(requests, ["POST /api/connect/reachability"]);
       }),
+    );
+
+    it.effect("status --json prints only JSON when PATH holds an old relay client", () =>
+      Effect.gen(function* () {
+        // hbots 1.68.0 rolled back: the warning for an old cloudflared printed before the JSON.
+        const fs = yield* FileSystem.FileSystem;
+        const pathDirectory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-old-cloudflared-" });
+        yield* fs.writeFileString(
+          `${pathDirectory}/cloudflared`,
+          "#!/bin/sh\necho 'cloudflared version 2020.1.0 (built 2020-01-01)'\n",
+        );
+        yield* fs.chmod(`${pathDirectory}/cloudflared`, 0o755);
+
+        const text = yield* runConnect(deadPid, { command: "status", pathDirectory });
+        assert.isTrue(
+          text.logs.some((line) => line.includes("Skipping an incompatible relay client on PATH")),
+          "without --json the old relay client is reported",
+        );
+
+        const json = yield* runConnect(deadPid, { command: "status", json: true, pathDirectory });
+        assert.deepEqual(json.logs, []);
+        const parsed = JSON.parse(json.printed) as { readonly desired: boolean };
+        assert.isTrue(parsed.desired);
+      }).pipe(Effect.scoped),
     );
 
     it.effect("asks a running server to stop its tunnel", () =>

@@ -570,7 +570,12 @@ export const runCloudCommand = Effect.fn("cloud.cli.run_cloud_command")(function
     Layer.provideMerge(ServerConfig.layer(config)),
     Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
   );
-  return yield* run.pipe(Effect.provide(layerRuntime));
+  const program = run.pipe(Effect.provide(layerRuntime));
+  // The layer reference above only quiets layer construction. Logs go to stdout, where --json
+  // prints, so quiet the command itself too: a relay-client warning before the JSON breaks parsers.
+  return yield* options?.quietLogs === true
+    ? program.pipe(Effect.provideService(References.MinimumLogLevel, "Error"))
+    : program;
 });
 
 /** Status, unlink, and logout stay available so a machine can leave Connect the policy turned off. */
