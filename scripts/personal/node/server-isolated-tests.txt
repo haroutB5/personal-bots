@@ -25,3 +25,4 @@ src/personal/__tests__/orchestration-v2/Adapters/ClaudeAdapter.test.ts # moved f
 src/personal/__tests__/provider/ProviderInstanceRegistry.test.ts # moved from ProviderInstanceRegistry.test.ts (phase 3 step 2); isolated like its source
 src/personal/__tests__/workspace/WorkspaceFileSystem.test.ts # moved from WorkspaceFileSystem.test.ts (phase 3 step 2); isolated like its source
 src/personal/__tests__/cloud/ConnectReachability.test.ts # moved from ConnectReachability.test.ts (phase 3 step 2); isolated like its source
+src/process/agentScope.test.ts # live memory test fails reused (shard 4/4 after phase 3 step 2 shifted the shards): its node:os totalmem mock misses an agentScope.ts loaded earlier
