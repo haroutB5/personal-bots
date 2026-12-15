@@ -1,12 +1,17 @@
 [Unit]
-Description=Personal Bots upstream sync (weekly, gated, binary rollback on failure)
+Description=hbots daily upstream sync (nightly tag -> sync branch, gates, rehearsal; never ships)
+Documentation=file://@AI@/_wt/hbots-sync/scripts/personal/linux/hbots-upstream-sync/README.md
 
 [Service]
 Type=oneshot
-WorkingDirectory=@REPO@
-EnvironmentFile=-%h/.config/hbots/env
-ExecStart=@NODE@ @REPO@/scripts/personal/node/hbots.mjs sync --mode upstream --apply
-TimeoutStartSec=7200
+# Its own worktree, never the live checkout or a feature worktree. The job runs
+# from its installed copy (scripts/personal/linux/hbots-upstream-sync/install.sh),
+# so the branches it switches in this worktree never swap out its own code.
+WorkingDirectory=@AI@/_wt/hbots-sync
+Environment=HOME=@HOME@
+UnsetEnvironment=NODE_ENV
+ExecStart=@NODE@ @HOME@/.personal-bots/run/hbots-upstream-sync/sync.mjs --run
+TimeoutStartSec=6h
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7

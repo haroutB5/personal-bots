@@ -1,10 +1,11 @@
 [Unit]
-Description=Weekly Personal Bots upstream sync (Saturday 09:00 local)
+Description=hbots daily upstream sync (installed DISABLED; enable only with Harout's OK)
 
 [Timer]
-OnCalendar=Sat *-*-* 09:00:00
+# Time of day is Harout's call before the timer is enabled.
+OnCalendar=*-*-* 05:30:00
 Persistent=true
-RandomizedDelaySec=120
+RandomizedDelaySec=300
 
 [Install]
 WantedBy=timers.target
