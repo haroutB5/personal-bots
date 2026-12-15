@@ -148,6 +148,11 @@ export async function checksA(cfg, a, ctx, result, note) {
   note(`Saved key files: ${sealed} sealed, ${unsealed} not sealed (counts only).`);
 }
 
+// A start that runs no migration must show none of these when --migrations-already-applied is set: smoke's
+// migration/SQL error pattern, a migration step that started, or a database ahead of or apart from this build.
+const MIGRATION_TROUBLE =
+  /MigrationError|Migrations? failed|SqlError|no such column|no such table|SQLITE_ERROR|SQLITE_CORRUPT|Defect in|FATAL|Upgrading database|migration history diverges/i;
+
 /** B: needs the finished window: the startup log since the restart. */
 export function checksB(cfg, a, ctx, result, note, { skipStartupMarker = false } = {}) {
   const lines = readLogFrom(ctx.serverLog, ctx.logByte);
@@ -197,11 +202,34 @@ export function checksB(cfg, a, ctx, result, note, { skipStartupMarker = false }
   );
   result.migrationsRanInLog = ids;
   if (changed) {
-    if (!ran || !ids.length || Math.max(...ids) !== Number(a["migration-after"]))
-      throw new Error(
-        `Startup log does not show migrations reaching ${a["migration-after"]} (ran=${ran}, ids=${ids.join(",") || "none"}).`,
+    const noRun = !ran && !ids.length;
+    if (noRun && a["migrations-already-applied"]) {
+      // An earlier activation of this release already migrated the live database, so this start runs none.
+      // Accept that only when the log shows no migration step at all and no migration or SQL trouble.
+      const trouble = lines
+        .filter((l) => !/^\s*'sql \d+ ms /.test(l))
+        .filter((l) => MIGRATION_TROUBLE.test(l));
+      result.migrationTroubleLines = trouble.length;
+      if (trouble.length)
+        throw new Error(
+          `--migrations-already-applied: the startup log ran no migration but has ${trouble.length} migration/SQL line(s) (first: ${trouble[0].trim().slice(0, 160)}).`,
+        );
+      result.migrationEvidence = "already-applied";
+      note(
+        `Migration evidence: --migrations-already-applied, the startup log ran no migration and shows no migration or SQL errors; the live database was migrated to ${a["migration-after"]} by an earlier activation.`,
       );
-    note(`Migration evidence: log shows migrations up to ${Math.max(...ids)}.`);
+    } else {
+      if (!ran || !ids.length || Math.max(...ids) !== Number(a["migration-after"]))
+        throw new Error(
+          `Startup log does not show migrations reaching ${a["migration-after"]} (ran=${ran}, ids=${ids.join(",") || "none"}).`,
+        );
+      result.migrationEvidence = "ran";
+      note(`Migration evidence: log shows migrations up to ${Math.max(...ids)}.`);
+      if (a["migrations-already-applied"])
+        note(
+          "Note: --migrations-already-applied was set, but this start ran the migrations itself.",
+        );
+    }
   } else if (ids.length) {
     note(`Note: startup log ran migration(s) ${ids.join(",")} although the level was unchanged.`);
   }

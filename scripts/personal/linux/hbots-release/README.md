@@ -18,6 +18,7 @@ $N $D/hbots-release-launch.mjs "${A[@]}"                 # ARM the waiter (only 
 
 Add `--force-backup` for a big release without a migration change. A changed migration level always backs up. `--backup-keep N` (default 3).
 `--compact-db` VACUUMs the live state database inside the stopped backup window. It forces a backup even when the migration level is unchanged.
+`--migrations-already-applied` is for re-arming a release after an earlier activation of it migrated the live database and then rolled back for another reason (1.68.0, 15 Dec 2026). The guards still check `--migration-before` and `--migration-after` against git. After the restart, a startup log that runs no migration passes only when it has no migration step, no diverging migration history and no migration or SQL errors, and the result records `migrationEvidence: "already-applied"`. A log that migrates to any level other than `--migration-after` still fails. The backup copy is checked at `--migration-after`. The flag needs a migration change and is never the default.
 `--legacy-no-evidence` lets `--guards-only` and `--dry-run` accept a release that has no gate evidence (1.66.95); a real run never does.
 The runner prints its own help with `--help`. Logs: `~/.personal-bots/logs/restart-<ver>[-mode].log`; result: `~/.personal-bots/run/restart-<ver>[-mode]-result.json`.
 
