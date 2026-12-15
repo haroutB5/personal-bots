@@ -60,6 +60,7 @@ import {
 } from "./lib/phoneCompat.mjs";
 import { classifyConflicts, MECHANICAL, tierCounts } from "./lib/conflicts.mjs";
 import { readDecisionLog, sortDecisions } from "./lib/decisions.mjs";
+import { carriedEvidence } from "./lib/notes.mjs";
 
 const HERE = NodePath.dirname(new URL(import.meta.url).pathname);
 const HOME = NodeOS.homedir();
@@ -1280,7 +1281,21 @@ function ship() {
   report.shipDir = S;
   const short = report.version.replace(/\./g, "");
   const handoff = `docs/releases/HANDOFF-${short}.md`;
-  NodeFS.writeFileSync(NodePath.join(WT, handoff), handoffText());
+  // gate-evidence.mjs wrote its evidence block (marker with the release, sha
+  // and json hash) into this file; the runner's evidence check needs it in
+  // the committed notes, so carry it over instead of overwriting it.
+  const handoffPath = NodePath.join(WT, handoff);
+  const prior = NodeFS.existsSync(handoffPath) ? NodeFS.readFileSync(handoffPath, "utf8") : "";
+  const evidence = carriedEvidence(prior, report.release);
+  if (!evidence)
+    throw new Stop(
+      "red",
+      `gate-evidence left no PASS notes block for ${report.release} in ${handoff}; the runner would refuse it`,
+    );
+  NodeFS.writeFileSync(
+    handoffPath,
+    `${handoffText().trimEnd()}\n\n## Gate evidence\n\n${evidence}\n`,
+  );
   git(WT, ["add", handoff]);
   git(WT, [
     "commit",

@@ -78,3 +78,21 @@ NodeTest.test("short or empty shas never match, bad JSON reads as empty", () => 
   NodeAssert.deepEqual(readDecisionLog("{not json"), { held: [], accepted: [] });
   NodeAssert.deepEqual(readDecisionLog(undefined), { held: [], accepted: [] });
 });
+
+// ---------------------------------------------------------------- HANDOFF evidence block
+
+import { carriedEvidence } from "../lib/notes.mjs";
+
+NodeTest.test("the HANDOFF keeps gate-evidence's block for this release only", () => {
+  const sha = "2dbe8d7074a8bd5b4662ee2ac2f52a0251439327";
+  const block = `<!-- gate-evidence:begin sha=${sha} release=2dbe8d7074a8 json-sha256=${"a".repeat(64)} result=PASS -->\n- server-tests: PASS, exit 0\n<!-- gate-evidence:end -->`;
+  const timing = "<!-- gate-timing:begin -->\n```\nx\n```\n<!-- gate-timing:end -->";
+  const notes = `# old\n\n## Gate evidence\n\n${block}\n\n${timing}\n`;
+  NodeAssert.equal(carriedEvidence(notes, "2dbe8d7074a8"), `${block}\n\n${timing}`);
+  NodeAssert.equal(carriedEvidence(notes, "85c5c8ad3ce7"), null, "another release's block");
+  NodeAssert.equal(
+    carriedEvidence(notes.replace("result=PASS", "result=FAIL"), "2dbe8d7074a8"),
+    null,
+  );
+  NodeAssert.equal(carriedEvidence("# no block\n", "2dbe8d7074a8"), null);
+});
