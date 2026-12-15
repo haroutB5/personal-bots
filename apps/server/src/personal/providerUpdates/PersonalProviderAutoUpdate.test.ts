@@ -1,4 +1,3 @@
-// @effect-diagnostics preferSchemaOverJson:off - the stored record is asserted verbatim.
 import {
   ProviderDriverKind,
   ProviderInstanceId,
@@ -380,22 +379,50 @@ it.effect("records why a provider cannot update itself instead of updating it", 
   }).pipe(Effect.scoped),
 );
 
-it.effect("rolls back with a recorded reason even when no test can run", () =>
-  Effect.gen(function* () {
-    const { state, deps } = makeHarness();
-    state.smokeTestAvailable = false;
-    const service = yield* makeWith(deps);
+it.effect(
+  "a test that cannot start keeps the installed update, never rolls back or blacklists it, and tests it later",
+  () =>
+    Effect.gen(function* () {
+      const { state, deps } = makeHarness();
+      // 10 Dec: OpenCode 2.4.3 -> 2.5.1 installed, but no test message could
+      // start. That is not a failed test and must not undo the update.
+      state.smokeTestAvailable = false;
+      const service = yield* makeWith(deps);
 
-    yield* service.autoUpdatePass;
+      yield* service.autoUpdatePass;
 
-    assert.deepEqual(state.updates, [
-      { rollback: false },
-      { targetVersion: "2.1.310", rollback: true },
-    ]);
-    assert.equal(state.providers[0]?.version, "2.1.310");
-    assert.equal(state.providers[0]?.autoUpdate?.status, "rolled_back");
-    assert.include(state.providers[0]?.autoUpdate?.message ?? "", "could not run");
-  }).pipe(Effect.scoped),
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.equal(state.providers[0]?.version, "2.1.317");
+      assert.deepEqual(state.smokeModels, []);
+      assert.deepEqual(state.pushes, []);
+      assert.equal(state.providers[0]?.smokeCheck, undefined);
+      const waiting = state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "";
+      assert.include(waiting, '"status":"updating"');
+      assert.include(waiting, '"toVersion":"2.1.317"');
+      assert.equal(state.providers[0]?.autoUpdate?.status, "updating");
+      assert.include(state.providers[0]?.autoUpdate?.message ?? "", "could not run");
+
+      // Later passes while no test can run still keep the update: no rollback,
+      // no blacklist, no alert. (This also covers finishing an interrupted update.)
+      yield* service.autoUpdatePass;
+      yield* TestClock.adjust("25 hours");
+      yield* service.autoUpdatePass;
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.equal(state.providers[0]?.version, "2.1.317");
+      assert.deepEqual(state.smokeModels, []);
+      assert.deepEqual(state.pushes, []);
+      assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updating"');
+
+      // Once a test can run, the retry tests the installed version and finishes.
+      state.smokeTestAvailable = true;
+      yield* service.autoUpdatePass;
+      assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.equal(state.providers[0]?.version, "2.1.317");
+      assert.equal(state.providers[0]?.autoUpdate?.status, "updated");
+      assert.equal(state.providers[0]?.autoUpdate?.message, "Updated automatically.");
+      assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updated"');
+    }).pipe(Effect.scoped),
 );
 
 it.effect("does not update a version that already failed its test", () =>

@@ -917,15 +917,15 @@ export const makeWith = (
      * Shown, not stored: the record keeps its state until the test can run.
      * Set directly, since the usual projection hides a signed-out or failing provider.
      */
-    const projectWaitingForSignIn = (
+    const projectWaiting = (
       provider: ServerProvider,
       record: PersistedAutoUpdate,
-      waitsFor = "until the account is signed in",
+      message: string,
     ) =>
       Effect.gen(function* () {
         const next: ServerProviderAutoUpdate = {
           status: "updating",
-          message: `Updated to ${record.toVersion}. Its test waits ${waitsFor}.`,
+          message,
           fromVersion: record.fromVersion,
           toVersion: record.toVersion,
           finishedAt: null,
@@ -934,6 +934,27 @@ export const makeWith = (
         if (sameAutoUpdate(provider.autoUpdate, next)) return;
         yield* deps.setAutoUpdate(provider.instanceId, next);
       });
+    const projectWaitingForSignIn = (
+      provider: ServerProvider,
+      record: PersistedAutoUpdate,
+      waitsFor = "until the account is signed in",
+    ) =>
+      projectWaiting(
+        provider,
+        record,
+        `Updated to ${record.toVersion}. Its test waits ${waitsFor}.`,
+      );
+    /**
+     * The test message never started (no smoke test for the runtime, or it
+     * crashed): keep the installed update and try the test again on a later
+     * check. A test that could not run says nothing about the new version.
+     */
+    const projectWaitingForTest = (provider: ServerProvider, record: PersistedAutoUpdate) =>
+      projectWaiting(
+        provider,
+        record,
+        `Updated to ${record.toVersion}. Its test could not run yet. It tries again on the next check.`,
+      );
     const ACCOUNT_WAIT =
       "for Google to accept the account (see the test result). It tries again every 30 minutes";
 
@@ -1339,6 +1360,12 @@ export const makeWith = (
           });
           return;
         }
+        // A test that could not start did not fail: keep the update, leave the
+        // record retryable and do not roll back or blacklist the version.
+        if (verdict === null) {
+          yield* projectWaitingForTest(refreshed, updating);
+          return;
+        }
         yield* rollBackAutoUpdate(
           refreshed,
           updating,
@@ -1423,6 +1450,12 @@ export const makeWith = (
             status: "waiting_for_limit",
             message: `Updated to ${record.toVersion}. The test is waiting for the usage limit.`,
           });
+          return;
+        }
+        // Same as runAutoUpdate: the test could not start, so leave the update
+        // in place and test again later instead of undoing it untested.
+        if (verdict === null) {
+          yield* projectWaitingForTest(provider, record);
           return;
         }
         yield* rollBackAutoUpdate(
