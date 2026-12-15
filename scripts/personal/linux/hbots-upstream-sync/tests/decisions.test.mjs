@@ -158,3 +158,21 @@ NodeTest.test(
     );
   },
 );
+
+import { hookErrors } from "../lib/gateFailures.mjs";
+
+NodeTest.test("a refused repair commit is reported with the hook's error lines", () => {
+  const out = [
+    "\u001b[32m✔\u001b[0m vp fmt --no-error-on-unmatched-pattern",
+    "✖ node scripts/lint-staged.ts",
+    "✖ Failed to run tasks for staged files!",
+    "apps/server/src/personal/desktop/routes.test.ts:1:1: error t3code(require-suppression-reason): Write this as `oxlint-disable[-next-line] effecttsgo/<rule-in-kebab-case> -- reason`.",
+    "VITE+ - pre-commit script failed (code 1)",
+  ].join("\n");
+  NodeAssert.match(
+    hookErrors(out),
+    /^apps\/server\/src\/personal\/desktop\/routes\.test\.ts:1:1: error t3code\(require-suppression-reason\)/,
+  );
+  NodeAssert.doesNotMatch(hookErrors(out), /Failed to run tasks/);
+  NodeAssert.equal(hookErrors("all fine"), "no error lines in the hook output");
+});

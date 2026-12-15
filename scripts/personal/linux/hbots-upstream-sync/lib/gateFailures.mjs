@@ -60,3 +60,21 @@ export function emulatorVerdict(logText, exitCode) {
   if (exitCode === 0 && !line) return { kind: "none", line };
   return { kind: "fail", line };
 }
+
+/**
+ * The error lines of a refused commit (pre-commit hook output), short enough
+ * for a report: lines with "error" or a cross, ANSI stripped, at most 5.
+ */
+export function hookErrors(output) {
+  const lines = String(output ?? "")
+    .replace(/\u001b\[[0-9;]*m/g, "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(
+      (l) => /(?<![-\w])error\b|✖/i.test(l) && !/^✖ (Failed to run tasks|node scripts)/.test(l),
+    );
+  return (lines.length ? lines.slice(0, 5).join(" | ") : "no error lines in the hook output").slice(
+    0,
+    800,
+  );
+}

@@ -61,7 +61,7 @@ import {
 import { classifyConflicts, MECHANICAL, tierCounts } from "./lib/conflicts.mjs";
 import { readDecisionLog, sortDecisions } from "./lib/decisions.mjs";
 import { carriedEvidence } from "./lib/notes.mjs";
-import { emulatorVerdict, failedGates, failureExcerpt } from "./lib/gateFailures.mjs";
+import { emulatorVerdict, failedGates, failureExcerpt, hookErrors } from "./lib/gateFailures.mjs";
 
 const HERE = NodePath.dirname(new URL(import.meta.url).pathname);
 const HOME = NodeOS.homedir();
@@ -1112,6 +1112,7 @@ function gatesWithRepair() {
     [
       `These release gates are red on ${report.release} (full log ${report.gates.log}; per-gate logs in ${logDir}). Fix the cause; never skip, weaken or delete a test.`,
       "If the failure is a timing race in a test (it passes alone and the code it covers did not change in this branch), fix the race in the test without weakening what it checks, or change nothing and say so in reasons.",
+      "Your edits must pass the repo's commit hook lint. In tests: no hand-written polling loops and no real-time sleeps; use vi.useFakeTimers with vi.advanceTimersByTimeAsync (plain async tests) or TestClock / TestClock.withLive (Effect tests). A lint suppression is written `oxlint-disable[-next-line] <plugin>/<rule> -- reason`, and a file you touch must meet that even on lines you did not write.",
       ...firstRed.map((l) => `- ${l}`),
       "",
       "# Failing lines",
@@ -1142,14 +1143,25 @@ function gatesWithRepair() {
       `the repair agent edited ${edits.length} file(s) but did not call the gates fixed (${verdict?.status ?? "no verdict"}: ${(verdict?.reasons ?? []).join("; ")}); its edits are left uncommitted in ${WT} for review`,
     );
   git(WT, ["add", "-A", "--", ".", `:!${notesPath}`]);
-  git(WT, [
-    "commit",
-    "-q",
-    "-m",
-    `fix(sync): repair gates ${report.nightly ? `after merging upstream nightly ${report.nightly.id}` : `on ${report.branch}`}`,
-    "-m",
-    `Agent verdict: ${verdict.status}. ${(verdict.reasons ?? []).join("; ")}\n\nVerified: the job re-runs the full gates on this commit.`,
-  ]);
+  const commit = git(
+    WT,
+    [
+      "commit",
+      "-q",
+      "-m",
+      `fix(sync): repair gates ${report.nightly ? `after merging upstream nightly ${report.nightly.id}` : `on ${report.branch}`}`,
+      "-m",
+      `Agent verdict: ${verdict.status}. ${(verdict.reasons ?? []).join("; ")}\n\nVerified: the job re-runs the full gates on this commit.`,
+    ],
+    { allowFail: true },
+  );
+  // The pre-commit hook (format + lint) can refuse the agent's edits: that is
+  // a red stop with the hook's words, edits left staged for review.
+  if (commit.code !== 0)
+    throw new Stop(
+      "red",
+      `the commit hook refused the repair agent's edits (${edits.length} file(s), left staged in ${WT} for review): ${hookErrors(`${commit.stdout}\n${commit.stderr}`)}`,
+    );
   stage();
   if (!gates("after-repair"))
     throw new Stop(
