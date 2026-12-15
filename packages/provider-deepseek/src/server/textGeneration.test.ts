@@ -6,6 +6,7 @@ import { describe } from "vite-plus/test";
 
 import type { ProviderCatalog } from "@t3tools/provider-core/server/ModelCatalog";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
 import { DeepSeekSettings } from "../settings.ts";
 import {
@@ -91,6 +92,33 @@ describe("makeDeepSeekTextGeneration", () => {
       expect(run.settings.homePath).toBe("");
       expect(run.settings.autoCompactWindow).toBe("786432");
       expect(run.environment).toEqual({ CLAUDE_CONFIG_DIR: "/tmp/deepseek-env" });
+    }),
+  );
+
+  it.effect("forwards generateStructured with the default effort", () =>
+    Effect.gen(function* () {
+      const seen: Array<{ readonly prompt: string; readonly selection: ModelSelection }> = [];
+      const service = yield* makeDeepSeekTextGeneration(
+        () =>
+          Effect.succeed(
+            TextGenerationOperations.fromRunner("base", (request) => {
+              seen.push({ prompt: request.prompt, selection: request.modelSelection });
+              return TextGenerationOperations.decodeJsonReply(request, "base", '{"ok":true}');
+            }),
+          ),
+        decodeSettings({}),
+        { CLAUDE_CONFIG_DIR: "/tmp/deepseek-env" },
+        Effect.succeed<ProviderCatalog | undefined>(undefined),
+      );
+      expect(service.generateStructured).toBeDefined();
+      const result = yield* service.generateStructured!({
+        prompt: "Answer.",
+        outputSchema: Schema.Struct({ ok: Schema.Boolean }),
+        modelSelection: selection(),
+      });
+      expect(result).toEqual({ ok: true });
+      expect(seen[0]?.prompt).toBe("Answer.");
+      expect(seen[0]?.selection.options).toEqual([{ id: "effort", value: "low" }]);
     }),
   );
 });

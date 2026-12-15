@@ -95,6 +95,17 @@ const MESSAGE_MAX_LENGTH = 500;
 const SPENT_BY_READINGS_NOTE = "Its usage limit is used up, so the test waits for the reset.";
 /** The verdict of a provider no bot uses: nothing to test it with, so the update stays. */
 const UNTESTED = "untested" as const;
+/** The provider has no test message at all: the update finishes without one instead of retrying. */
+const NO_SMOKE_TEST = "no-smoke-test" as const;
+const NO_SMOKE_TEST_RESULT = {
+  status: "updated",
+  message: "Updated automatically. Not tested: this provider has no test message.",
+} as const;
+/**
+ * Older builds recorded this reason and rolled the update back when no test
+ * could run; that rollback says nothing about the release, so retry it.
+ */
+const TEST_COULD_NOT_RUN_REASON = "The test message could not run.";
 /**
  * The test did not count: a sign-in opened on the provider, which stops its
  * runtime and refuses new turns until it ends. Nothing is saved or alerted;
@@ -945,9 +956,9 @@ export const makeWith = (
         `Updated to ${record.toVersion}. Its test waits ${waitsFor}.`,
       );
     /**
-     * The test message never started (no smoke test for the runtime, or it
-     * crashed): keep the installed update and try the test again on a later
-     * check. A test that could not run says nothing about the new version.
+     * The test message crashed before it could start: keep the installed
+     * update and try the test again on a later check. A test that could not
+     * run says nothing about the new version.
      */
     const projectWaitingForTest = (provider: ServerProvider, record: PersistedAutoUpdate) =>
       projectWaiting(
@@ -1058,10 +1069,13 @@ export const makeWith = (
       });
 
     /**
-     * The smoke result for the version just installed. Null means "could not
-     * run"; `UNTESTED` means no bot uses the runtime, so there is nothing a
-     * broken update could break and the update stays; `SIGN_IN_DEFERRED`
-     * means a sign-in is open, so the test waits for it.
+     * The smoke result for the version just installed. `null` means a test
+     * existed but could not start, so the update stays and a later check tries
+     * again; `NO_SMOKE_TEST` means the provider has no test message at all, so
+     * the update finishes without a test; `UNTESTED` means no bot uses the
+     * runtime, so there is nothing a broken update could break and the update
+     * stays; `SIGN_IN_DEFERRED` means a sign-in is open, so the test waits for
+     * it.
      */
     const autoUpdateCheck = (
       provider: ServerProvider,
@@ -1069,6 +1083,7 @@ export const makeWith = (
     ): Effect.Effect<
       | PersistedSmokeCheck
       | null
+      | typeof NO_SMOKE_TEST
       | typeof UNTESTED
       | typeof SIGN_IN_DEFERRED
       | typeof WAITS_FOR_SIGN_IN
@@ -1115,7 +1130,7 @@ export const makeWith = (
           return forAccount(existing);
         }
         const test = yield* deps.smokeTestFor(instanceId);
-        if (Option.isNone(test)) return null;
+        if (Option.isNone(test)) return NO_SMOKE_TEST;
         checking.add(instanceId);
         return forAccount(
           yield* runCheckNow({
@@ -1344,6 +1359,10 @@ export const makeWith = (
           yield* completeAutoUpdate(refreshed, { ...updating, ...UNTESTED_RESULT });
           return;
         }
+        if (verdict === NO_SMOKE_TEST) {
+          yield* completeAutoUpdate(refreshed, { ...updating, ...NO_SMOKE_TEST_RESULT });
+          return;
+        }
         if (verdict?.status === "passed") {
           yield* completeAutoUpdate(refreshed, {
             ...updating,
@@ -1369,7 +1388,7 @@ export const makeWith = (
         yield* rollBackAutoUpdate(
           refreshed,
           updating,
-          verdict?.message ?? "The test message could not run.",
+          verdict?.message ?? TEST_COULD_NOT_RUN_REASON,
         );
       });
 
@@ -1398,13 +1417,15 @@ export const makeWith = (
         const testNote =
           verdict === null
             ? " The test could not run."
-            : verdict === UNTESTED
-              ? " Not tested: no bot uses it."
-              : verdict.status === "failed"
-                ? ` The test failed: ${verdict.message ?? "no detail"}`
-                : verdict.status === "passed"
-                  ? " The test passed."
-                  : " The test is waiting for the usage limit.";
+            : verdict === NO_SMOKE_TEST
+              ? " Not tested: this provider has no test message."
+              : verdict === UNTESTED
+                ? " Not tested: no bot uses it."
+                : verdict.status === "failed"
+                  ? ` The test failed: ${verdict.message ?? "no detail"}`
+                  : verdict.status === "passed"
+                    ? " The test passed."
+                    : " The test is waiting for the usage limit.";
         const summary = `Reports ${delivered ?? "no version"}, not ${record.toVersion}.${testNote}`;
         yield* rollBackAutoUpdate(provider, record, summary, {
           status: "failed",
@@ -1436,6 +1457,10 @@ export const makeWith = (
           yield* completeAutoUpdate(provider, { ...record, ...UNTESTED_RESULT });
           return;
         }
+        if (verdict === NO_SMOKE_TEST) {
+          yield* completeAutoUpdate(provider, { ...record, ...NO_SMOKE_TEST_RESULT });
+          return;
+        }
         if (verdict?.status === "passed") {
           yield* completeAutoUpdate(provider, {
             ...record,
@@ -1458,11 +1483,7 @@ export const makeWith = (
           yield* projectWaitingForTest(provider, record);
           return;
         }
-        yield* rollBackAutoUpdate(
-          provider,
-          record,
-          verdict?.message ?? "The test message could not run.",
-        );
+        yield* rollBackAutoUpdate(provider, record, verdict?.message ?? TEST_COULD_NOT_RUN_REASON);
       });
 
     const considerAutoUpdate = (
@@ -1554,8 +1575,18 @@ export const makeWith = (
           return;
         }
         // The same release already failed its test and went back. Retrying it
-        // tomorrow would break every bot again; wait for a newer one.
-        if (record?.status === "rolled_back" && record.toVersion === latest) {
+        // tomorrow would break every bot again; wait for a newer one. A
+        // rollback recorded when the test could not run (older builds) is not
+        // a failed test, so let it through for a real attempt.
+        const rolledBackUntested =
+          record?.status === "rolled_back" &&
+          record.toVersion === latest &&
+          (record.message ?? "").includes(TEST_COULD_NOT_RUN_REASON);
+        if (
+          record?.status === "rolled_back" &&
+          record.toVersion === latest &&
+          !rolledBackUntested
+        ) {
           yield* projectAutoUpdate(provider, null, record, null);
           return;
         }

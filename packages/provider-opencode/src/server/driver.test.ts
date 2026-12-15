@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
@@ -29,8 +30,13 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ProviderMaintenance from "@t3tools/provider-core/server/maintenanceResolver";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
-import { OpenCodeDriver, openCodeUpdateFor } from "./driver.ts";
+import {
+  OpenCodeDriver,
+  openCodeUpdateFor,
+  selectOpenCodeRuntimeTextGeneration,
+} from "./driver.ts";
 import {
   OPENCODE_2_RESPONSES,
   OPENCODE_2_WORKSPACE_RESPONSES,
@@ -162,6 +168,76 @@ const makeOpenCode2ProjectInstance = (
   });
 
 it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
+  it.effect("selected text generation exposes generateStructured and routes it by runtime", () =>
+    Effect.gen(function* () {
+      const fake = (runtime: "v1" | "v2") => {
+        const calls: Array<{ readonly operation: string; readonly model: string }> = [];
+        const generation = TextGenerationOperations.fromRunner(`fake-${runtime}`, (request) =>
+          Effect.suspend(() => {
+            calls.push({ operation: request.operation, model: request.modelSelection.model });
+            return TextGenerationOperations.decodeJsonReply(
+              request,
+              `fake-${runtime}`,
+              JSON.stringify({ runtime }),
+            );
+          }),
+        );
+        return { calls, generation };
+      };
+      const v1 = fake("v1");
+      const v2 = fake("v2");
+      const outputSchema = Schema.Struct({ runtime: Schema.String });
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("opencode"),
+        model: "opencode/big-pickle",
+      };
+
+      const selectedV1 = selectOpenCodeRuntimeTextGeneration(
+        Effect.succeed({ generation: "v1", version: "1.18.32" }),
+        v1.generation,
+        v2.generation,
+      );
+      assert.ok(typeof selectedV1.generateStructured === "function");
+      assert.deepStrictEqual(
+        yield* selectedV1.generateStructured!({
+          prompt: "Reply.",
+          outputSchema,
+          modelSelection,
+        }),
+        { runtime: "v1" },
+      );
+      assert.deepStrictEqual(v1.calls, [
+        { operation: "generateStructured", model: "opencode/big-pickle" },
+      ]);
+      assert.deepStrictEqual(v2.calls, []);
+
+      const selectedV2 = selectOpenCodeRuntimeTextGeneration(
+        Effect.succeed({ generation: "v2", version: "2.5.1" }),
+        v1.generation,
+        v2.generation,
+      );
+      assert.deepStrictEqual(
+        yield* selectedV2.generateStructured!({
+          prompt: "Reply.",
+          outputSchema,
+          modelSelection,
+        }),
+        { runtime: "v2" },
+      );
+      assert.deepStrictEqual(v2.calls, [
+        { operation: "generateStructured", model: "opencode/big-pickle" },
+      ]);
+
+      const { generateStructured: _without, ...v1WithoutStructured } = v1.generation;
+      const selectedWithout = selectOpenCodeRuntimeTextGeneration(
+        Effect.succeed({ generation: "v1", version: "1.18.32" }),
+        v1WithoutStructured,
+        v2.generation,
+      );
+      assert.equal(selectedWithout.generateStructured, undefined);
+    }),
+  );
+
   it.effect("never starts a 1.x server for an OpenCode 2 instance", () =>
     Effect.gen(function* () {
       serverStarts.length = 0;
