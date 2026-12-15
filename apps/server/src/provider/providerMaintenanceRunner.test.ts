@@ -24,6 +24,7 @@ import * as NodePath from "node:path";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -1482,7 +1483,18 @@ it.effect("a caller that goes away does not cancel a queued update", () =>
     yield* Deferred.await(succeeded);
     assert.strictEqual((yield* registry.getProviders)[0]?.updateState?.status, "succeeded");
 
-    const second = yield* updater.updateProvider(CODEX_DRIVER).pipe(Effect.exit);
+    // "succeeded" is written inside the lock; the target is released after the
+    // machine lock's file I/O, so under load a second call can still see it held.
+    const second = yield* updater.updateProvider(CODEX_DRIVER).pipe(
+      Effect.retry({
+        while: (error) =>
+          isServerProviderUpdateError(error) && error.reason.includes("already running"),
+        schedule: Schedule.spaced("10 millis"),
+        times: 500,
+      }),
+      TestClock.withLive,
+      Effect.exit,
+    );
     assert.strictEqual(Exit.isSuccess(second), true);
     if (Exit.isSuccess(second)) {
       assert.strictEqual(second.value.providers[0]?.updateState?.status, "succeeded");
