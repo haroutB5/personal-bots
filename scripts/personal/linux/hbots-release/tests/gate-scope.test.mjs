@@ -144,7 +144,7 @@ NodeTest.test("every tracked path classifies", () => {
 });
 
 NodeTest.test(
-  "the 1.67.20 replay selects 36 server tests, 31 by imports and 5 by a literal mention",
+  "the 1.67.20 replay selects 37 server tests, 32 by imports and 5 by a literal mention",
   () => {
     const base = "d8a0c8f571267663ea5995d82240699ee6e557d9";
     const head = "a72547da6f6c7ecf7e1ee6a07aa68ac5430370aa";
@@ -162,14 +162,17 @@ NodeTest.test(
     // by 1.67.85 PersonalToolRegistrations.test.ts and PersonalBotService.test.ts reach it
     // through their imports too, neither naming a changed path; since the 1.68.0 upstream
     // merge the workflow toolkit handlers, the v2 runtime layer and the provider adapter
-    // infrastructure tests do as well);
+    // infrastructure tests do as well; since phase 3 step 2 (1.68.3) the personal-bot MCP
+    // tests moved out of upstream's McpHttpServer.test.ts into
+    // src/personal/__tests__/mcp/McpHttpServer.test.ts, whose imports reach it);
     // reviewPrompts.ts names scripts/personal/app-version.txt,
     // so the two claudeCodeReview tests that import it ride along since D5; since N2
     // two tests that spawn or read a server entry (CodexManagedRuntime, PersonalBrowser)
     // are reached through the entry's own imports. 063_DropUnusedV1Projections.test.ts
     // names the release tools' lib folder to read dbcheck.mjs, so it is the fifth
     // literal mention.
-    NodeAssert.equal(plan.args.length, 36);
+    NodeAssert.equal(plan.args.length, 37);
+    NodeAssert.ok(plan.args.includes("src/personal/__tests__/mcp/McpHttpServer.test.ts"));
     NodeAssert.ok(plan.args.includes("src/personal/PersonalToolRegistrations.test.ts"));
     NodeAssert.ok(plan.args.includes("src/personal/PersonalBotService.test.ts"));
     NodeAssert.ok(plan.args.includes("src/personal/projects/PersonalGoalKeeper.test.ts"));
