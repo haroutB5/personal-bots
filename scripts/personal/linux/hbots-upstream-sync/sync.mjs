@@ -916,11 +916,27 @@ function merge() {
 
 // ---------------------------------------------------------------- 6 version
 
+function versionAbove(a, b) {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] > pb[i];
+  return false;
+}
+
 function bumpVersion() {
   const vf = NodePath.join(WT, "scripts/personal/app-version.txt");
   const old = NodeFS.readFileSync(vf, "utf8").trim();
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(old);
   if (!m) throw new Stop("error", `app-version.txt holds '${old}'`);
+  // A branch that already carries an unshipped bump (a re-run of the same
+  // candidate) keeps it: main holds the last shipped version.
+  const shipped = (showFile(WT, report.baseSha, "scripts/personal/app-version.txt") ?? "").trim();
+  if (shipped && versionAbove(old, shipped)) {
+    report.version = old;
+    report.previousVersion = shipped;
+    log(`version ${old} already set on the branch (main has ${shipped}); no new bump`);
+    return;
+  }
   const version = `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
   NodeFS.writeFileSync(vf, version + "\n");
   const pj = NodePath.join(WT, "apps/hbots-mobile/package.json");
@@ -1271,8 +1287,15 @@ function ship() {
 
   // The finisher removes --worktree after a pass, so the release gets its own worktree.
   const relWt = NodePath.join(NodePath.dirname(WT), `hbots-sync-rel-${short}`);
-  if (!NodeFS.existsSync(relWt))
+  if (!NodeFS.existsSync(relWt)) {
     git(WT, ["worktree", "add", "--quiet", "--detach", relWt, mainSha]);
+  } else if (gitText(relWt, ["rev-parse", "HEAD"]) !== mainSha) {
+    // A re-run of the same version: move the release worktree to the new
+    // HANDOFF commit (detached, so no branch moves; refuse local edits).
+    if (gitLines(relWt, ["status", "--porcelain"]).length)
+      throw new Stop("error", `the release worktree ${relWt} has local changes`);
+    git(relWt, ["checkout", "--quiet", "--detach", mainSha]);
+  }
   report.releaseWorktree = relWt;
 
   NodeFS.writeFileSync(NodePath.join(S, "RELEASE"), report.release + "\n");
@@ -1296,14 +1319,16 @@ function ship() {
   NodeFS.writeFileSync(
     NodePath.join(S, "params.sh"),
     `# sourced: P = release runner params for hbots ${report.version} (${report.candidateOnly ? `candidate of ${report.branch}` : `daily upstream sync to nightly ${report.nightly?.id}`}).
-# Written by the daily sync (run ${STAMP}). NOTIFY_THREAD is set only when Harout gives the ship OK.
+# Written by the daily sync (run ${STAMP}). NOTIFY_THREAD (the chat that gets the release
+# notice) defaults to the orchestrating lead's chat the sync reports to; the runner
+# requires it in every mode. Override: NOTIFY_THREAD=<chat id>. Arming still needs Harout's OK.
 S=${S}
 REL=$(tr -d '[:space:]' < "$S/RELEASE"); MAIN_SHA=$(tr -d '[:space:]' < "$S/MAIN_SHA"); ROLLBACK=$(tr -d '[:space:]' < "$S/ROLLBACK")
-NOTIFY_THREAD=\${NOTIFY_THREAD:-}
+NOTIFY_THREAD=\${NOTIFY_THREAD:-${C.notifyThread}}
 P=(--repo-root ${relWt} --release "$REL" --rollback "$ROLLBACK" --main-sha "$MAIN_SHA" --version ${report.version}
   --migration-before ${report.migrations.before} --migration-after ${report.migrations.after}
-  --summary ${q(notes.slice(0, 300))})
-[ -n "$NOTIFY_THREAD" ] && P+=(--notify-thread "$NOTIFY_THREAD")
+  --summary ${q(notes.slice(0, 300))}
+  --notify-thread "$NOTIFY_THREAD")
 `,
   );
   const runnerHead = `set -uo pipefail
@@ -1329,9 +1354,9 @@ run dryrun "$D/hbots-release-launch.mjs" --dry-run || exit 1
     NodePath.join(S, "arm.sh"),
     `#!/usr/bin/env bash
 # ARMS the ${report.version} release waiter. Only with Harout's explicit ship OK in chat:
-#   NOTIFY_THREAD=<chat id> bash ${S}/arm.sh
+#   bash ${S}/arm.sh   (release notice to the chat in params.sh; NOTIFY_THREAD=<id> overrides)
 ${runnerHead}
-[ -n "\${NOTIFY_THREAD:-}" ] || { echo "set NOTIFY_THREAD (the chat that gets the release notice)"; exit 2; }
+echo "release notice goes to chat $NOTIFY_THREAD"
 date -Is > "$S/armed.at"
 "$N" "$D/hbots-release-launch.mjs" "\${P[@]}" < /dev/null > "$S/arm.log" 2>&1
 rc=$?; echo "rc=$rc" >> "$S/arm.log"; cat "$S/arm.log"; exit $rc

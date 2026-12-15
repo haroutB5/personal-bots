@@ -347,4 +347,13 @@ NodeTest.test("the job never restarts, deploys or arms, and merges only nightly 
   NodeAssert.doesNotMatch(code, /notify-release\.mjs|"--outcome", "failed"/);
   NodeAssert.match(code, /kind: "upstream_sync"/);
   NodeAssert.match(code, /liveSupportsSyncNotice\(\)/);
+  // The runner refuses every mode without --notify-thread (15 Dec candidate run
+  // went red on it): params.sh always passes it, defaulting to the sync's chat.
+  NodeAssert.match(code, /NOTIFY_THREAD=\\\$\{NOTIFY_THREAD:-\$\{C\.notifyThread\}\}/);
+  NodeAssert.match(code, /--notify-thread "\$NOTIFY_THREAD"\)/);
+  NodeAssert.doesNotMatch(code, /\[ -n "\$NOTIFY_THREAD" \] && P\+=/);
+  // A re-run of the same candidate keeps its unshipped version and moves the
+  // release worktree instead of bumping again or shipping a stale worktree.
+  NodeAssert.match(code, /already set on the branch/);
+  NodeAssert.match(code, /git\(relWt, \["checkout", "--quiet", "--detach", mainSha\]\)/);
 });
