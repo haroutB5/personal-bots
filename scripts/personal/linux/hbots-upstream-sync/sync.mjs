@@ -1262,7 +1262,7 @@ function ship() {
     "commit",
     "-q",
     "-m",
-    `docs(release): HANDOFF-${short} for ${report.version} (daily upstream sync)`,
+    `docs(release): HANDOFF-${short} for ${report.version} (${report.candidateOnly ? `candidate of ${report.branch}` : "daily upstream sync"})`,
     "-m",
     `Verified: gates ${report.gates?.code === 0 ? "PASS" : "FAIL"} on ${report.release} (${report.gates?.seconds} s); rehearsal ${report.rehearsal?.ok ? "PASS" : "not run"} (${report.migrations.before} -> ${report.migrations.after}); old-phone flows ${report.phoneCheck?.code === 0 ? "PASS" : JSON.stringify(report.phoneCheck)}.`,
   ]);
@@ -1278,14 +1278,24 @@ function ship() {
   NodeFS.writeFileSync(NodePath.join(S, "RELEASE"), report.release + "\n");
   NodeFS.writeFileSync(NodePath.join(S, "MAIN_SHA"), mainSha + "\n");
   NodeFS.writeFileSync(NodePath.join(S, "ROLLBACK"), report.liveRelease + "\n");
-  const notes = (report.triage?.pushText || `Upstream sync to nightly ${report.nightly?.id}`)
+  const own = report.candidateOnly
+    ? gitLines(WT, ["log", "--no-merges", "--format=%s", `${report.baseSha}..HEAD`])
+        .filter((l) => !/^(chore\(release\)|docs\(release\)|docs\(git\))/.test(l))
+        .slice(0, 6)
+    : [];
+  const notes = (
+    report.triage?.pushText ||
+    (report.candidateOnly
+      ? `hbots ${report.version}: ${own.join("; ")}`
+      : `Upstream sync to nightly ${report.nightly?.id}`)
+  )
     .replace(/\s+/g, " ")
     .trim();
   NodeFS.writeFileSync(NodePath.join(S, "NOTES.txt"), notes + "\n");
   const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
   NodeFS.writeFileSync(
     NodePath.join(S, "params.sh"),
-    `# sourced: P = release runner params for hbots ${report.version} (daily upstream sync to nightly ${report.nightly?.id}).
+    `# sourced: P = release runner params for hbots ${report.version} (${report.candidateOnly ? `candidate of ${report.branch}` : `daily upstream sync to nightly ${report.nightly?.id}`}).
 # Written by the daily sync (run ${STAMP}). NOTIFY_THREAD is set only when Harout gives the ship OK.
 S=${S}
 REL=$(tr -d '[:space:]' < "$S/RELEASE"); MAIN_SHA=$(tr -d '[:space:]' < "$S/MAIN_SHA"); ROLLBACK=$(tr -d '[:space:]' < "$S/ROLLBACK")
