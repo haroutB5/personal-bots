@@ -58,7 +58,15 @@ import {
   KEYBINDING_GUARD_FILE,
   KEYBINDING_GUARD_MARKER,
 } from "./lib/phoneCompat.mjs";
-import { classifyConflicts, MECHANICAL, tierCounts } from "./lib/conflicts.mjs";
+import {
+  agentTierFiles,
+  classifyConflicts,
+  MECHANICAL,
+  readMergeRules,
+  resolveScripted,
+  scriptTierFiles,
+  tierCounts,
+} from "./lib/conflicts.mjs";
 import { readDecisionLog, sortDecisions } from "./lib/decisions.mjs";
 import { carriedEvidence } from "./lib/notes.mjs";
 import { emulatorVerdict, failedGates, failureExcerpt, hookErrors } from "./lib/gateFailures.mjs";
@@ -421,11 +429,21 @@ function analyse() {
   const lines = mt.stdout.split("\n").filter(Boolean);
   report.mergeTree = lines[0];
   const conflicted = mt.code === 0 ? [] : lines.slice(1);
+  // Exact-path merge rules, read at our base like the rest of held-upstream.json:
+  // a rule only applies once the change it depends on is on the base.
+  const mergeRules = readMergeRules(
+    showFile(WT, baseSha, "scripts/personal/sync/held-upstream.json"),
+  );
+  if (mergeRules.invalid.length)
+    log(
+      `ignored ${mergeRules.invalid.length} malformed merge rule(s): ${JSON.stringify(mergeRules.invalid).slice(0, 500)}`,
+    );
   const classified = classifyConflicts(WT, {
     base: mergeBase,
     ours: baseSha,
     theirs: tag,
     paths: conflicted,
+    rules: mergeRules.rules,
   });
   report.conflicts = { total: conflicted.length, tiers: tierCounts(classified), files: classified };
   NodeFS.writeFileSync(
@@ -694,9 +712,7 @@ function decide() {
 
   const tiers = report.conflicts.tiers;
   const personal = report.conflicts.files.filter((c) => c.tier === "personal");
-  const agentFiles = report.conflicts.files.filter(
-    (c) => c.tier === "agent" || c.tier === "rename",
-  );
+  const agentFiles = agentTierFiles(report.conflicts.files);
   const conflictStops = [];
   if (personal.length) conflictStops.push(`${personal.length} conflict(s) in personal code`);
   if (report.commits > C.maxCommits)
@@ -865,12 +881,12 @@ function merge() {
       git(WT, ["add", p]);
     }
   }
-  const take = report.conflicts.files.filter((c) => c.tier === "take-upstream").map((c) => c.path);
-  for (const p of take) {
-    git(WT, ["checkout", "--theirs", "--", p]);
-    git(WT, ["add", p]);
-  }
-  if (take.length) log(`took upstream's side for ${take.length} file(s) with no line of ours`);
+  // take-upstream and merge-rule tiers: upstream's file, or a delete.
+  const scripted = scriptTierFiles(report.conflicts.files);
+  for (const r of resolveScripted(WT, tag, scripted))
+    log(`${r.tier} ${r.action}: ${r.path} (${r.reason})`);
+  if (scripted.length)
+    log(`resolved ${scripted.length} file(s) by script (take-upstream and merge rules)`);
   const rest = unmerged().filter((p) => !MECHANICAL.has(p));
   if (rest.length) {
     const verdict = resolveAgent(
@@ -908,6 +924,15 @@ function merge() {
   });
   if (gen.code !== 0) abortMerge(branch, "route tree regeneration failed");
   git(WT, ["add", "pnpm-lock.yaml", "apps/web/src/routeTree.gen.ts"]);
+  // A rule's follow-up script (for example regenerating a measured budget file), after install.
+  for (const c of scripted.filter((x) => x.followUp)) {
+    const r = runLogged(C.node, [c.followUp], {
+      logFile: NodePath.join(RUN_DIR, `then-${NodePath.basename(c.path)}.log`),
+    });
+    log(`merge rule follow-up ${c.followUp} for ${c.path}: exit ${r.code}`);
+    if (r.code !== 0) abortMerge(branch, `merge rule follow-up ${c.followUp} failed for ${c.path}`);
+    git(WT, ["add", c.path]);
+  }
   const body = [
     `Daily upstream sync (scripts/personal/linux/hbots-upstream-sync, run ${STAMP}).`,
     `${report.commits} upstream commits; ${report.conflicts.total} conflicted paths: ${JSON.stringify(report.conflicts.tiers)}.`,

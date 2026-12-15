@@ -3,9 +3,9 @@ import { describe, it } from "@effect/vitest";
 import { PersonalTaskId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
-import { personalTaskMessageContext } from "../../../personal/tasks/taskShared.ts";
-import type { PersonalTurnContextShape } from "../../../personal/turnContext/PersonalTurnContext.ts";
-import { Provider, Story, Thread } from "../Story.ts";
+import { personalTaskMessageContext } from "../tasks/taskShared.ts";
+import type { PersonalTurnContextShape } from "../turnContext/PersonalTurnContext.ts";
+import { Provider, Story, Thread } from "../../orchestration-v2/story/Story.ts";
 
 const personalTurnContext: PersonalTurnContextShape = {
   sessionInstructions: () => Effect.succeedSome("BOT PERSONA"),

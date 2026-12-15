@@ -234,7 +234,7 @@ function tempRepo() {
 }
 
 NodeTest.test(
-  "conflict tiers: take-upstream only when no line of ours is lost; personal and renames stop",
+  "conflict tiers: take-upstream only when no line of ours is lost; personal stops; renames count from the old name",
   () => {
     const { dir, g } = tempRepo();
     const write = (p, s) => {
@@ -276,7 +276,10 @@ NodeTest.test(
     // a.ts: our "two (ours)" is not in upstream's copy, so a line would be lost.
     NodeAssert.equal(tiers["a.ts"].tier, "agent");
     NodeAssert.equal(tiers["b.ts"].tier, "agent");
-    NodeAssert.equal(tiers["new.ts"].tier, "rename");
+    // Upstream renamed old.ts; our "ours" line is counted from the old name.
+    NodeAssert.equal(tiers["new.ts"].tier, "agent");
+    NodeAssert.equal(tiers["new.ts"].own, 1);
+    NodeAssert.equal(tiers["new.ts"].from, "old.ts");
     NodeAssert.equal(tiers["apps/server/src/personal/p.ts"].tier, "personal");
     NodeAssert.equal(tiers["pnpm-lock.yaml"].tier, "mechanical");
     NodeFS.rmSync(dir, { recursive: true, force: true });

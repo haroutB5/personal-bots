@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Measures the two server-tests gate shards with vitest's JSON reporter and
-// merges the per-file durations into shardWeights.json. Run it through
+// merges the per-file durations into shardWeights.personal.json (the timings that differ
+// from upstream's shardWeights.json, which stays upstream's file). Run it through
 // tools/heavy-job.sh; it starts both shard processes at once, like the gate.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -17,7 +18,8 @@ const { values } = NodeUtil.parseArgs({
 });
 const repoRoot = values.repo ? NodePath.resolve(values.repo) : NodePath.resolve(process.cwd());
 const gatesFile = NodePath.join(repoRoot, "scripts/personal/node/gates-linux.json");
-const weightsFile = NodePath.join(repoRoot, "apps/server/src/testUtils/shardWeights.json");
+const upstreamWeightsFile = NodePath.join(repoRoot, "apps/server/src/testUtils/shardWeights.json");
+const weightsFile = NodePath.join(repoRoot, "apps/server/src/testUtils/shardWeights.personal.json");
 const serverDir = NodePath.join(repoRoot, "apps/server");
 const gate = JSON.parse(NodeFS.readFileSync(gatesFile, "utf8")).find(
   (entry) => entry.id === "server-tests",
@@ -63,7 +65,10 @@ const runLane = (commands, index) =>
   });
 
 const lanes = await Promise.all(gate.concurrent.map((commands, index) => runLane(commands, index)));
-const exists = JSON.parse(NodeFS.readFileSync(weightsFile, "utf8"));
+const upstream = JSON.parse(NodeFS.readFileSync(upstreamWeightsFile, "utf8"));
+const exists = NodeFS.existsSync(weightsFile)
+  ? JSON.parse(NodeFS.readFileSync(weightsFile, "utf8"))
+  : {};
 const weights = { ...exists };
 const measured = [];
 for (const lane of lanes) {
@@ -77,7 +82,8 @@ for (const lane of lanes) {
     const key = NodePath.relative(serverDir, file.name).replaceAll("\\", "/");
     const seconds = Math.round((file.endTime - file.startTime) / 100) / 10;
     measured.push(key);
-    if (seconds >= MIN_RECORDED_SECONDS) weights[key] = seconds;
+    // Only what differs from upstream's recorded value; an unrecorded file uses the default.
+    if (seconds >= MIN_RECORDED_SECONDS && upstream[key] !== seconds) weights[key] = seconds;
     else delete weights[key];
   }
 }

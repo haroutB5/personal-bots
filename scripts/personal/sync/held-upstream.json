@@ -115,5 +115,39 @@
       "decidedOn": "2026-12-15",
       "decision": "Take upstream 8a6dda0df6c: revert the per-account usage page to pooled usage. Keep the fork's reset credit flow (held item claude-reset-credit-options stays held)."
     }
+  ],
+  "$mergeRulesComment": "Exact-path merge rules for the daily upstream sync (lib/conflicts.mjs, tier rule), read at the base like the rest of this file. take-upstream takes upstream's file, keep-our-delete and accept-upstream-delete resolve a delete; followUp names a follow-up script under scripts/personal/sync/ run after pnpm install. Never a glob.",
+  "mergeRules": [
+    {
+      "path": "apps/server/src/testUtils/shardWeights.json",
+      "action": "take-upstream",
+      "why": "Upstream's measured shard timings. Ours live in shardWeights.personal.json, which weightedShardSequencer.ts merges over it (phase 3 step 1)."
+    },
+    {
+      "path": "apps/server/src/provider/agentContextBudget.json",
+      "action": "take-upstream",
+      "followUp": "scripts/personal/sync/regen-agent-context-budget.mjs",
+      "why": "A measurement, not a choice: after the merge neither side's value is right, so the follow-up script sets what AgentContextBudget.test.ts measures and re-runs the test."
+    },
+    {
+      "path": "oxlint-plugin-t3code/legacy-mock-soup-allowlist.json",
+      "action": "take-upstream",
+      "why": "Upstream's ratchet list. Our tests are exempt through the personal override in vite.config.ts, so we keep no entry in this file."
+    },
+    {
+      "path": "apps/server/src/device/DeviceHubProxy.stream.test.ts",
+      "action": "take-upstream",
+      "why": "Our only change was a SessionStore stub; upstream's copy (from nightly 20261215.6253) builds the real SessionStore itself."
+    },
+    {
+      "path": "apps/server/src/persistence/reconcileV2PreviewMigration.test.ts",
+      "action": "keep-our-delete",
+      "why": "The V2 preview reconciler lost its caller in the V2 port, so its file and test were deleted (3a3668074c4)."
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/FoundationPersistence.test.ts",
+      "action": "accept-upstream-delete",
+      "why": "Upstream moved these cases into EventSink.test.ts. Our change was the sqlite-writer-worker hold's atomicBatches assertion; while that hold stands, EventSink.test.ts fails until the same assertion is applied there, so nothing is lost silently."
+    }
   ]
 }

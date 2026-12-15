@@ -136,8 +136,6 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptTextDeltas: true,
   acceptCompactItemBodies: true,
   acceptPrunedOffWindowMessages: true,
-  // Measured with streamed text (the heavier path, and the waits below read streamed rows);
-  // the phone's default leaves the streamed copies out (SettledTextOnly.test.ts).
   settledTextOnly: false,
 } satisfies Required<Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence">>;
 type ShellResumeField = "afterSequence" | "httpSnapshotFallback" | "knownProjectIdentities";

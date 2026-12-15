@@ -295,7 +295,7 @@ try {
   const notRunNow=(p)=>p.plan.mode==='skip'||p.plan.mode==='deferred';
   const skipped=new Map(plan.filter(notRunNow).map(p=>[p.def.id,{id:p.def.id,kind:p.def.kind,title:p.def.title??p.def.id,cwd:p.def.cwd??'.',mode:p.plan.mode,...(p.plan.mode==='deferred'?{deferredMode:p.plan.deferredMode}:{}),reason:p.plan.reason,baseSha:scope.baseSha,changedPaths:scope.changedPaths,seconds:0,commands:[]}]));
   const toRun=plan.filter(p=>!notRunNow(p));
-  const weights=readJson(path.join(v.repo,'apps/server/src/testUtils/shardWeights.json'))??{};
+  const weights={...(readJson(path.join(v.repo,'apps/server/src/testUtils/shardWeights.json'))??{}),...(readJson(path.join(v.repo,'apps/server/src/testUtils/shardWeights.personal.json'))??{})};
   const isolated=isolatedOf(v.repo);
 
   // Jobs per gate. A job is a command list run in order; the gate's jobs run in parallel.

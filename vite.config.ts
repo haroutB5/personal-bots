@@ -1088,6 +1088,12 @@ const config = defineConfig({
         return { files: [file], rules: { "t3code/no-manual-effect-runtime-in-tests": rule } };
       }),
       {
+        // personal-bots fork: our own tests stay off upstream's mock-soup allowlist file
+        // (it conflicted on every ratchet); the personal tree predates the rule.
+        files: ["apps/server/src/personal/**/*.{test,story}.ts"],
+        rules: { "t3code/no-mock-soup-in-tests": "off" },
+      },
+      {
         // personal-bots fork: the Bots app skins the shared overlays with its own
         // `--personal-*` tokens and iOS px scale. Allow exactly that vocabulary;
         // raw colours, unknown classes, runtime classNames and other restyles stay
