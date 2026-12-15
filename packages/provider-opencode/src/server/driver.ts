@@ -2,7 +2,9 @@ import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/sna
 import {
   ProviderDriverKind,
   settingsSecretLiteral,
+  type ModelSelection,
   type ServerProviderModel,
+  type TextGenerationError,
 } from "@t3tools/contracts";
 import { OpenCodeSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
@@ -35,7 +37,10 @@ import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as OpenCodeAdapterV2 from "./adapter.ts";
 import * as OpenCode2AdapterV2 from "./v2/adapter.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import type {
+  ProviderStructuredGeneration,
+  ProviderTextGeneration,
+} from "@t3tools/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
 import { withUsageAccess } from "@t3tools/provider-core/server/usageLimits";
@@ -210,11 +215,25 @@ function selectOpenCodeRuntimeAdapter(input: {
   };
 }
 
-function selectOpenCodeRuntimeTextGeneration(
+export function selectOpenCodeRuntimeTextGeneration(
   resolve: Effect.Effect<ProbedOpenCode, OpenCodeRuntime.OpenCodeRuntimeError>,
-  v1: ProviderTextGeneration,
-  v2: ProviderTextGeneration,
-): ProviderTextGeneration {
+  v1: ProviderTextGeneration & ProviderStructuredGeneration,
+  v2: ProviderTextGeneration & ProviderStructuredGeneration,
+): ProviderTextGeneration & ProviderStructuredGeneration {
+  const v1Structured = v1.generateStructured;
+  const v2Structured = v2.generateStructured;
+  const routeStructured =
+    v1Structured === undefined || v2Structured === undefined
+      ? undefined
+      : <S extends Schema.Top>(input: {
+          readonly prompt: string;
+          readonly outputSchema: S;
+          readonly modelSelection: ModelSelection;
+        }): Effect.Effect<S["Type"], TextGenerationError, S["DecodingServices"]> =>
+          byOpenCodeRuntime(resolve, {
+            v1: v1Structured(input),
+            v2: v2Structured(input),
+          });
   return {
     generateCommitMessage: (input) =>
       byOpenCodeRuntime(resolve, {
@@ -246,6 +265,7 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.generateTranscriptionPostProcessing(input),
         v2: v2.generateTranscriptionPostProcessing(input),
       }),
+    ...(routeStructured === undefined ? {} : { generateStructured: routeStructured }),
   };
 }
 

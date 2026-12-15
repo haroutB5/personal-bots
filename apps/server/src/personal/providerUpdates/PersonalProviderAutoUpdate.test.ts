@@ -1,4 +1,3 @@
-// @effect-diagnostics preferSchemaOverJson:off - the stored record is asserted verbatim.
 import {
   ProviderDriverKind,
   ProviderInstanceId,
@@ -98,6 +97,8 @@ const makeHarness = (meta = new Map<string, string>()) => {
     duringSmoke: undefined as (() => void) | undefined,
     smokeFailure: null as string | null,
     smokeTestAvailable: true,
+    /** Makes starting the test crash, as when the runtime refuses to begin it. */
+    crashSmokeTest: false,
     bots: [bot],
     updates: [] as Array<{ readonly targetVersion?: string; readonly rollback: boolean }>,
     autoUpdates: [] as Array<unknown>,
@@ -117,6 +118,9 @@ const makeHarness = (meta = new Map<string, string>()) => {
     refreshInstance: () => Effect.sync(() => state.providers),
     setSmokeCheck: (instanceId, smokeCheck) =>
       Effect.sync(() => {
+        if (state.crashSmokeTest && smokeCheck?.status === "checking") {
+          throw new Error("the test message could not start");
+        }
         state.projections.push(smokeCheck);
         state.providers = state.providers.map((provider) => {
           if (provider.instanceId !== instanceId) return provider;
@@ -352,6 +356,36 @@ it.effect("never retries a version that failed and was rolled back", () =>
   }).pipe(Effect.scoped),
 );
 
+it.effect("retries a release an older build rolled back when no test could run", () =>
+  Effect.gen(function* () {
+    const meta = new Map([
+      [
+        autoUpdateMetaKey(CLAUDE),
+        JSON.stringify({
+          status: "rolled_back",
+          fromVersion: "2.1.310",
+          toVersion: "2.1.317",
+          message: "2.1.317 failed the test: The test message could not run. Went back to 2.1.310.",
+          attemptedAt: "1970-01-01T00:00:00.000Z",
+          finishedAt: "1970-01-01T00:00:01.000Z",
+        }),
+      ],
+    ]);
+    const { state, deps } = makeHarness(meta);
+    const service = yield* makeWith(deps);
+    yield* TestClock.adjust("25 hours");
+
+    yield* service.autoUpdatePass;
+
+    assert.deepEqual(state.updates, [{ rollback: false }]);
+    assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+    assert.equal(state.providers[0]?.version, "2.1.317");
+    assert.equal(state.providers[0]?.autoUpdate?.status, "updated");
+    assert.equal(state.providers[0]?.autoUpdate?.message, "Updated automatically.");
+    assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updated"');
+  }).pipe(Effect.scoped),
+);
+
 it.effect("records why a provider cannot update itself instead of updating it", () =>
   Effect.gen(function* () {
     const { state, deps } = makeHarness();
@@ -380,22 +414,83 @@ it.effect("records why a provider cannot update itself instead of updating it", 
   }).pipe(Effect.scoped),
 );
 
-it.effect("rolls back with a recorded reason even when no test can run", () =>
-  Effect.gen(function* () {
-    const { state, deps } = makeHarness();
-    state.smokeTestAvailable = false;
-    const service = yield* makeWith(deps);
+it.effect(
+  "a provider with no test message finishes the update without a test instead of waiting to retry",
+  () =>
+    Effect.gen(function* () {
+      const { state, deps } = makeHarness();
+      state.smokeTestAvailable = false;
+      const service = yield* makeWith(deps);
 
-    yield* service.autoUpdatePass;
+      yield* service.autoUpdatePass;
 
-    assert.deepEqual(state.updates, [
-      { rollback: false },
-      { targetVersion: "2.1.310", rollback: true },
-    ]);
-    assert.equal(state.providers[0]?.version, "2.1.310");
-    assert.equal(state.providers[0]?.autoUpdate?.status, "rolled_back");
-    assert.include(state.providers[0]?.autoUpdate?.message ?? "", "could not run");
-  }).pipe(Effect.scoped),
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.equal(state.providers[0]?.version, "2.1.317");
+      assert.deepEqual(state.smokeModels, []);
+      assert.deepEqual(state.pushes, []);
+      assert.equal(state.providers[0]?.smokeCheck, undefined);
+      assert.equal(state.providers[0]?.autoUpdate?.status, "updated");
+      assert.equal(
+        state.providers[0]?.autoUpdate?.message,
+        "Updated automatically. Not tested: this provider has no test message.",
+      );
+      const persisted = state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "";
+      assert.include(persisted, '"status":"updated"');
+      assert.include(persisted, '"toVersion":"2.1.317"');
+      assert.notInclude(persisted, '"status":"updating"');
+
+      // No retry loop: later passes neither test nor roll back the update.
+      yield* service.autoUpdatePass;
+      assert.equal(state.updates.length, 1);
+      assert.equal(
+        state.providers[0]?.autoUpdate?.message,
+        "Updated automatically. Not tested: this provider has no test message.",
+      );
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "a test that cannot start keeps the installed update, never rolls back or blacklists it, and tests it later",
+  () =>
+    Effect.gen(function* () {
+      const { state, deps } = makeHarness();
+      // 10 Dec: OpenCode installed its update but no test message could start.
+      // That is not a failed test and must not undo the update.
+      state.crashSmokeTest = true;
+      const service = yield* makeWith(deps);
+
+      yield* service.autoUpdatePass;
+
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.equal(state.providers[0]?.version, "2.1.317");
+      assert.deepEqual(state.smokeModels, []);
+      assert.deepEqual(state.pushes, []);
+      assert.equal(state.providers[0]?.smokeCheck, undefined);
+      const waiting = state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "";
+      assert.include(waiting, '"status":"updating"');
+      assert.include(waiting, '"toVersion":"2.1.317"');
+      assert.equal(state.providers[0]?.autoUpdate?.status, "updating");
+      assert.include(state.providers[0]?.autoUpdate?.message ?? "", "could not run");
+
+      // Still unable to start on the next check (which finishes the
+      // interrupted update): the update stays, with no rollback or alert.
+      yield* service.autoUpdatePass;
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.equal(state.providers[0]?.version, "2.1.317");
+      assert.deepEqual(state.smokeModels, []);
+      assert.deepEqual(state.pushes, []);
+      assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updating"');
+
+      // Once a test can start, it tests the installed version and finishes.
+      state.crashSmokeTest = false;
+      yield* service.autoUpdatePass;
+      assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
+      assert.deepEqual(state.updates, [{ rollback: false }]);
+      assert.equal(state.providers[0]?.version, "2.1.317");
+      assert.equal(state.providers[0]?.autoUpdate?.status, "updated");
+      assert.equal(state.providers[0]?.autoUpdate?.message, "Updated automatically.");
+      assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updated"');
+    }).pipe(Effect.scoped),
 );
 
 it.effect("does not update a version that already failed its test", () =>
@@ -463,6 +558,41 @@ it.effect("finishes an update a restart interrupted", () =>
     assert.deepEqual(state.smokeModels, ["claude-opus-5"]);
     assert.equal(state.providers[0]?.autoUpdate?.status, "updated");
   }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "finishes an interrupted update without a test when the provider has no test message",
+  () =>
+    Effect.gen(function* () {
+      const meta = new Map<string, string>([
+        [
+          autoUpdateMetaKey(CLAUDE),
+          JSON.stringify({
+            status: "updating",
+            fromVersion: "2.1.310",
+            toVersion: "2.1.317",
+            message: "Updating to 2.1.317.",
+            attemptedAt: "1970-01-01T00:00:00.000Z",
+            finishedAt: null,
+          }),
+        ],
+      ]);
+      const { state, deps } = makeHarness(meta);
+      state.providers = [claude("2.1.317", "2.1.317")];
+      state.smokeTestAvailable = false;
+      const service = yield* makeWith(deps);
+
+      yield* service.autoUpdatePass;
+
+      assert.deepEqual(state.updates, []);
+      assert.deepEqual(state.smokeModels, []);
+      assert.equal(state.providers[0]?.autoUpdate?.status, "updated");
+      assert.equal(
+        state.providers[0]?.autoUpdate?.message,
+        "Updated automatically. Not tested: this provider has no test message.",
+      );
+      assert.include(state.meta.get(autoUpdateMetaKey(CLAUDE)) ?? "", '"status":"updated"');
+    }).pipe(Effect.scoped),
 );
 
 // hbots 1.67.93: a sign-in wins over an update, and the test uses the updated account.

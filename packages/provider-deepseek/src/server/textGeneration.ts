@@ -7,7 +7,10 @@ import type { ModelSelection } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import type { ProviderCatalog } from "@t3tools/provider-core/server/ModelCatalog";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import type {
+  ProviderStructuredGeneration,
+  ProviderTextGeneration,
+} from "@t3tools/provider-core/server/textGeneration";
 
 import type { DeepSeekSettings } from "../settings.ts";
 import { deepSeekClaudeSettings } from "./adapter.ts";
@@ -30,7 +33,7 @@ export type DeepSeekTextGenerationFactory = (input: {
   readonly settings: ReturnType<typeof deepSeekClaudeSettings>;
   readonly environment: NodeJS.ProcessEnv;
   readonly providerCatalog: Effect.Effect<ProviderCatalog | undefined>;
-}) => Effect.Effect<ProviderTextGeneration, never, never>;
+}) => Effect.Effect<ProviderTextGeneration & ProviderStructuredGeneration, never, never>;
 
 export const makeDeepSeekTextGeneration = Effect.fn("makeDeepSeekTextGeneration")(function* (
   createBase: DeepSeekTextGenerationFactory,
@@ -71,6 +74,15 @@ export const makeDeepSeekTextGeneration = Effect.fn("makeDeepSeekTextGeneration"
     });
   const generateTranscriptionPostProcessing: ProviderTextGeneration["generateTranscriptionPostProcessing"] =
     (input) => inner.generateTranscriptionPostProcessing(input);
+  const baseStructured = inner.generateStructured;
+  const generateStructured: ProviderStructuredGeneration["generateStructured"] =
+    baseStructured === undefined
+      ? undefined
+      : (input) =>
+          baseStructured({
+            ...input,
+            modelSelection: withLowEffortWhenAbsent(input.modelSelection),
+          });
 
   return {
     generateCommitMessage,
@@ -79,5 +91,6 @@ export const makeDeepSeekTextGeneration = Effect.fn("makeDeepSeekTextGeneration"
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
-  } satisfies ProviderTextGeneration;
+    ...(generateStructured === undefined ? {} : { generateStructured }),
+  } satisfies ProviderTextGeneration & ProviderStructuredGeneration;
 });
