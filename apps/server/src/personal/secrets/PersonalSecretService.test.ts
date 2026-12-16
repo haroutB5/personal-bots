@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - the boundary test runs a real shell and a real local HTTPS server.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttps from "node:https";
@@ -52,7 +51,7 @@ import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
 import { PersonalToolkitHandlersLive } from "../../mcp/toolkits/personal/handlers.ts";
 import { PersonalToolkit } from "../../mcp/toolkits/personal/tools.ts";
 import { makeEventNdjsonLogStore } from "../../provider/EventNdjsonLogger.ts";
-import { makeProviderEventSecretFilter } from "../../provider/secretEventRedaction.ts";
+import { makeProviderEventSecretFilter } from "./providerEventRedaction.ts";
 import { PersonalMemoryService } from "../memory/PersonalMemoryService.ts";
 import { PersonalBrowser } from "../browser/PersonalBrowser.ts";
 import { PersonalRoutineService } from "../routines/PersonalRoutineService.ts";

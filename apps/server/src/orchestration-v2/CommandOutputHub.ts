@@ -24,7 +24,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { secretRedactor, type SecretStream } from "../personal/secrets/secretRedaction.ts";
+import { redactCommandOutput } from "../personal/secrets/commandOutputRedaction.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -121,8 +121,6 @@ export const make = Effect.gen(function* () {
   const tails = new Map<string, TerminalOutputScreenState>();
   const finished = new Map<string, TerminalOutputScreenState>();
   const subscribers = new Map<string, Set<Subscriber>>();
-  // One carry per live command, so a key split across chunks never reaches a viewer.
-  const secretStreams = new Map<string, SecretStream>();
 
   const wakeAll = (key: string, chunk: string, replace = false) =>
     Effect.forEach(
@@ -145,10 +143,14 @@ export const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const appendText = (key: string, chunk: string, replace: boolean) =>
+  const append: CommandOutputHubShape["append"] = ({ chunk, replace, ...target }) =>
     Effect.suspend(() => {
+      if (chunk.length === 0) return Effect.void;
+      const key = commandKey(target);
       const tail = appendTerminalOutputScreen(
-        replace ? EMPTY_TERMINAL_OUTPUT_SCREEN : (tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN),
+        replace === true
+          ? EMPTY_TERMINAL_OUTPUT_SCREEN
+          : (tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN),
         chunk,
       );
       setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
@@ -158,37 +160,16 @@ export const make = Effect.gen(function* () {
           subscriber.pendingAppend = "";
         }
       });
-      return wakeAll(key, chunk, replace);
-    });
-
-  const append: CommandOutputHubShape["append"] = ({ chunk, replace, ...target }) =>
-    Effect.suspend(() => {
-      if (chunk.length === 0) return Effect.void;
-      const key = commandKey(target);
-      // A replace restates the whole screen, so a key carried from earlier chunks is stale.
-      const stream =
-        (replace === true ? undefined : secretStreams.get(key)) ?? secretRedactor.stream();
-      const safe = stream.push(chunk);
-      if (stream.holding()) secretStreams.set(key, stream);
-      else secretStreams.delete(key);
-      return safe.length === 0 ? Effect.void : appendText(key, safe, replace === true);
+      return wakeAll(key, chunk, replace === true);
     });
 
   const finish: CommandOutputHubShape["finish"] = (target) =>
-    Effect.suspend(() => {
+    Effect.sync(() => {
       const key = commandKey(target);
-      const held = secretStreams.get(key)?.flush() ?? "";
-      secretStreams.delete(key);
-      return (held.length === 0 ? Effect.void : appendText(key, held, false)).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            const tail = tails.get(key);
-            if (tail === undefined) return;
-            tails.delete(key);
-            setBounded(finished, key, tail, MAX_FINISHED_COMMANDS);
-          }),
-        ),
-      );
+      const tail = tails.get(key);
+      if (tail === undefined) return;
+      tails.delete(key);
+      setBounded(finished, key, tail, MAX_FINISHED_COMMANDS);
     });
 
   const subscribe: CommandOutputHubShape["subscribe"] = (target) =>
@@ -346,7 +327,7 @@ export const make = Effect.gen(function* () {
       return tail === undefined ? item : { ...item, output: formatTerminalOutput(tail).text };
     });
 
-  return CommandOutputHub.of({ append, finish, subscribe, withLiveOutput });
+  return CommandOutputHub.of(redactCommandOutput({ append, finish, subscribe, withLiveOutput }));
 });
 
 export const layer: Layer.Layer<

@@ -28,6 +28,10 @@ import {
   ProjectionStoreV2,
   type ProjectionStoreV2Shape,
 } from "../../orchestration-v2/ProjectionStore.ts";
+import {
+  makePersonalProviderLaunchHooks,
+  ProviderLaunchHooks,
+} from "../providerHooks/ProviderLaunchHooks.ts";
 import * as PersonalBotRepository from "../PersonalBotRepository.ts";
 import { personalBotSystemInstructions } from "../personalBotInstructions.ts";
 import { isPersonalTaskMessageId } from "../personalThreadTitles.ts";
@@ -358,4 +362,16 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(PersonalTurnContext, make);
+/** The turn context, and the provider launch hooks built over it (read by upstream's provider services). */
+export const layer = Layer.effectContext(
+  Effect.gen(function* () {
+    const turnContext = yield* make;
+    const projectionStore = yield* ProjectionStoreV2;
+    return Context.make(PersonalTurnContext, turnContext).pipe(
+      Context.add(
+        ProviderLaunchHooks,
+        makePersonalProviderLaunchHooks({ turnContext, projectionStore }),
+      ),
+    );
+  }),
+);

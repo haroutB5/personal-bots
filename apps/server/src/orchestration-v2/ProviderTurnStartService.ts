@@ -68,13 +68,7 @@ import {
 } from "./BackgroundCompaction.ts";
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
-import { PersonalTurnContext } from "../personal/turnContext/PersonalTurnContext.ts";
-import {
-  buildChatHandoff,
-  HANDOFF_INPUT_MARGIN_CHARS,
-  isFreshTaskTurn,
-  TASK_FRESH_HANDOFF_CHARS,
-} from "../personal/sessionHandoff.ts";
+import { ProviderLaunchHooks } from "../personal/providerHooks/ProviderLaunchHooks.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
 import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
@@ -487,7 +481,7 @@ export const layer: Layer.Layer<
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
-    const personalTurnContext = yield* Effect.serviceOption(PersonalTurnContext);
+    const launchHooks = yield* ProviderLaunchHooks;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree(
       worktreeRestore.markSetupPending,
@@ -1520,35 +1514,14 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
-      const systemInstructions = Option.isSome(personalTurnContext)
-        ? Option.getOrUndefined(
-            yield* personalTurnContext.value.sessionInstructions(projection.thread.id),
-          )
-        : undefined;
-      const personalSession = Option.isSome(personalTurnContext)
-        ? yield* personalTurnContext.value.sessionPersonal(projection.thread.id)
-        : undefined;
+      const sessionLaunch = yield* launchHooks.sessionLaunch(projection.thread.id);
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
           providerSessionId,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
-          ...(systemInstructions === undefined ? {} : { systemInstructions }),
-          ...(personalSession?.personalBot === true
-            ? {
-                personal: {
-                  personalBot: true,
-                  ...(personalSession.personalBotId === undefined
-                    ? {}
-                    : { personalBotId: personalSession.personalBotId }),
-                  personalTaskChat: personalSession.personalTaskChat,
-                  ...(personalSession.secretEnvironment === undefined
-                    ? {}
-                    : { secretEnvironment: personalSession.secretEnvironment }),
-                },
-              }
-            : {}),
+          ...sessionLaunch,
           expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
           ...(existingSessionProjection === undefined
             ? {}
@@ -1782,72 +1755,14 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const personalTurn = Option.isSome(personalTurnContext)
-        ? yield* personalTurnContext.value.prepareTurn({
-            threadId: projection.thread.id,
-            messageId: message.id,
-            text: message.text,
-            context: message.context,
-            freshSession: run.freshContext === true,
-            activeSession:
-              existingSessionProjection === undefined
-                ? undefined
-                : {
-                    provider: existingSessionProjection.driver,
-                    providerInstanceId: existingSessionProjection.providerInstanceId,
-                    createdAt: existingSessionProjection.createdAt,
-                  },
-          })
-        : undefined;
-      // A task reopen starts a fresh session whose turn text carries the work
-      // record. The chat tail goes in front of it, sized to the room the turn
-      // input leaves, so the bot still knows what was just discussed.
-      const personalHandoff =
-        run.freshContext === true && isFreshTaskTurn(message.context)
-          ? yield* Effect.gen(function* () {
-              const { messages, runs } = yield* projectionStore.getThreadRecords(
-                projection.thread.id,
-                ["messages", "runs"],
-              );
-              const rolledBack = new Set(
-                runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
-              );
-              const history = messages
-                .filter(
-                  (candidate) =>
-                    !candidate.streaming &&
-                    (candidate.runId === null || !rolledBack.has(candidate.runId)),
-                )
-                .map((candidate) => ({
-                  id: candidate.id,
-                  role: candidate.role,
-                  text: candidate.text,
-                  attachments: candidate.attachments,
-                }));
-              const maxChars = Math.min(
-                TASK_FRESH_HANDOFF_CHARS,
-                PROVIDER_SEND_TURN_MAX_INPUT_CHARS -
-                  (personalTurn?.text.length ?? message.text.length) -
-                  (personalTurn?.extraContext?.length ?? 0) -
-                  HANDOFF_INPUT_MARGIN_CHARS,
-              );
-              return buildChatHandoff({
-                messages: history,
-                currentMessageId: message.id,
-                maxChars,
-              });
-            }).pipe(
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("provider turn start could not carry the task chat over", {
-                      threadId: projection.thread.id,
-                      runId: run.id,
-                      cause: Cause.pretty(cause),
-                    }).pipe(Effect.as(undefined)),
-              ),
-            )
-          : undefined;
+      const launchTurn = yield* launchHooks.prepareTurn({
+        threadId: projection.thread.id,
+        runId: run.id,
+        message,
+        freshContext: run.freshContext === true,
+        existingSession: existingSessionProjection,
+        maxInputChars: PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+      });
       const slashCommand = isSlashCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||
@@ -1857,11 +1772,7 @@ export const layer: Layer.Layer<
       const { promptText, promptAttachments, carriedSteerMessageIds } = yield* restartSteerPrompt({
         attempt,
         attempts: projection.attempts,
-        // The personal layer may rewrite the prompt text of the message this run answers.
-        providerMessage:
-          personalTurn === undefined || providerMessage.id !== message.id
-            ? providerMessage
-            : { ...providerMessage, text: personalTurn.text },
+        providerMessage: launchTurn.rewrite(providerMessage),
         manualResume,
         supportsReceipts: session.supportsRestartSteerReceipts?.() === true,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
@@ -3231,13 +3142,7 @@ export const layer: Layer.Layer<
             ),
             ...(pendingSideChatHandoff === undefined ? [] : [pendingSideChatHandoff]),
           ];
-          const context = [
-            delivery.context,
-            sideChatContext,
-            turnContext,
-            personalHandoff ?? "",
-            personalTurn?.extraContext ?? "",
-          ]
+          const context = [delivery.context, sideChatContext, turnContext, launchTurn.context]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -3305,17 +3210,7 @@ export const layer: Layer.Layer<
           yield* inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
-              if (!compact && personalTurn !== undefined) {
-                yield* personalTurn.onSent("full").pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning("personal turn delivery bookkeeping failed", {
-                      threadId: projection.thread.id,
-                      runId: run.id,
-                      cause,
-                    }),
-                  ),
-                );
-              }
+              if (!compact) yield* launchTurn.onSent;
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(
@@ -3479,12 +3374,8 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      // Personal turn context (memory, call summaries, the task chat tail) is
-      // part of the prompt, so it needs the same wrapper as a handoff.
-      const hasPersonalContext =
-        personalHandoff !== undefined || (personalTurn?.extraContext?.length ?? 0) > 0;
       const deliverySession =
-        carriesPendingContext || hasPersonalContext
+        carriesPendingContext || launchTurn.carriesContext
           ? makeDeliverySession(session, startWithHandoffs)
           : session;
       return runExecution.startRootRun({

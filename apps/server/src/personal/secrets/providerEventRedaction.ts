@@ -5,12 +5,13 @@
  */
 import { isOrchestrationV2WorkActive } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Stream from "effect/Stream";
 
 import {
   secretRedactor as sharedRedactor,
   type SecretRedactor,
   type SecretStream,
-} from "../personal/secrets/secretRedaction.ts";
+} from "./secretRedaction.ts";
 
 type ProviderEvent = ProviderAdapter.ProviderAdapterEvent;
 type DeltaEvent = Extract<ProviderEvent, { readonly type: "command_output.delta" }>;
@@ -91,3 +92,12 @@ export function makeProviderEventSecretFilter(
     holding: () => held.size,
   };
 }
+
+/** Masks a provider event stream, with one filter (and its held tails) per run of the stream. */
+export const redactProviderEvents = <E, R>(
+  events: Stream.Stream<ProviderEvent, E, R>,
+): Stream.Stream<ProviderEvent, E, R> =>
+  Stream.suspend(() => {
+    const filter = makeProviderEventSecretFilter();
+    return events.pipe(Stream.flatMap((event) => Stream.fromIterable(filter.process(event))));
+  });

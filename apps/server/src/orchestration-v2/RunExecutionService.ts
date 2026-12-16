@@ -47,7 +47,8 @@ import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
-import { makeProviderEventSecretFilter } from "../provider/secretEventRedaction.ts";
+import { redactProviderEvents } from "../personal/secrets/providerEventRedaction.ts";
+import { serverLostContinuation } from "../personal/providerHooks/serverLostContinuation.ts";
 import { ThreadViewers } from "./ThreadViewers.ts";
 import { makeTurnUsageCheckpoints } from "./turnUsageCheckpoints.ts";
 import * as EventSink from "./EventSink.ts";
@@ -67,7 +68,6 @@ import {
   makeProviderFailure,
   makeProviderFailureTurnItem,
 } from "@t3tools/provider-core/server/failure";
-import { PROVIDER_SERVER_LOST_REASON } from "@t3tools/shared/orchestrationV2Timeline";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -990,8 +990,6 @@ export const layer: Layer.Layer<
           `command:effect:checkpoint.capture:${input.run.id}`,
         );
         // Every settled run, failed or stopped included, captures a rollback point for the next message; enqueue before later starts on this effect lane.
-        const lostToServer =
-          input.terminal.status === "interrupted" && reason === PROVIDER_SERVER_LOST_REASON;
         const finalization = {
           // Stored usage is never older than this run's snapshot, and a report that arrived
           // after the turn settled may only be in the store.
@@ -1007,20 +1005,7 @@ export const layer: Layer.Layer<
                 scopeId: input.checkpointScope.id,
               },
             },
-            // Lost with its server, not stopped: continue it through the same effect a restart uses.
-            ...(lostToServer
-              ? [
-                  {
-                    id: `effect:restart-continuation:${input.run.id}`,
-                    commandId: CommandId.make(`command:provider-server-lost:${input.run.id}`),
-                    threadId: input.run.threadId,
-                    request: {
-                      type: "provider-runtime.continue" as const,
-                      sourceRunId: input.run.id,
-                    },
-                  },
-                ]
-              : []),
+            ...serverLostContinuation({ run: input.run, status: input.terminal.status, reason }),
           ],
           events: [
             ...cascadedSubagentEvents,
@@ -2271,12 +2256,11 @@ export const layer: Layer.Layer<
           yield* trackChildLifecycle(event, deliveredEvent !== null);
           yield* scheduleIdleFlush;
         });
-        const secretFilter = makeProviderEventSecretFilter();
         const consumeEvents = eventSink
           .consumeProviderEvents(
             // Image reads happen here, before an event can join the shared provider commit.
             eventSubscription.events.pipe(
-              Stream.flatMap((event) => Stream.fromIterable(secretFilter.process(event))),
+              redactProviderEvents,
               Stream.mapEffect(withMessageMediaSizes),
               Stream.merge(Stream.fromQueue(idleFlushTicks), { haltStrategy: "left" }),
             ),

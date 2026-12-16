@@ -1,8 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-import { makeSecretRedactor } from "../personal/secrets/secretRedaction.ts";
-import { makeProviderEventSecretFilter } from "./secretEventRedaction.ts";
+import { makeSecretRedactor } from "./secretRedaction.ts";
+import { makeProviderEventSecretFilter } from "./providerEventRedaction.ts";
 
 type ProviderEvent = ProviderAdapter.ProviderAdapterEvent;
 

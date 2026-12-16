@@ -17,6 +17,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import type * as Scope from "effect/Scope";
 import type * as SqlClient from "effect/sql/SqlClient";
+import type * as Digest from "effect/crypto/Digest";
 import type { MigrationError } from "effect/sql/Migrator";
 import type { SqlError } from "effect/sql/SqlError";
 
@@ -55,7 +56,6 @@ import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartFixtures.ts
 import * as RuntimeLayer from "../src/orchestration-v2/runtimeLayer.ts";
 import * as RuntimePolicy from "../src/orchestration-v2/RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "../src/orchestration-v2/ThreadCommandExecutor.ts";
-import { PersonalTurnContext } from "../src/personal/turnContext/PersonalTurnContext.ts";
 import * as CommandOutputRecorder from "./CommandOutputRecorder.ts";
 import {
   runOrchestratorV2Scenario,
@@ -226,8 +226,8 @@ export interface ProviderReplayLayerOptions {
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
   readonly continuationRequests?: Layer.Layer<never>;
-  /** hbots: the personal layer a bot or task chat turn reads; absent for a plain chat. */
-  readonly personalTurnContext?: PersonalTurnContext["Service"];
+  /** Extra services (hooks and references) every scenario layer sees, over its database. */
+  readonly extraLayer?: Layer.Layer<never, never, SqlClient.SqlClient | Digest.Digest>;
 }
 
 export function runOrchestratorV2ProviderReplayScenario<
@@ -453,9 +453,7 @@ export function layerWithRegistry<Error>(
               ),
             ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
         layerMcpProviderSessions,
-        options.personalTurnContext === undefined
-          ? Layer.empty
-          : Layer.succeed(PersonalTurnContext, options.personalTurnContext),
+        options.extraLayer ?? Layer.empty,
         McpSessionRegistryTestkit.layer,
         layerServerSettings,
         layerServerConfig,

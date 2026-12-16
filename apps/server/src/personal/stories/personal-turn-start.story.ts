@@ -2,9 +2,15 @@
 import { describe, it } from "@effect/vitest";
 import { PersonalTaskId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
 import { personalTaskMessageContext } from "../tasks/taskShared.ts";
 import type { PersonalTurnContextShape } from "../turnContext/PersonalTurnContext.ts";
+import {
+  makePersonalProviderLaunchHooks,
+  ProviderLaunchHooks,
+} from "../providerHooks/ProviderLaunchHooks.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { Provider, Story, Thread } from "../../../testkit/story/Story.ts";
 
 const personalTurnContext: PersonalTurnContextShape = {
@@ -29,13 +35,21 @@ const personalTurnContext: PersonalTurnContextShape = {
     }),
 };
 
+// The personal provider hooks over the fake turn context and the scenario's projections.
+const extraLayer = Layer.effect(
+  ProviderLaunchHooks,
+  Effect.map(ProjectionStore.ProjectionStoreV2, (projectionStore) =>
+    makePersonalProviderLaunchHooks({ turnContext: personalTurnContext, projectionStore }),
+  ),
+).pipe(Layer.provide(ProjectionStore.layer));
+
 describe("Spec: Personal provider turn startup", () => {
   it.effect("passes the personal bot instructions to the provider session open", () => {
     const thread = Thread.ref("personal-bot");
     return Story.make({
       name: "personal-session-instructions",
       providers: { codex: { scriptOpenSession: true } },
-      personalTurnContext,
+      extraLayer,
     })(
       Story.when(Thread.create(thread)),
       Story.when(Thread.send(thread, "What is the main thread doing?")),
@@ -60,7 +74,7 @@ describe("Spec: Personal provider turn startup", () => {
       ),
       Story.emit(Provider.turnCompleted(thread)),
     ]);
-    return Story.make({ name: "personal-task-handoff", personalTurnContext })(
+    return Story.make({ name: "personal-task-handoff", extraLayer })(
       Story.when(Thread.create(thread)),
       ...rounds,
       Story.runs(thread, ["completed", "completed", "completed", "completed"]),

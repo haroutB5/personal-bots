@@ -5,7 +5,6 @@ import {
   CommandId,
   isOrchestrationV2WorkActive,
   ModelSelection,
-  PERSONAL_EXTERNAL_MCP_ROUTE_PREFIX,
   type OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
@@ -95,7 +94,8 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { PersonalTurnContext } from "../personal/turnContext/PersonalTurnContext.ts";
+import { ProviderLaunchHooks } from "../personal/providerHooks/ProviderLaunchHooks.ts";
+import * as ThreadInstructions from "../personal/providerHooks/threadInstructions.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 
@@ -280,10 +280,7 @@ export interface ProviderSessionManagerV2Shape {
     readonly initialProviderItemIdentityVersion?: 2;
     readonly systemInstructions?: string;
     readonly personal?: ProviderAdapter.ProviderAdapterPersonalSession;
-  }) => Effect.Effect<
-    ProviderAdapter.ProviderAdapterSessionRuntime,
-    ProviderSessionManagerV2Error
-  >;
+  }) => Effect.Effect<ProviderAdapter.ProviderAdapterSessionRuntime, ProviderSessionManagerV2Error>;
   /** Refuses, before any workspace change, a session `open` would refuse for its driver. */
   readonly checkCompatible: (input: {
     readonly providerSessionId: ProviderSessionId;
@@ -391,11 +388,6 @@ interface LiveSessionEntry {
   readonly pinnedSinceMs: number | null;
   /** Keyed by native thread: a fresh session leaves the replaced one to unload on its own timer. */
   readonly idleThreadUnloads: ReadonlyMap<ProviderThreadId, IdleThreadUnload>;
-  /**
-   * Each attached thread's own bot persona, from the latest open that carried one. A shared
-   * runtime was opened with one thread's instructions; every turn gets its own thread's here.
-   */
-  readonly systemInstructionsByThread: Map<ThreadId, string>;
 }
 
 interface IdleThreadUnload {
@@ -421,7 +413,6 @@ export interface ProviderSessionManagerV2LayerOptions {
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
   readonly maxAgentServerPinMs?: number;
-  readonly configureMcp?: boolean;
 }
 
 function releaseStatusFor(
@@ -576,7 +567,7 @@ export const layerWithOptions = (
       const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const agentScope = yield* AgentScope;
-      const personalTurnContext = yield* Effect.serviceOption(PersonalTurnContext);
+      const launchHooks = yield* ProviderLaunchHooks;
       const portDiscovery = yield* Effect.serviceOption(PortScanner.PortDiscovery);
       const hasListeningAgentServerFor = (threadIds: ReadonlySet<ThreadId>) =>
         Option.isNone(portDiscovery) || threadIds.size === 0
@@ -857,7 +848,7 @@ export const layerWithOptions = (
             };
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
-      const prepareConfiguredMcpSession = (
+      const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
       ): Effect.Effect<PreparedMcpCredential> =>
@@ -879,14 +870,8 @@ export const layerWithOptions = (
             ]);
             if (browserToolsAvailable) capabilities.add("preview");
             if (deviceToolsAvailable) capabilities.add("device");
-            // Personal-bot threads alone reach the bots and personal toolkits (delegation, memory, secrets).
-            const personalBot = Option.isSome(personalTurnContext)
-              ? yield* personalTurnContext.value.isPersonalBotThread(threadId)
-              : false;
-            if (personalBot) {
-              capabilities.add("bots");
-              capabilities.add("personal");
-            }
+            const launchMcp = yield* launchHooks.mcpSession(threadId);
+            for (const capability of launchMcp.capabilities) capabilities.add(capability);
             const backgroundWait = yield* registry.get(providerInstanceId).pipe(
               Effect.flatMap((adapter) => adapter.getCapabilities()),
               Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
@@ -895,26 +880,6 @@ export const layerWithOptions = (
             if (Option.getOrElse(backgroundWait, () => false)) {
               capabilities.add("background-wait");
             }
-            const externalMcpDefs =
-              personalBot &&
-              Option.isSome(personalTurnContext) &&
-              personalTurnContext.value.externalMcpServersForThread !== undefined
-                ? yield* personalTurnContext.value.externalMcpServersForThread(threadId)
-                : [];
-            const buildExtraMcpServers = (
-              endpoint: string,
-              authorizationHeader: string,
-            ): ReadonlyArray<
-              import("@t3tools/provider-core/server/mcpSession").McpExtraServerConfig
-            > => {
-              if (externalMcpDefs.length === 0) return [];
-              const origin = new URL(endpoint).origin;
-              return externalMcpDefs.map((server) => ({
-                name: `ext-${server.slug}`,
-                url: `${origin}${PERSONAL_EXTERNAL_MCP_ROUTE_PREFIX}/${encodeURIComponent(server.serverId)}/mcp`,
-                authorizationHeader,
-              }));
-            };
             const subagent = yield* projectionStore.getThread(threadId).pipe(
               Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
               Effect.orElseSucceed(() => false),
@@ -940,7 +905,7 @@ export const layerWithOptions = (
                 resolved.thread.providerInstanceId === providerInstanceId &&
                 resolved.capabilities.has("preview") === browserToolsAvailable &&
                 resolved.capabilities.has("device") === deviceToolsAvailable &&
-                resolved.capabilities.has("bots") === personalBot &&
+                launchMcp.matches(resolved.capabilities) &&
                 // A failed capability read cannot tell that the live credential is wrong.
                 (Option.isNone(backgroundWait) ||
                   resolved.capabilities.has("background-wait") === backgroundWait.value) &&
@@ -952,14 +917,8 @@ export const layerWithOptions = (
                 // secret store, so an interruption before the caller gets the credential
                 // releases the reservation, as during resolution.
                 yield* Effect.gen(function* () {
-                  const nextExtra = buildExtraMcpServers(
-                    existing.endpoint,
-                    existing.authorizationHeader,
-                  );
-                  const { extraMcpServers: _prevExtra, ...existingBase } = existing;
                   yield* mcpSessions.set({
-                    ...existingBase,
-                    ...(nextExtra.length > 0 ? { extraMcpServers: nextExtra } : {}),
+                    ...launchMcp.withExtraServers(existing),
                     mcpProject,
                     ...gatewaySignInRequiredFor(threadId),
                     tools: yield* routeThroughGateway(
@@ -997,13 +956,8 @@ export const layerWithOptions = (
               capabilities,
               subagent,
             });
-            const extraMcpServers = buildExtraMcpServers(
-              credential.config.endpoint,
-              credential.config.authorizationHeader,
-            );
             yield* mcpSessions.set({
-              ...credential.config,
-              ...(extraMcpServers.length > 0 ? { extraMcpServers } : {}),
+              ...launchMcp.withExtraServers(credential.config),
               subagent,
               mcpProject,
               ...gatewaySignInRequiredFor(threadId),
@@ -1024,15 +978,6 @@ export const layerWithOptions = (
             return { mcpCredentialId: credential.config.providerSessionId, issued: true };
           }),
         );
-      const prepareMcpSession = (
-        threadId: ThreadId,
-        providerInstanceId: ProviderInstanceId,
-      ): Effect.Effect<PreparedMcpCredential> =>
-        options.configureMcp === false
-          ? mcpSessions
-              .clear(threadId)
-              .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
-          : prepareConfiguredMcpSession(threadId, providerInstanceId);
       const clearMcpSession = (threadId: ThreadId, mcpCredentialId?: string) =>
         mcpCredentialId === undefined
           ? mcpSessionRegistry.revokeThread(threadId).pipe(
@@ -2903,16 +2848,7 @@ export const layerWithOptions = (
       const decorateRuntime = (
         runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
         eventSubscribers: LiveSessionEntry["eventSubscribers"],
-        systemInstructionsByThread: ReadonlyMap<ThreadId, string>,
       ): ProviderAdapter.ProviderAdapterSessionRuntime => {
-        // The turn carries its own thread's persona, so a shared runtime never answers as its opener.
-        const withThreadInstructions = (
-          input: ProviderAdapter.ProviderAdapterTurnInput,
-        ): ProviderAdapter.ProviderAdapterTurnInput => {
-          if (input.systemInstructions !== undefined) return input;
-          const systemInstructions = systemInstructionsByThread.get(input.threadId);
-          return systemInstructions === undefined ? input : { ...input, systemInstructions };
-        };
         const providerSessionId = runtime.providerSessionId;
         const subscribeEvents = (accept?: SessionSubscriber["accept"]) =>
           makeEventSubscription(eventSubscribers, accept);
@@ -3116,9 +3052,7 @@ export const layerWithOptions = (
             busyTurn(input, () =>
               prepareTextCache(input.message.attachments).pipe(
                 Effect.andThen(agentFeedbackMode),
-                Effect.flatMap((agentFeedback) =>
-                  runtime.startTurn({ ...withThreadInstructions(input), agentFeedback }),
-                ),
+                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -3176,13 +3110,6 @@ export const layerWithOptions = (
                   .pipe(turnMetrics("runtime-request-response")),
               ),
             ),
-          // OpenCode 2 compacts through its own startTurn, which rewrites the thread's instructions.
-          ...(runtime.compactThread === undefined
-            ? {}
-            : {
-                compactThread: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
-                  runtime.compactThread!(withThreadInstructions(input)),
-              }),
         };
       };
 
@@ -3674,18 +3601,6 @@ export const layerWithOptions = (
         ),
       );
 
-      /**
-       * Records the thread's persona when this open carries one. An open without instructions
-       * (a checkpoint rollback, a non-bot thread) keeps what the thread had, never another's.
-       */
-      const rememberSystemInstructions = (
-        entry: Pick<LiveSessionEntry, "systemInstructionsByThread">,
-        input: { readonly threadId: ThreadId; readonly systemInstructions?: string },
-      ) => {
-        if (input.systemInstructions !== undefined) {
-          entry.systemInstructionsByThread.set(input.threadId, input.systemInstructions);
-        }
-      };
       const checkDriver = (
         input: {
           readonly providerSessionId: ProviderSessionId;
@@ -3758,7 +3673,7 @@ export const layerWithOptions = (
                   });
                 }
                 if (!attached) yield* agentScope.clear(input.threadId);
-                rememberSystemInstructions(existing, input);
+                ThreadInstructions.rememberThreadInstructions(existing.runtime, input);
                 yield* ensureThreadAttached({
                   providerSessionId: input.providerSessionId,
                   threadId: input.threadId,
@@ -3818,10 +3733,7 @@ export const layerWithOptions = (
                           initialProviderItemIdentityVersion:
                             input.initialProviderItemIdentityVersion,
                         }),
-                    ...(input.systemInstructions === undefined
-                      ? {}
-                      : { systemInstructions: input.systemInstructions }),
-                    ...(input.personal === undefined ? {} : { personal: input.personal }),
+                    ...ThreadInstructions.launchFields(input),
                   }),
                   requestIdleRelease && {
                     scope: sessionScope,
@@ -3863,11 +3775,9 @@ export const layerWithOptions = (
               const eventSubscribers = yield* Ref.make<ReadonlyMap<number, SessionSubscriber>>(
                 new Map(),
               );
-              const systemInstructionsByThread = new Map<ThreadId, string>();
-              const exposedRuntime = decorateRuntime(
+              const exposedRuntime = ThreadInstructions.withThreadInstructions(
+                decorateRuntime(runtime, eventSubscribers),
                 runtime,
-                eventSubscribers,
-                systemInstructionsByThread,
               );
               const shared =
                 runtime.providerSession.capabilities.sessions
@@ -3892,9 +3802,8 @@ export const layerWithOptions = (
                 idleFiber: null,
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),
-                systemInstructionsByThread,
               };
-              rememberSystemInstructions(entry, input);
+              ThreadInstructions.rememberThreadInstructions(runtime, input);
               // Publish the entry and its generation in one step, so an interruption cannot leave a
               // live replacement whose release still looks stale.
               yield* Ref.update(sessions, (current) => {
