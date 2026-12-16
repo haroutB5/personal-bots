@@ -3043,7 +3043,6 @@ export function makeClaudeQueryOptions(input: {
   // The CLI puts file text before inline text and trims one trailing newline.
   const launchAppendSystemPrompt = [
     input.appendSystemPromptFileText?.replace(/\r?\n$/, ""),
-    input.systemInstructions,
     launchArgAppendSystemPrompt,
   ].filter((text): text is string => typeof text === "string" && text.length > 0);
   const requestThinkingSummaries =

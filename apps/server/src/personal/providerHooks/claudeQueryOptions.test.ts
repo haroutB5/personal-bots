@@ -1,5 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
+import { ProviderInstanceId } from "@t3tools/contracts";
 
+import {
+  CLAUDE_PROVIDER,
+  makeClaudeQueryOptions,
+} from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import type { ClaudeModelCatalog } from "../../provider/ClaudeModelCatalog.ts";
 import { personalClaudeQueryOptions } from "./claudeQueryOptions.ts";
 
@@ -113,5 +118,35 @@ describe("personalClaudeQueryOptions", () => {
       personalClaudeQueryOptions(input("claude-opus-5-5")),
     );
     expect(off.env?.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined();
+  });
+});
+
+describe("a Claude bot's system prompt", () => {
+  const PERSONA = "You are Nova (Coach).\n\nBe brief.";
+  const append = (extra: Partial<Parameters<typeof makeClaudeQueryOptions>[0]>) => {
+    const { systemPrompt } = makeClaudeQueryOptions({
+      modelSelection: {
+        instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
+        model: "claude-opus-5-5",
+      },
+      modelCatalog: MODEL_CATALOG,
+      nativeThreadId: "persona-once",
+      resume: false,
+      cwd: "/workspace",
+      mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1:1/mcp" } },
+      systemInstructions: PERSONA,
+      personal: withSwitches({}, () =>
+        personalClaudeQueryOptions({ ...input("claude-opus-5-5"), hasMcpSession: true }),
+      ),
+      ...extra,
+    });
+    return typeof systemPrompt === "object" && "append" in systemPrompt ? systemPrompt.append : "";
+  };
+
+  it("carries the persona once, inside <bot_instructions>, before launch-argument text", () => {
+    const text = append({ appendSystemPromptFileText: "LAUNCH FILE TEXT\n" });
+    expect(text.split(PERSONA)).toHaveLength(2);
+    expect(text).toContain(`<bot_instructions>${PERSONA}</bot_instructions>`);
+    expect(text.endsWith(`</bot_instructions>\n\nLAUNCH FILE TEXT`)).toBe(true);
   });
 });
