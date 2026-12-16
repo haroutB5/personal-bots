@@ -424,7 +424,7 @@ it.effect.each([
         statements.reduce((total, [query, params]) => {
           const statement = copy.prepare(query);
           statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
-          return total + statement.stat("vmStep");
+          return total + vmSteps(statement);
         }, 0);
       const withHistory = steps();
       copy.exec(

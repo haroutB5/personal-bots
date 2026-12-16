@@ -14,6 +14,7 @@ import { DesktopImageToolkit, DesktopStandardToolkit } from "./toolkits/desktop/
 import { DeviceScreenshotToolkit, DeviceStandardToolkit } from "./toolkits/device/tools.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
+import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import { HtmlToolkit } from "./toolkits/html/tools.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
@@ -43,6 +44,7 @@ export const REGISTERED_TOOLKITS: ReadonlyArray<{ readonly tools: Record<string,
   FeedbackToolkit,
   EnvironmentToolkit,
   ThemeToolkit,
+  HomeWidgetToolkit,
   PreviewControlsToolkit,
   WorktreeToolkit,
   PullRequestsToolkit,

@@ -1553,7 +1553,7 @@
       ],
       "mustRun": [
         "apps/hbots-mobile/src/sessionScopes.test.ts",
-        "packages/client-runtime/src/state/commandPermissions.test.ts"
+        "packages/client-runtime/stories/CommandPermissions.story.ts"
       ],
       "expect": "miss",
       "missClass": "no-gate-runs-the-test"
@@ -1641,7 +1641,7 @@
     {
       "id": "c145",
       "commit": "d38706c74215",
-      "changedPaths": ["apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts"],
+      "changedPaths": ["apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts"],
       "mustRun": [
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.warningFilter.test.ts"
       ],

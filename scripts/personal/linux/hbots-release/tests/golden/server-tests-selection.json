@@ -1029,7 +1029,6 @@
     "src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts",
     "src/provider/ProviderRegistry.test.ts",
     "src/provider/providerInstallation.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts"
   ],
   "apps/server/src/personal/PersonalBotRepository.ts": [
@@ -1272,7 +1271,6 @@
     "src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts",
     "src/provider/ProviderRegistry.test.ts",
     "src/provider/providerInstallation.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts"
   ],
   "apps/hbots-mobile/src/pairing.ts": [
@@ -1521,7 +1519,6 @@
     "src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts",
     "src/provider/ProviderRegistry.test.ts",
     "src/provider/providerInstallation.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts"
   ],
   "packages/shared/src/Array.ts": [
@@ -1848,7 +1845,6 @@
     "src/provider/providerInstallation.test.ts",
     "src/provider/providerMaintenanceRunner.test.ts",
     "src/provider/providerStatusCache.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts",
     "src/workspace/WorkspaceFileSystem.test.ts",
     "src/workspace/WorkspaceFolders.test.ts"
@@ -2115,7 +2111,6 @@
     "src/provider/antigravityAuthSupport.test.ts",
     "src/provider/antigravityUsageLimits.test.ts",
     "src/provider/providerInstallation.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts"
   ],
   "packages/effect-acp/src/agent.ts": [
@@ -2545,7 +2540,6 @@
     "src/provider/botPluginSkillDiagnostics.test.ts",
     "src/provider/providerInstallation.test.ts",
     "src/provider/providerMaintenanceRunner.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts",
     "src/workspace/WorkspaceEntries.test.ts",
     "src/workspace/WorkspaceFileSystem.test.ts",
@@ -2971,7 +2965,6 @@
     "src/provider/botPluginSkillDiagnostics.test.ts",
     "src/provider/providerInstallation.test.ts",
     "src/provider/providerMaintenanceRunner.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts",
     "src/workspace/WorkspaceFolders.test.ts"
   ],
@@ -3393,7 +3386,6 @@
     "src/provider/botPluginSkillDiagnostics.test.ts",
     "src/provider/providerInstallation.test.ts",
     "src/provider/providerMaintenanceRunner.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts",
     "src/workspace/WorkspaceFolders.test.ts"
   ],
@@ -3912,7 +3904,6 @@
     "src/provider/botPluginSkillDiagnostics.test.ts",
     "src/provider/providerInstallation.test.ts",
     "src/provider/providerMaintenanceRunner.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts",
     "src/workspace/WorkspaceFolders.test.ts"
   ],
@@ -4299,7 +4290,6 @@
     "src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts",
     "src/provider/ProviderRegistry.test.ts",
     "src/provider/providerInstallation.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts",
     "src/workspace/WorkspaceFolders.test.ts"
   ],
@@ -4529,7 +4519,6 @@
     "src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts",
     "src/provider/ProviderRegistry.test.ts",
     "src/provider/providerInstallation.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts"
   ],
   "apps/server/src/personal/push/PersonalPushService.ts": [
@@ -4794,7 +4783,6 @@
     "src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts",
     "src/provider/ProviderRegistry.test.ts",
     "src/provider/providerInstallation.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts"
   ],
   "apps/server/src/provider/DocumentText.ts": [
@@ -5390,7 +5378,6 @@
     "src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts",
     "src/provider/ProviderRegistry.test.ts",
     "src/provider/providerInstallation.test.ts",
-    "src/provider/userInputAttachments.test.ts",
     "src/workspace/TaskFolders.test.ts"
   ],
   "apps/server/src/cloud/CloudLink.ts": [
