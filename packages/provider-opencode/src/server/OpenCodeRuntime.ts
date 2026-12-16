@@ -37,7 +37,7 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import { isWindowsCommandNotFound } from "@t3tools/provider-core/server/snapshotProbe";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
 import { collectStreamAsString } from "@t3tools/provider-core/server/snapshotProbe";
-import { lowerBotProcessPriorityEffect } from "@t3tools/provider-core/server/botProcessPriority";
+import { lowerBotProcessPriorityEffect } from "@t3tools/provider-core/server/personal/botProcessPriority";
 import * as NetService from "@t3tools/shared/Net";
 import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";

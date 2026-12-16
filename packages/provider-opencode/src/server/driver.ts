@@ -76,7 +76,7 @@ import { ensurePersonalBotOpenCodeHome } from "./opencodeBotIsolation.ts";
 import {
   botStateDenyEnabled,
   buildOpenCodeBotPermissionRules,
-} from "@t3tools/provider-core/server/botProtectedPaths";
+} from "@t3tools/provider-core/server/personal/botProtectedPaths";
 import * as OpenCode2Client from "./v2/OpenCode2Client.ts";
 import * as OpenCode2Server from "./v2/OpenCode2Server.ts";
 import { replaceOutdatedService } from "./v2/OpenCode2Service.ts";

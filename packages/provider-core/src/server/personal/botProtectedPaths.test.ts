@@ -28,7 +28,7 @@ describe("botProtectedPaths", () => {
   it("lists the secrets folder (read-write) and the database with its three sidecars (write only), no logs", () => {
     assert.deepEqual(botProtectedPaths(WINDOWS), [
       { path: WINDOWS.secretsDir, kind: "dir", access: "read-write" },
-      { path: `${WINDOWS.dbPath}`, kind: "file", access: "write" },
+      { path: WINDOWS.dbPath, kind: "file", access: "write" },
       { path: `${WINDOWS.dbPath}-wal`, kind: "file", access: "write" },
       { path: `${WINDOWS.dbPath}-shm`, kind: "file", access: "write" },
       { path: `${WINDOWS.dbPath}-journal`, kind: "file", access: "write" },

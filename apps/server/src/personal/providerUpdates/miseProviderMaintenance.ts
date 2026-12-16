@@ -15,4 +15,4 @@ export {
   resolveMiseLatestVersion,
   resolveMiseOwnership,
   type MiseOwnership,
-} from "@t3tools/provider-core/server/miseProviderMaintenance";
+} from "@t3tools/provider-core/server/personal/miseProviderMaintenance";

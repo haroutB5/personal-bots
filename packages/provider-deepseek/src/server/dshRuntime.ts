@@ -10,7 +10,7 @@ import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { botProtectedPaths } from "@t3tools/provider-core/server/botProtectedPaths";
+import { botProtectedPaths } from "@t3tools/provider-core/server/personal/botProtectedPaths";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import type { DeepSeekSettings } from "../settings.ts";

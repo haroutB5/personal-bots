@@ -284,21 +284,21 @@ import {
 } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import {
-  personalClaudeQueryOptions,
   type PersonalClaudeQueryOptions,
+  withPersonalClaudeQueryOptions,
 } from "../../personal/providerHooks/claudeQueryOptions.ts";
+import {
+  personalClaudeSessionEnvironment,
+  personalClaudeSessionOptions,
+  withPersonalClaudeMcpOverrides,
+  type PersonalClaudeConfig,
+} from "../../personal/providerHooks/claudeSessionLaunch.ts";
 import {
   claudeSubagentDefaults,
   claudeSubagentLaunchDefault,
   type ClaudeSubagentDefaults,
 } from "../../personal/claude/claudeSubagentDefaults.ts";
 import { isApprovalTimeoutFeedback } from "../../personal/approvals/approvalTimeoutPolicy.ts";
-import type { BotProtectedPathsInput } from "@t3tools/provider-core/server/botProtectedPaths";
-import {
-  PERSONAL_BOT_ID_PATTERN,
-  PERSONAL_BOT_PLUGINS_DIR,
-  PERSONAL_BOT_SHARED_PLUGIN,
-} from "../../provider/botPluginSkillRoots.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
@@ -3007,15 +3007,13 @@ export function makeClaudeQueryOptions(input: {
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
+  readonly onStop?: HookCallback;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
-  /** The bot persona and app rules for a personal thread's session. */
+  /** The bot persona and app rules, and a bot session's own options (personal/providerHooks). */
   readonly systemInstructions?: string;
-  /** The personal-bot query options, when this session is a bot's chat. */
   readonly personal?: PersonalClaudeQueryOptions;
-  /** Claude Code's Stop hook, which reports the session's CronCreate and /loop jobs. */
-  readonly onStop?: HookCallback;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
   /**
@@ -3113,63 +3111,17 @@ export function makeClaudeQueryOptions(input: {
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
           },
         } as ClaudeSdkSettings);
-  // The bot's own settings win over the owner's CLI settings: an isolated
-  // session, the task-chat compaction window, the Read guard and deny rules.
-  const personalSettings = input.personal?.settings;
-  const settingsWithPersonal =
-    personalSettings === undefined || Object.keys(personalSettings).length === 0
-      ? effectiveQuerySettings
-      : typeof effectiveQuerySettings === "string" || effectiveQuerySettings === undefined
-        ? ({ ...personalSettings } as ClaudeSdkSettings)
-        : ({ ...effectiveQuerySettings, ...personalSettings } as ClaudeSdkSettings);
-  const disallowedTools = input.personal?.disallowedTools ?? input.disallowedTools;
-  const queryMcpServers = input.mcpServers ?? input.personal?.mcpServers;
   // hbots hold bot-upstream-guidance: bots get upstream's browser and send_to_user
-  // sections only with PERSONAL_BOT_UPSTREAM_GUIDANCE=on (1.67.95 had neither).
+  // sections, and Claude in Chrome, only with PERSONAL_BOT_UPSTREAM_GUIDANCE=on.
   const upstreamGuidance = upstreamGuidanceFor(input.personal !== undefined);
-  const browserToolsOffered =
-    input.mcpServers !== undefined && input.browserToolsAvailable === true;
-  const browserInstructions = browserToolsOffered && upstreamGuidance;
+  const browserInstructions =
+    input.mcpServers !== undefined && input.browserToolsAvailable === true && upstreamGuidance;
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
-  // Claude in Chrome drives the host's own Chrome, so a bot gets it only with the same opt-in.
   const environment =
-    input.claudeInChrome === true &&
-    browserToolsOffered &&
-    upstreamGuidance &&
-    input.environment !== undefined
+    input.claudeInChrome === true && browserInstructions && input.environment !== undefined
       ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
       : input.environment;
   const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
-  const queryEnvironment =
-    input.personal?.env === undefined ? environment : { ...environment, ...input.personal.env };
-  const personalHooks = input.personal?.hooks;
-  const subagentHooks =
-    deviceInstructions || browserInstructions
-      ? {
-          SubagentStart: [
-            {
-              hooks: [
-                subagentInstructions(
-                  [
-                    ...(browserInstructions ? [CLAUDE_BROWSER_INSTRUCTIONS] : []),
-                    ...(deviceInstructions
-                      ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH]
-                      : []),
-                  ].join("\n\n"),
-                ),
-              ],
-            },
-          ],
-        }
-      : undefined;
-  const stopHooks =
-    input.onStop === undefined
-      ? undefined
-      : { Stop: [...(personalHooks?.Stop ?? []), { hooks: [input.onStop] }] };
-  const queryHooks =
-    personalHooks === undefined && subagentHooks === undefined && stopHooks === undefined
-      ? undefined
-      : { ...personalHooks, ...subagentHooks, ...stopHooks };
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -3190,7 +3142,7 @@ export function makeClaudeQueryOptions(input: {
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
-    ...(disallowedTools === undefined ? {} : { disallowedTools: [...disallowedTools] }),
+    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
@@ -3199,16 +3151,16 @@ export function makeClaudeQueryOptions(input: {
       ? {
           thinking: { type: "adaptive" as const, display: "summarized" as const },
           settings:
-            typeof settingsWithPersonal === "string"
-              ? settingsWithPersonal
+            typeof effectiveQuerySettings === "string"
+              ? effectiveQuerySettings
               : {
-                  ...settingsWithPersonal,
+                  ...effectiveQuerySettings,
                   showThinkingSummaries: true,
                 },
         }
-      : settingsWithPersonal === undefined
+      : effectiveQuerySettings === undefined
         ? {}
-        : { settings: settingsWithPersonal }),
+        : { settings: effectiveQuerySettings }),
     ...(input.onUserDialog === undefined ? {} : { onUserDialog: input.onUserDialog }),
     ...(input.onElicitation === undefined ? {} : { onElicitation: input.onElicitation }),
     ...(input.supportedDialogKinds === undefined
@@ -3217,13 +3169,8 @@ export function makeClaudeQueryOptions(input: {
     ...(input.settings?.binaryPath
       ? { pathToClaudeCodeExecutable: input.settings.binaryPath }
       : {}),
-    ...(queryEnvironment === undefined ? {} : { env: queryEnvironment }),
-    ...(queryMcpServers === undefined ? {} : { mcpServers: queryMcpServers }),
-    ...(input.personal?.settingSources === undefined
-      ? {}
-      : { settingSources: [...input.personal.settingSources] }),
-    ...(input.personal?.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
-    ...(input.personal?.agents === undefined ? {} : { agents: input.personal.agents }),
+    ...(environment === undefined ? {} : { env: environment }),
+    ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -3251,17 +3198,35 @@ export function makeClaudeQueryOptions(input: {
         ),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
-      ...input.personal?.systemPrompt,
     },
-    ...(queryHooks === undefined ? {} : { hooks: queryHooks }),
-    ...(pluginDirectories.length === 0 && input.personal?.plugins === undefined
+    ...(deviceInstructions || browserInstructions || input.onStop !== undefined
+      ? {
+          hooks: {
+            ...(deviceInstructions || browserInstructions
+              ? {
+                  SubagentStart: [
+                    {
+                      hooks: [
+                        subagentInstructions(
+                          [
+                            ...(browserInstructions ? [CLAUDE_BROWSER_INSTRUCTIONS] : []),
+                            ...(deviceInstructions
+                              ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH]
+                              : []),
+                          ].join("\n\n"),
+                        ),
+                      ],
+                    },
+                  ],
+                }
+              : {}),
+            ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
+          },
+        }
+      : {}),
+    ...(pluginDirectories.length === 0
       ? {}
-      : {
-          plugins: [
-            ...pluginDirectories.map((path) => ({ type: "local" as const, path })),
-            ...(input.personal?.plugins ?? []),
-          ],
-        }),
+      : { plugins: pluginDirectories.map((path) => ({ type: "local" as const, path })) }),
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
   };
   const additionalDirectories = [
@@ -3272,7 +3237,8 @@ export function makeClaudeQueryOptions(input: {
   ];
   const withDirectories =
     additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
-  return input.cwd === null ? withDirectories : { ...withDirectories, cwd: input.cwd };
+  const withCwd = input.cwd === null ? withDirectories : { ...withDirectories, cwd: input.cwd };
+  return withPersonalClaudeQueryOptions(withCwd, input.personal);
 }
 
 /**
@@ -3398,8 +3364,6 @@ export function claudeMcpQueryOverrides(input: {
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
-  /** Changes when the session credential rotates, without putting the token in argv. */
-  readonly credentialKey?: string;
   readonly sdkSettings?: ClaudeSdkSettings;
 } {
   const session = input.mcpSession;
@@ -3407,40 +3371,23 @@ export function claudeMcpQueryOverrides(input: {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
-  const extraServers = input.readOnlySandbox ? [] : (session.extraMcpServers ?? []);
   const mcpAllowedTools = input.readOnlySandbox
     ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
-    : [CLAUDE_T3_MCP_TOOL_WILDCARD, ...extraServers.map((extra) => `mcp__${extra.name}__*`)];
+    : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   // The user's servers are not pre-approved: full access already skips the
   // prompt, so an allow rule would only bypass the modes that ask to approve.
-  const authorization = McpProviderSession.claudeMcpAuthorization(session);
-  const extraMcpServersEntries = Object.fromEntries(
-    extraServers.map((extra) => [
-      extra.name,
-      {
-        type: "http" as const,
-        url: extra.url,
-        headers: {
-          Authorization: McpProviderSession.claudeMcpAuthorization(extra).header,
-        },
-        timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
-      },
-    ]),
-  );
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
-    credentialKey: session.authorizationHeader,
     mcpServers: {
       ...claudeUserMcpServers(tools.servers),
       [CLAUDE_T3_MCP_SERVER]: {
         type: "http",
         url: session.endpoint,
         headers: {
-          Authorization: authorization.header,
+          Authorization: session.authorizationHeader,
         },
         timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },
-      ...extraMcpServersEntries,
     },
     ...claudeToolSwitchSettings(tools),
   };
@@ -7089,11 +7036,8 @@ export interface ClaudeAdapterOptions {
       request: ProviderContinuationRequests.ProviderContinuationRequest,
     ) => Effect.Effect<void>;
   };
-  /** Where bot plugins and the host's protected paths live; personal sessions only. */
-  readonly personalConfig?: {
-    readonly baseDir: string;
-    readonly protectedPaths: BotProtectedPathsInput;
-  };
+  /** Where bot plugins and the host's protected paths live; a bot session needs it. */
+  readonly personalConfig?: PersonalClaudeConfig;
   readonly installationGate?: ProviderInstallationGate.ProviderInstallationGate["Service"];
   readonly resolveSettings?: typeof resolveClaudeSettings;
 }
@@ -7146,31 +7090,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   ).pipe(Effect.provideService(Path.Path, path));
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
-  /** The folder when it holds a Claude plugin manifest. */
-  const pluginDirWithManifest = (pluginDir: string) =>
-    fileSystem.exists(path.join(pluginDir, ".claude-plugin", "plugin.json")).pipe(
-      Effect.orElseSucceed(() => false),
-      Effect.map((hasManifest) => (hasManifest ? pluginDir : undefined)),
-    );
-  /**
-   * The shared plugin folder (`<baseDir>/bot-plugins/_shared`), then the bot's
-   * own (`<baseDir>/bot-plugins/<botId>`), each only when it has a manifest.
-   */
-  const resolvePersonalBotPluginDirs = Effect.fn("ClaudeAdapter.resolvePersonalBotPluginDirs")(
-    function* (botId: string | undefined) {
-      const baseDir = adapterOptions.personalConfig?.baseDir;
-      if (baseDir === undefined) return [];
-      const pluginsRoot = path.join(baseDir, PERSONAL_BOT_PLUGINS_DIR);
-      const shared = yield* pluginDirWithManifest(
-        path.join(pluginsRoot, PERSONAL_BOT_SHARED_PLUGIN),
-      );
-      const own =
-        botId === undefined || !PERSONAL_BOT_ID_PATTERN.test(botId)
-          ? undefined
-          : yield* pluginDirWithManifest(path.join(pluginsRoot, botId));
-      return [shared, own].filter((dir): dir is string => dir !== undefined);
-    },
-  );
   const hostHome = yield* HostProcess.HomeDirectory;
   const customHome =
     adapterOptions.settings.homePath.trim().length > 0 ||
@@ -15824,7 +15743,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );
-          const mcpOverrides = claudeMcpQueryOverrides({
+          const mcpOverrides = withPersonalClaudeMcpOverrides(claudeMcpQueryOverrides, {
             mcpSession,
             readOnlySandbox:
               sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
@@ -16068,25 +15987,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
-          const personalSession = input.personal;
-          const personalQueryOptions =
-            personalSession?.personalBot === true
-              ? personalClaudeQueryOptions({
-                  personalBot: true,
-                  personalTaskChat: personalSession.personalTaskChat,
-                  model: turnInput.modelSelection.model,
-                  modelCatalog,
-                  configuredAutoCompactWindow: adapterOptions.settings.autoCompactWindow,
-                  protectedPaths: adapterOptions.personalConfig?.protectedPaths ?? {
-                    stateDir: "",
-                    dbPath: "",
-                    secretsDir: "",
-                    logsDir: "",
-                  },
-                  pluginDirs: yield* resolvePersonalBotPluginDirs(personalSession.personalBotId),
-                  hasMcpSession: mcpSession !== undefined,
-                })
-              : undefined;
+          const personalQueryOptions = yield* personalClaudeSessionOptions({
+            personal: input.personal,
+            config: adapterOptions.personalConfig,
+            model: turnInput.modelSelection.model,
+            modelCatalog,
+            configuredAutoCompactWindow: adapterOptions.settings.autoCompactWindow,
+            hasMcpSession: mcpSession !== undefined,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          );
           if (personalQueryOptions === undefined) {
             subagentDefaultsByNativeThread.delete(nativeThreadId);
           } else {
@@ -16095,31 +16006,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               claudeSubagentDefaults(personalQueryOptions),
             );
           }
-          const mcpAuthorization =
-            mcpSession === undefined
-              ? undefined
-              : McpProviderSession.claudeMcpAuthorization(mcpSession);
-          const baseEnvironment = McpProviderSession.withProviderSessionEnvironment(
-            claudeQueryEnvironment(
-              adapterOptions.environment,
-              turnInput.appThread,
-              turnInput.appThread.lineage.relationshipToParent === "subagent"
-                ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
-                : undefined,
-            ),
-            {
-              ...(mcpSession?.agentDeviceEnvironment === undefined
-                ? {}
-                : { agentDeviceEnvironment: mcpSession.agentDeviceEnvironment }),
-              ...(personalSession?.secretEnvironment === undefined
-                ? {}
-                : { personalSecretEnvironment: personalSession.secretEnvironment }),
-            },
-          );
-          const sessionEnvironment = {
-            ...baseEnvironment,
-            ...mcpAuthorization?.environment,
-          };
           const queryOptions = makeClaudeQueryOptions({
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
@@ -16139,7 +16025,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: claudeQueryEnvironment(
-              sessionEnvironment,
+              personalClaudeSessionEnvironment(
+                adapterOptions.environment,
+                mcpSession,
+                input.personal,
+              ),
               turnInput.appThread,
               turnInput.appThread.lineage.relationshipToParent === "subagent"
                 ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)

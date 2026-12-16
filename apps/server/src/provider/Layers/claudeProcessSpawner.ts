@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- the Claude SDK spawns through a node:child_process-shaped hook, so this adapter boundary uses it directly
 /**
  * Spawns the Claude Code CLI and records its PID, because the SDK does not
  * expose the process and its shell children would outlive it. The CLI's stderr
@@ -9,7 +9,7 @@ import * as NodeChildProcess from "node:child_process";
 
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 
-import { lowerBotProcessPriority } from "@t3tools/provider-core/server/botProcessPriority";
+import { lowerBotProcessPriority } from "@t3tools/provider-core/server/personal/botProcessPriority";
 import { forgetBotProviderProcess, registerBotProviderProcess } from "../botProviderProcesses.ts";
 
 const STDERR_TAIL_CHARS = 8_192;

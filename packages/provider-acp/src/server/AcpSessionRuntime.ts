@@ -38,7 +38,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 
-import { lowerBotProcessPriorityEffect } from "@t3tools/provider-core/server/botProcessPriority";
+import { lowerBotProcessPriorityEffect } from "@t3tools/provider-core/server/personal/botProcessPriority";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import { appendAcpStderrTail, sanitizeAcpStderrExcerpt } from "./stderr.ts";
 import {

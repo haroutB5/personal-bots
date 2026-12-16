@@ -23,7 +23,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
-import { botStateDenyEnabled } from "@t3tools/provider-core/server/botProtectedPaths";
+import { botStateDenyEnabled } from "@t3tools/provider-core/server/personal/botProtectedPaths";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";

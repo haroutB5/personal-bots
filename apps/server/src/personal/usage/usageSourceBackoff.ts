@@ -11,7 +11,7 @@
  * A missing management key is the user's own configuration, costs no request
  * and is never observed, so it cannot push the poll into backoff.
  */
-import { probeBackoffInterval } from "@t3tools/provider-core/server/probeBackoff";
+import { probeBackoffInterval } from "@t3tools/provider-core/server/personal/probeBackoff";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

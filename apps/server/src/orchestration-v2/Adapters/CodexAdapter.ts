@@ -54,7 +54,7 @@ import {
 } from "../../provider/codexLaunchArgs.ts";
 import { logUnloadableBotPluginSkills } from "../../provider/botPluginSkillDiagnostics.ts";
 import { resolvePersonalBotPluginSkillDirs } from "../../provider/botPluginSkillRoots.ts";
-import { lowerBotProcessPriorityEffect } from "@t3tools/provider-core/server/botProcessPriority";
+import { lowerBotProcessPriorityEffect } from "@t3tools/provider-core/server/personal/botProcessPriority";
 import {
   codexShellOutputArgs,
   codexTaskAutoCompactArgs,

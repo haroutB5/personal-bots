@@ -11,7 +11,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { collectUint8StreamText } from "./collectStreamText.ts";
+import { collectUint8StreamText } from "../collectStreamText.ts";
 
 const MISE_LATEST_TIMEOUT_MS = 15_000;
 const MISE_LATEST_MAX_BYTES = 4_096;

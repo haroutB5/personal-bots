@@ -23,7 +23,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Tracer from "effect/Tracer";
 
 import * as ProviderHost from "./ProviderHost.ts";
-import { probeBackoffInterval, usageAwareWait } from "./probeBackoff.ts";
+import { probeBackoffInterval, usageAwareWait } from "./personal/probeBackoff.ts";
 import {
   applyUsageLimitsUpdate,
   makeUsageLimits,

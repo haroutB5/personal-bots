@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -9,11 +8,11 @@ import type {
   SettingSource,
 } from "@anthropic-ai/claude-agent-sdk";
 
-import type { BotProtectedPathsInput } from "@t3tools/provider-core/server/botProtectedPaths";
+import type { BotProtectedPathsInput } from "@t3tools/provider-core/server/personal/botProtectedPaths";
 import {
   botStateDenyEnabled,
   buildClaudeBotPermissionDeny,
-} from "@t3tools/provider-core/server/botProtectedPaths";
+} from "@t3tools/provider-core/server/personal/botProtectedPaths";
 import {
   botSubagentModelEnvironment,
   exploreSubagentAgents,
@@ -205,5 +204,88 @@ export function personalClaudeQueryOptions(input: {
     pluginDirs: input.personalBot ? input.pluginDirs : [],
     exploreModel: exploreAgents?.Explore?.model,
     logPluginSkillProblems: input.personalBot,
+  };
+}
+
+type ClaudeQueryOptionsOverlay = Pick<
+  ClaudeQueryOptions,
+  | "settings"
+  | "thinking"
+  | "disallowedTools"
+  | "mcpServers"
+  | "env"
+  | "settingSources"
+  | "strictMcpConfig"
+  | "agents"
+  | "hooks"
+  | "plugins"
+  | "systemPrompt"
+>;
+
+/**
+ * Lays a bot session's options over upstream's finished query options; a
+ * non-bot session (`personal` undefined) comes back as it went in.
+ *
+ * - settings: the bot's keys win. A settings file path cannot take keys, so a
+ *   bot drops it. A thinking session keeps `showThinkingSummaries`.
+ * - disallowedTools, settingSources, strictMcpConfig and agents: the bot's.
+ * - mcpServers: the bot's `{}` only when upstream set none (no MCP session).
+ * - env: the bot's variables over upstream's.
+ * - hooks: the bot's, with its Stop hooks before upstream's own Stop hook.
+ * - plugins: upstream's launch-argument folders, then the bot's.
+ * - systemPrompt: a preset prompt gets the bot's `snapshot: false`.
+ */
+export function withPersonalClaudeQueryOptions<O extends ClaudeQueryOptionsOverlay>(
+  options: O,
+  personal: PersonalClaudeQueryOptions | undefined,
+): O {
+  if (personal === undefined) return options;
+  const settings =
+    Object.keys(personal.settings).length === 0
+      ? options.settings
+      : ({
+          ...(typeof options.settings === "object" && options.settings !== null
+            ? options.settings
+            : {}),
+          ...personal.settings,
+          ...(options.thinking === undefined ? {} : { showThinkingSummaries: true }),
+        } as ClaudeQueryOptions["settings"]);
+  const upstreamHooks = options.hooks;
+  const hooks =
+    personal.hooks === undefined
+      ? upstreamHooks
+      : {
+          ...personal.hooks,
+          ...upstreamHooks,
+          ...(upstreamHooks?.Stop === undefined || personal.hooks.Stop === undefined
+            ? {}
+            : { Stop: [...personal.hooks.Stop, ...upstreamHooks.Stop] }),
+        };
+  const systemPrompt =
+    personal.systemPrompt !== undefined &&
+    typeof options.systemPrompt === "object" &&
+    !Array.isArray(options.systemPrompt)
+      ? { ...options.systemPrompt, ...personal.systemPrompt }
+      : options.systemPrompt;
+  return {
+    ...options,
+    ...(settings === undefined ? {} : { settings }),
+    ...(personal.disallowedTools === undefined
+      ? {}
+      : { disallowedTools: [...personal.disallowedTools] }),
+    ...(options.mcpServers !== undefined || personal.mcpServers === undefined
+      ? {}
+      : { mcpServers: personal.mcpServers }),
+    ...(personal.env === undefined ? {} : { env: { ...options.env, ...personal.env } }),
+    ...(personal.settingSources === undefined
+      ? {}
+      : { settingSources: [...personal.settingSources] }),
+    ...(personal.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
+    ...(personal.agents === undefined ? {} : { agents: personal.agents }),
+    ...(hooks === undefined ? {} : { hooks }),
+    ...(personal.plugins === undefined
+      ? {}
+      : { plugins: [...(options.plugins ?? []), ...personal.plugins] }),
+    ...(systemPrompt === undefined ? {} : { systemPrompt }),
   };
 }

@@ -44,7 +44,7 @@ import {
   miseInstallDirFromLatestPath,
   resolveMiseLatestVersion,
   resolveMiseOwnership,
-} from "./miseProviderMaintenance.ts";
+} from "./personal/miseProviderMaintenance.ts";
 import * as ProviderLatestVersions from "./ProviderLatestVersions.ts";
 
 const LATEST_VERSION_TIMEOUT_MS = 4_000;

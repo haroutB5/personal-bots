@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
 /**
  * Keeps the shared Brave at Normal priority or higher (Windows).
  *
@@ -22,7 +21,7 @@
  */
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { botProcessPriorityDisabled } from "@t3tools/provider-core/server/botProcessPriority";
+import { botProcessPriorityDisabled } from "@t3tools/provider-core/server/personal/botProcessPriority";
 import { descendantsOf, listProcesses, type ProcessEntry } from "../../provider/processTree.ts";
 
 const BROWSER_IMAGE = /^(brave|chrome|msedge|chromium|chrome-headless-shell)(\.exe)?$/i;

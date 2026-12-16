@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import * as ClaudeAdapter from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { withPersonalClaudeMcpOverrides } from "../providerHooks/claudeSessionLaunch.ts";
 import { mcpRules as openCodeMcpRules } from "@t3tools/provider-opencode/server/v2/adapter";
 import { acpMcpContext } from "@t3tools/provider-acp/server/adapter";
 
@@ -27,13 +28,14 @@ const makeSessionWithExtra = (): McpProviderSession.McpProviderSessionConfig => 
 describe("extraMcpServers provider adapter wiring", () => {
   it("ClaudeAdapter injects extraMcpServers with ${T3_MCP_TOKEN} placeholder and omits them in readOnlySandbox", () => {
     const session = makeSessionWithExtra();
-    const full = ClaudeAdapter.claudeMcpQueryOverrides({
+    const full = withPersonalClaudeMcpOverrides(ClaudeAdapter.claudeMcpQueryOverrides, {
       mcpSession: session,
       readOnlySandbox: false,
       allowedTools: ["Read"],
     });
     expect(full.allowedTools).toContain("mcp__t3-code__*");
     expect(full.allowedTools).toContain("mcp__ext-executor__*");
+    expect(full.credentialKey).toBe("Bearer thread-mcp-secret-token");
     expect(full.mcpServers).toEqual({
       "t3-code": {
         type: "http",
@@ -49,7 +51,7 @@ describe("extraMcpServers provider adapter wiring", () => {
       },
     });
 
-    const readOnly = ClaudeAdapter.claudeMcpQueryOverrides({
+    const readOnly = withPersonalClaudeMcpOverrides(ClaudeAdapter.claudeMcpQueryOverrides, {
       mcpSession: session,
       readOnlySandbox: true,
     });

@@ -740,8 +740,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     "t3-code": {
       type: "http",
       url: "http://127.0.0.1:43123/mcp",
-      // hbots: the token rides in the child env, not in the --mcp-config argv.
-      headers: { Authorization: "Bearer ${T3_MCP_TOKEN}" },
+      headers: { Authorization: "Bearer secret-claude-token" },
       timeout: ClaudeAdapter.CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
     },
   } as const;
@@ -758,7 +757,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         ...ClaudeAdapter.CLAUDE_READ_ONLY_ALLOWED_TOOLS,
         ...ClaudeAdapter.CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS,
       ],
-      credentialKey: "Bearer secret-claude-token",
       mcpServers: T3_MCP_SERVERS,
     });
     assert.isFalse(overrides.allowedTools?.includes(ClaudeAdapter.CLAUDE_T3_MCP_TOOL_WILDCARD));
@@ -869,7 +867,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     });
     assert.deepEqual<unknown>(overrides, {
       allowedTools: [ClaudeAdapter.CLAUDE_T3_MCP_TOOL_WILDCARD],
-      credentialKey: "Bearer secret-claude-token",
       mcpServers: {
         supabase: {
           type: "stdio",

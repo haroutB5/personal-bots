@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- setting a process priority by PID needs node:os and a renice child process at the OS boundary
 /**
  * Lowers every bot provider process below normal (Windows BelowNormal, Linux
  * nice 10 + idle I/O) so it cannot starve the server or browser. Children

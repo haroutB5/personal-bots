@@ -22,7 +22,9 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as DateTime from "effect/DateTime";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
@@ -80,6 +82,8 @@ interface ClaudeHarnessOptions {
   readonly backgroundCompaction?: boolean;
   /** A personal bot's session, as the session manager passes it. */
   readonly personal?: ProviderAdapter.ProviderAdapterPersonalSession;
+  /** The adapter's personal config, as `createClaudeAdapter` passes it; null leaves it out. */
+  readonly personalConfig?: ClaudeAdapter.ClaudeAdapterOptions["personalConfig"] | null;
 }
 
 interface ClaudeTurnOptions {
@@ -126,6 +130,19 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
     idAllocator,
     queryRunner: fake.runner,
     resolveSettings: options.resolveSettings ?? NOOP_RESOLVE_SETTINGS,
+    ...(options.personalConfig === null
+      ? {}
+      : {
+          personalConfig: options.personalConfig ?? {
+            baseDir: attachmentsDir,
+            protectedPaths: {
+              stateDir: "/state",
+              dbPath: "/state/state.sqlite",
+              secretsDir: "/state/secrets",
+              logsDir: "/state/logs",
+            },
+          },
+        }),
     ...(options.modelCatalog === undefined ? {} : { modelCatalog: options.modelCatalog }),
     ...(options.routeModelCatalog === undefined
       ? {}
@@ -471,6 +488,23 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
           },
         });
       }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("refuses to open a bot's query when the adapter has no personal config", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({
+        personal: { personalBot: true, personalTaskChat: false },
+        personalConfig: null,
+      });
+      const exit = yield* Effect.exit(h.startTurn("Hello."));
+      if (Exit.isSuccess(exit)) {
+        const terminal = yield* h.awaitTerminal(1);
+        assert.equal(terminal.status, "failed");
+      } else {
+        assert.include(Cause.pretty(exit.cause), "PersonalBotLaunchConfigMissingError");
+      }
+      assert.equal(h.claude.processCount(), 0);
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("reads the reset a 5-hour limit names only in its text", () =>

@@ -1,9 +1,8 @@
-// @effect-diagnostics nodeBuiltinImport:off
 import * as NodeOS from "node:os";
 
 import { assert, describe, it } from "@effect/vitest";
 
-import { BOT_PROCESS_PRIORITY_ENV } from "@t3tools/provider-core/server/botProcessPriority";
+import { BOT_PROCESS_PRIORITY_ENV } from "@t3tools/provider-core/server/personal/botProcessPriority";
 import { listBotProviderProcesses, resetBotProviderProcesses } from "../botProviderProcesses.ts";
 
 import { makeClaudeProcessHandle, makeRecordingClaudeSpawner } from "./claudeProcessSpawner.ts";

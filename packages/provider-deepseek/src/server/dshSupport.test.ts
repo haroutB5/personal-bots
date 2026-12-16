@@ -5,7 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
-import { botProtectedPaths } from "@t3tools/provider-core/server/botProtectedPaths";
+import { botProtectedPaths } from "@t3tools/provider-core/server/personal/botProtectedPaths";
 
 import {
   buildDshEnvironment,
@@ -621,7 +621,7 @@ it.layer(NodeServices.layer)("DshSupport", (it) => {
       "```text",
       "<||DSML|| parameter>",
       "<| DSML | parameter>",
-      `<${"\uFF5C\uFF5C"}DSML parameter>`,
+      "<\uFF5C\uFF5CDSML parameter>",
       "a < b and a > b, <bot_instructions>x</bot_instructions>",
       "```",
       "",
