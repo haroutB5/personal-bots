@@ -21,7 +21,7 @@ import * as ServerConfig from "../config.ts";
 import { forgetBotProviderProcess, registerBotProviderProcess } from "./botProviderProcesses.ts";
 import { resolveClaudeModelCatalog } from "./ClaudeModelCatalog.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
-import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as ClaudeAdapter from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { makeClaudeTextGeneration } from "../textGeneration/ClaudeTextGeneration.ts";
 
 export const layer = Layer.effect(
@@ -31,7 +31,7 @@ export const layer = Layer.effect(
     const path = yield* Path.Path;
     const random = yield* SecureRandom.SecureRandom;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
-    const queryRunner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
+    const queryRunner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner;
     const serverConfig = yield* ServerConfig.ServerConfig;
     const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
     const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -40,7 +40,7 @@ export const layer = Layer.effect(
 
     return DeepSeekEngineHost.of({
       createClaudeAdapter: Effect.fn("DeepSeekEngineHost.createClaudeAdapter")((input) =>
-        ClaudeAdapterV2.createClaudeAdapterV2(input.create, {
+        ClaudeAdapter.createClaudeAdapter(input.create, {
           modelCatalog: Effect.map(input.providerCatalog, resolveClaudeModelCatalog),
         }).pipe(
           Effect.provideService(HostProcess.Environment, input.processEnvironment),
@@ -48,7 +48,7 @@ export const layer = Layer.effect(
           Effect.provideService(Path.Path, path),
           Effect.provideService(SecureRandom.SecureRandom, random),
           Effect.provideService(IdAllocator.IdAllocatorV2, idAllocator),
-          Effect.provideService(ClaudeAdapterV2.ClaudeAgentSdkQueryRunner, queryRunner),
+          Effect.provideService(ClaudeAdapter.ClaudeAgentSdkQueryRunner, queryRunner),
           Effect.provideService(ServerConfig.ServerConfig, serverConfig),
           Effect.provideService(
             ProviderContinuationRequests.ProviderContinuationRequests,

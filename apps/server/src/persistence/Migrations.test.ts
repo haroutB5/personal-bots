@@ -73,12 +73,13 @@ describe("runMigrations", () => {
         migrationsAbove54,
       );
       assert.deepStrictEqual(
-        steps,
+        steps.map((step) => step && { current: step.current, total: step.total }),
         migrationsAbove54.map((_, index) => ({
           current: index + 1,
           total: migrationsAbove54.length,
         })),
       );
+      assert.isTrue(steps.some((step) => step?.long));
       assert.deepStrictEqual(loggedSteps, steps);
       assert.isNull(yield* Ref.get(current));
       assert.deepStrictEqual(

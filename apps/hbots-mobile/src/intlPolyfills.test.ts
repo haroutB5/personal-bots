@@ -19,9 +19,12 @@ describe("intlPolyfills", () => {
     delete intl.Locale;
     const { summarizeToolGroup } = await import("@t3tools/client-runtime/work-log/presentation");
     const entries = [entry("a"), entry("b"), entry("c")];
-    expect(() => summarizeToolGroup(entries)).toThrow(/PluralRules/);
+    // gt-i18n 12 fails earlier still: GT is not set up yet (see gtInit).
+    expect(() => summarizeToolGroup(entries)).toThrow(/PluralRules|initialized/);
 
     await import("./intlPolyfills");
+    // As in index.ts: GT set-up canonicalizes locales, so it runs after the polyfills.
+    await import("./gtInit");
     expect((Intl.PluralRules as { polyfilled?: boolean }).polyfilled).toBe(true);
     expect(new Intl.PluralRules("en").select(1)).toBe("one");
     expect(new Intl.PluralRules("en").select(3)).toBe("other");

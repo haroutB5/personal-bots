@@ -307,7 +307,8 @@ NodeTest.test(
     );
     const { rules, invalid } = readMergeRules(text);
     NodeAssert.equal(invalid.length, 0);
-    NodeAssert.ok(rules.size >= 6);
+    // 5 since nightly 6303 retired the spent FoundationPersistence.test.ts accept-upstream-delete.
+    NodeAssert.ok(rules.size >= 5);
     for (const [path, rule] of rules) {
       NodeAssert.doesNotMatch(path, /\/personal\//, path);
       if (rule.followUp)

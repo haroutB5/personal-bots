@@ -16,7 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
+import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/adapter";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 
@@ -41,7 +41,7 @@ const settings = Schema.decodeSync(DeepSeekSettings)({
   homePath: "",
 });
 
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/tmp",
@@ -63,13 +63,13 @@ const providerSession = () => ({
   status: "ready" as const,
   cwd: "/tmp",
   model: "deepseek-flash",
-  capabilities: AcpProviderCapabilitiesV2,
+  capabilities: AcpProviderCapabilities,
   createdAt: now,
   updatedAt: now,
   lastError: null,
 });
 
-const makeSession = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+const makeSession = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
   ({
     instanceId: INSTANCE,
     driver: CLAUDE_AGENT,
@@ -85,9 +85,9 @@ const makeSession = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Even
     readThreadSnapshot: () => Effect.die("inner readThreadSnapshot"),
     rollbackThread: () => Effect.die("inner rollbackThread"),
     forkThread: () => Effect.die("inner forkThread"),
-  }) satisfies ProviderAdapter.ProviderAdapterV2SessionRuntime;
+  }) satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
 
-const messageEvent = (): ProviderAdapter.ProviderAdapterV2Event =>
+const messageEvent = (): ProviderAdapter.ProviderAdapterEvent =>
   ({
     type: "message.updated",
     driver: CLAUDE_AGENT,
@@ -105,9 +105,9 @@ const messageEvent = (): ProviderAdapter.ProviderAdapterV2Event =>
       createdBy: "agent",
       creationSource: "live",
     },
-  }) as unknown as ProviderAdapter.ProviderAdapterV2Event;
+  }) as unknown as ProviderAdapter.ProviderAdapterEvent;
 
-const toolEvent = (): ProviderAdapter.ProviderAdapterV2Event =>
+const toolEvent = (): ProviderAdapter.ProviderAdapterEvent =>
   ({
     type: "turn_item.updated",
     driver: CLAUDE_AGENT,
@@ -131,9 +131,9 @@ const toolEvent = (): ProviderAdapter.ProviderAdapterV2Event =>
       output: "README.md",
       exitCode: 0,
     },
-  }) as unknown as ProviderAdapter.ProviderAdapterV2Event;
+  }) as unknown as ProviderAdapter.ProviderAdapterEvent;
 
-const terminalEvent = (status: "completed" | "failed"): ProviderAdapter.ProviderAdapterV2Event =>
+const terminalEvent = (status: "completed" | "failed"): ProviderAdapter.ProviderAdapterEvent =>
   ({
     type: "turn.terminal",
     driver: CLAUDE_AGENT,
@@ -151,9 +151,9 @@ const terminalEvent = (status: "completed" | "failed"): ProviderAdapter.Provider
           }
         : null,
     threadDisposition: "reusable",
-  }) as unknown as ProviderAdapter.ProviderAdapterV2Event;
+  }) as unknown as ProviderAdapter.ProviderAdapterEvent;
 
-const providerThreadEvent = (): ProviderAdapter.ProviderAdapterV2Event =>
+const providerThreadEvent = (): ProviderAdapter.ProviderAdapterEvent =>
   ({
     type: "provider_thread.updated",
     driver: CLAUDE_AGENT,
@@ -174,11 +174,11 @@ const providerThreadEvent = (): ProviderAdapter.ProviderAdapterV2Event =>
       createdAt: now,
       updatedAt: now,
     },
-  }) as unknown as ProviderAdapter.ProviderAdapterV2Event;
+  }) as unknown as ProviderAdapter.ProviderAdapterEvent;
 
 interface HarnessOptions {
-  readonly events?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>;
-  readonly openSessionError?: ProviderAdapter.ProviderAdapterV2Error;
+  readonly events?: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>;
+  readonly openSessionError?: ProviderAdapter.ProviderAdapterError;
 }
 
 const makeHarness = Effect.fn("makeDeepSeekClaudeHarness")(function* (
@@ -191,10 +191,10 @@ const makeHarness = Effect.fn("makeDeepSeekClaudeHarness")(function* (
       ? {}
       : { openSessionError: options.openSessionError }),
   };
-  const inner = ProviderAdapter.ProviderAdapterV2.of({
+  const inner = ProviderAdapter.ProviderAdapter.of({
     instanceId: INSTANCE,
     driver: CLAUDE_AGENT,
-    getCapabilities: () => Effect.succeed(AcpProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(AcpProviderCapabilities),
     planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
     openSession: () =>
       perspective.openSessionError === undefined
@@ -331,7 +331,7 @@ describe("DeepSeekClaudeAdapter", () => {
           code: null,
           retryable: false,
         },
-      } as unknown as ProviderAdapter.ProviderAdapterV2Event;
+      } as unknown as ProviderAdapter.ProviderAdapterEvent;
       const { adapter } = yield* makeHarness({ events: [authFailure] });
       const session = yield* adapter.openSession(openInput());
       const [terminal] = Array.from(yield* Stream.runCollect(session.events));

@@ -4,7 +4,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { makeSecretRedactor } from "../personal/secrets/secretRedaction.ts";
 import { makeProviderEventSecretFilter } from "./secretEventRedaction.ts";
 
-type ProviderEvent = ProviderAdapter.ProviderAdapterV2Event;
+type ProviderEvent = ProviderAdapter.ProviderAdapterEvent;
 
 const KEY = "sk-live-AbCdEf0123456789xyzQ";
 

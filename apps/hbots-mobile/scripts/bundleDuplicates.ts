@@ -67,6 +67,9 @@ const PNPM_DIR = "/node_modules/.pnpm/";
 export const KNOWN_DUPLICATE_COPIES: Readonly<Record<string, ReadonlyArray<string>>> = {
   "@noble/hashes": ["@noble+hashes@1.8.0", "@noble+hashes@2.4.0"],
   "escape-string-regexp": ["escape-string-regexp@4.0.0", "escape-string-regexp@5.0.0"],
+  // 1.68.4: upstream's lockfile brings unist-util-visit 5.2.0 (visit-parents 6.1.0) for the shared
+  // markdown code beside mdast-util-directive's 6.0.2. A stateless tree walker, like the pairs above.
+  "unist-util-visit-parents": ["unist-util-visit-parents@6.0.2", "unist-util-visit-parents@6.1.0"],
 };
 
 // Sources must be real locations: Metro names expo/internal/async-require-module.js by the

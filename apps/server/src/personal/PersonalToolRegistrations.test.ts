@@ -34,7 +34,7 @@ import {
   WIDEST_PERSONAL_VISIBILITY,
 } from "../mcp/personalToolVisibility.ts";
 import { TOOL_SEARCH_DESCRIPTION } from "../mcp/toolkits/toolSearch/tools.ts";
-import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as ClaudeAdapter from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import type { ClaudeModelCatalog } from "../provider/ClaudeModelCatalog.ts";
 import { buildCodexAdditionalContext } from "../provider/CodexDeveloperInstructions.ts";
 import { personalBotSystemInstructions } from "./personalBotInstructions.ts";
@@ -116,9 +116,9 @@ const promptsFor = (
   kind: BotKind & { readonly hasDevice: boolean; readonly hasPreview: boolean },
 ): Record<string, string> => {
   const persona = botPrompt(kind);
-  const claude = ClaudeAdapterV2.makeClaudeQueryOptions({
+  const claude = ClaudeAdapter.makeClaudeQueryOptions({
     modelSelection: {
-      instanceId: ProviderInstanceId.make(ClaudeAdapterV2.CLAUDE_PROVIDER),
+      instanceId: ProviderInstanceId.make(ClaudeAdapter.CLAUDE_PROVIDER),
       model: "claude-opus-5-5",
     },
     modelCatalog: MODEL_CATALOG,
@@ -209,7 +209,7 @@ const promptsFor = (
       ? {
           acp: [acpPrompt, persona].join("\n\n"),
           // Antigravity runs on the ACP adapter with runtimeHarness "Antigravity"; a bot's
-          // session gets no PULL_REQUEST_LINKING_INSTRUCTIONS append (AntigravityAdapterV2).
+          // session gets no PULL_REQUEST_LINKING_INSTRUCTIONS append (AntigravityAdapter).
           antigravity: [
             acpPrompt,
             withBotInstructions(

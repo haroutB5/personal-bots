@@ -12,10 +12,10 @@
     "vite.config.ts",
     "scripts",
     "integration",
+    "stories",
+    "testkit",
+    "benchmarks",
     "../../scripts/lib"
   ],
-  "exclude": [
-    "**/*.test.ts",
-    "**/*.test.tsx"
-  ]
+  "exclude": ["**/*.test.ts", "**/*.test.tsx"]
 }

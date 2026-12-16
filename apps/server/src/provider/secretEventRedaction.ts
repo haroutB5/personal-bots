@@ -12,7 +12,7 @@ import {
   type SecretStream,
 } from "../personal/secrets/secretRedaction.ts";
 
-type ProviderEvent = ProviderAdapter.ProviderAdapterV2Event;
+type ProviderEvent = ProviderAdapter.ProviderAdapterEvent;
 type DeltaEvent = Extract<ProviderEvent, { readonly type: "command_output.delta" }>;
 type ItemEvent = Extract<ProviderEvent, { readonly type: "turn_item.updated" }>;
 

@@ -88,6 +88,11 @@ const PERSONAL_BOT_HIDDEN_DESKTOP_TOOLS: ReadonlySet<string> = new Set([
   "t3_preview_list",
   "t3_preview_close",
   "t3_worktree_handoff",
+  // hbots: upstream's home-screen widget tools (1.68.4) are desktop-only. They register only when
+  // home_widgets is on (default off); this keeps them away from bots even then.
+  "t3_widget_set",
+  "t3_widget_list",
+  "t3_widget_delete",
   "t3_worktree_status",
   "t3_worktree_list",
   "link_pull_request",

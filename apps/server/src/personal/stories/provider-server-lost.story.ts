@@ -3,7 +3,7 @@
 import { describe, it } from "@effect/vitest";
 import { PROVIDER_SERVER_LOST_REASON } from "@t3tools/shared/orchestrationV2Timeline";
 
-import { Provider, Story, Thread } from "../../orchestration-v2/story/Story.ts";
+import { Provider, Story, Thread } from "../../../testkit/story/Story.ts";
 
 describe("Spec: Run lost to its provider server", () => {
   const story = Story.make({

@@ -27,7 +27,8 @@ const shortcut = {
 
 const wireRules = [
   { command: "terminal.toggle", shortcut },
-  { command: "thread.recent.next", shortcut },
+  // Unknown to these contracts (thread.recent.next was, until upstream added it in 1.68.4).
+  { command: "thread.someFutureCommand", shortcut },
   { command: "someFuture.command", shortcut, whenAst: { type: "identifier", name: "x" } },
   { command: "script.build.run", shortcut },
 ];

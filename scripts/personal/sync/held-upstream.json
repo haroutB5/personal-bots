@@ -87,6 +87,22 @@
       "revertCommit": null,
       "heldAt": "2026-11-13",
       "upstream": "7bd9134824"
+    },
+    {
+      "id": "terminal-browser-pages",
+      "aliases": ["decision:terminal-browser-pages"],
+      "shas": ["56c4cb9403f"],
+      "area": "integrated terminal / built-in browser (apps/server terminal/Manager.ts, terminal/browserCommand.ts, preview/ThreadBrowser.ts)",
+      "whatChanged": "On a Linux host, T3 now sets a BROWSER command in its integrated terminals. A web page that a terminal command opens (gh auth login --web, a dev server's --open) then shows up as a new tab in the thread's built-in browser, visible from web and phone, instead of the laptop's default browser. A BROWSER you set yourself still wins. Merged in 1.68.4 but held off: apps/server/src/personal/terminalBrowserPages.ts skips upstream's BROWSER script unless T3CODE_TERMINAL_BROWSER_PAGES=on (BROWSER is not set in integrated terminals on this host today).",
+      "options": [
+        "Take it: pages from terminal commands open in the thread's built-in browser, so you can see them from the phone",
+        "Keep today's behaviour: terminals get no BROWSER from T3 and pages open in the laptop's default browser"
+      ],
+      "recommendation": "Take it if you mostly work from the phone, because sign-in pages then become reachable there. Before turning it on, check that these tabs do not open in the Playwright browser the bots share.",
+      "holdBy": "keep_ours",
+      "revertCommit": null,
+      "heldAt": "2026-12-16",
+      "upstream": "05f5f232e6c"
     }
   ],
   "$acceptedComment": "Decisions the owner has already answered. A key listed here is settled: ship that upstream change like any other improvement, never hold it and never ask again. The daily sync also matches a triage decision by `aliases` (other names it has been given) and by upstream `shas`. Remove an entry only if the owner changes his mind.",
@@ -143,11 +159,6 @@
       "path": "apps/server/src/persistence/reconcileV2PreviewMigration.test.ts",
       "action": "keep-our-delete",
       "why": "The V2 preview reconciler lost its caller in the V2 port, so its file and test were deleted (3a3668074c4)."
-    },
-    {
-      "path": "apps/server/src/orchestration-v2/FoundationPersistence.test.ts",
-      "action": "accept-upstream-delete",
-      "why": "Upstream moved these cases into EventSink.test.ts. Our change was the sqlite-writer-worker hold's atomicBatches assertion; while that hold stands, EventSink.test.ts fails until the same assertion is applied there, so nothing is lost silently."
     }
   ]
 }

@@ -21,7 +21,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
+import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/adapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -42,7 +42,7 @@ const instanceId = ProviderInstanceId.make("deepseek-engine-test");
 const threadId = ThreadId.make("thread-deepseek-engine");
 const decodeSettings = Schema.decodeSync(DeepSeekSettings);
 
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: process.cwd(),
@@ -59,7 +59,7 @@ const testLayer = TestProviderHost.layer().pipe(
   ),
 );
 
-const markerSession = (): ProviderAdapter.ProviderAdapterV2SessionRuntime => ({
+const markerSession = (): ProviderAdapter.ProviderAdapterSessionRuntime => ({
   instanceId,
   driver: DEEPSEEK,
   providerSessionId: ProviderSessionId.make("marker-session"),
@@ -70,7 +70,7 @@ const markerSession = (): ProviderAdapter.ProviderAdapterV2SessionRuntime => ({
     status: "ready",
     cwd: "claude-adapter-marker",
     model: "deepseek-flash",
-    capabilities: AcpProviderCapabilitiesV2,
+    capabilities: AcpProviderCapabilities,
     createdAt: DateTime.nowUnsafe(),
     updatedAt: DateTime.nowUnsafe(),
     lastError: null,
@@ -88,10 +88,10 @@ const markerSession = (): ProviderAdapter.ProviderAdapterV2SessionRuntime => ({
 });
 
 const markerAdapter = () =>
-  ProviderAdapter.ProviderAdapterV2.of({
+  ProviderAdapter.ProviderAdapter.of({
     instanceId,
     driver: DEEPSEEK,
-    getCapabilities: () => Effect.succeed(AcpProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(AcpProviderCapabilities),
     planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
     openSession: () => Effect.succeed(markerSession()),
   });

@@ -6,7 +6,15 @@
  */
 import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";
 
-import { resetMillis } from "./usageLimits.ts";
+/**
+ * The window's reset as epoch ms, or null when absent or unreadable. Our own
+ * copy: upstream un-exported its resetMillis when it reverted per-account quotas.
+ */
+function resetMillis(window: ServerProviderUsageWindow): number | null {
+  if (window.resetsAt === undefined) return null;
+  const at = Date.parse(window.resetsAt);
+  return Number.isFinite(at) ? at : null;
+}
 
 /** True once the clock has passed the window's reset, so its reading no longer applies. */
 export function windowHasReset(window: ServerProviderUsageWindow, now: number): boolean {

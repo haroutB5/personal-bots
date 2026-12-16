@@ -2527,8 +2527,8 @@ describe("secrets boundary: a bot that tries to print its keys", () => {
               driver: "claudeAgent",
               threadId,
               ...body,
-            }) as unknown as ProviderAdapter.ProviderAdapterV2Event;
-          const emitted: Array<ProviderAdapter.ProviderAdapterV2Event> = [
+            }) as unknown as ProviderAdapter.ProviderAdapterEvent;
+          const emitted: Array<ProviderAdapter.ProviderAdapterEvent> = [
             ...cut(envOutput, 7).map((chunk) =>
               event({ type: "command_output.delta", threadId, itemId: "cmd", chunk }),
             ),

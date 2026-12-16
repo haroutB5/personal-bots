@@ -23,13 +23,13 @@ config.resolver.nodeModulesPaths = [
   path.join(workspaceRoot, "node_modules"),
 ];
 
-// The phone pins react 19.2.3 while personal-client tests against catalog react
-// 19.3.0, so a bare import of a package that holds React context resolves to a
-// second copy inside personal-client. Each copy creates its own context, which
-// splits atom state between the screens and the commands they run.
+// The phone pins react 19.2.3 but personal-client tests against catalog react 19.3.0,
+// so packages holding React context would load a second copy and split atom state.
+// gt-i18n: take client-runtime's pnpm copy so the bundle carries GT only once.
 const SINGLETONS = {
   "@effect/atom-react": __dirname,
   scheduler: path.dirname(require.resolve("react-native/package.json")),
+  "gt-i18n": path.join(workspaceRoot, "packages", "client-runtime"),
 };
 
 const singletonFor = (moduleName) =>

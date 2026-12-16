@@ -1,4 +1,5 @@
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -48,6 +49,10 @@ export const sqliteCacheMbFromEnv = (value: string | undefined): number | null =
     ? mb
     : SQLITE_CACHE_DEFAULT_MB;
 };
+export const SqliteClientLayer = Context.Reference<typeof NodeSqliteClient.layer>(
+  "t3/persistence/Sqlite/SqliteClientLayer",
+  { defaultValue: () => NodeSqliteClient.layer },
+);
 
 export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDatabaseError>()(
   "ServerOwnsDatabaseError",
@@ -194,6 +199,7 @@ const makeLayerFromPath = <E = never, R = never>(migrate?: Effect.Effect<unknown
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const sqliteClientLayer = yield* SqliteClientLayer;
     yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
     // Read once at startup: one serialized worker owns the writer unless the
     // kill switch is set, and `off` restores the in-thread bridge exactly.
@@ -216,15 +222,17 @@ const makeLayerFromPath = <E = never, R = never>(migrate?: Effect.Effect<unknown
       const error = missingDatabaseError(dbPath);
       if (error) return yield* error;
     } else if (yield* fs.exists(`${resolved}-wal`)) {
-      yield* checkDatabaseFile(dbPath).pipe(
+      yield* checkDatabaseFile(dbPath, { sqliteClientLayer }).pipe(
         // On contention the worker waits up to five seconds without blocking the event loop.
-        Effect.catchIf(isDatabaseBusy, () => checkDatabaseFile(dbPath, { writerWorker: true })),
+        Effect.catchIf(isDatabaseBusy, () =>
+          checkDatabaseFile(dbPath, { writerWorker: true, sqliteClientLayer }),
+        ),
         Effect.mapError(openError),
       );
     }
     return Layer.provideMerge(
       layerSetup(dbPath, migrate),
-      NodeSqliteClient.layer({
+      sqliteClientLayer({
         filename: dbPath,
         worker,
         // hbots hold sqlite-writer-worker: upstream passes `writerWorker: true` (its own writer

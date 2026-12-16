@@ -31,10 +31,10 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
-  AcpProviderCapabilitiesV2,
-  makeAcpAdapterV2,
-  type AcpAdapterV2Flavor,
-  type AcpAdapterV2RuntimeInput,
+  AcpProviderCapabilities,
+  makeAcpAdapter,
+  type AcpAdapterFlavor,
+  type AcpAdapterRuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 
@@ -207,8 +207,8 @@ export interface DeepSeekDshAdapterOptions {
   readonly selfInvocation: SelfInvocation;
   /** `<stateDir>/dsh`; the tests point it at a temp dir. */
   readonly dshHome?: string;
-  readonly nativeLogging?: Parameters<typeof makeAcpAdapterV2>[0]["nativeLogging"];
-  readonly testHooks?: Parameters<typeof makeAcpAdapterV2>[0]["testHooks"];
+  readonly nativeLogging?: Parameters<typeof makeAcpAdapter>[0]["nativeLogging"];
+  readonly testHooks?: Parameters<typeof makeAcpAdapter>[0]["testHooks"];
   /** Replaces only the child command (tests). The launch patch and environment stay. */
   readonly spawnForTest?: (input: {
     readonly patchFile: string;
@@ -226,7 +226,7 @@ export interface DeepSeekDshAdapterOptions {
   readonly forgetProcess?: (threadId: string, pid?: number) => void;
 }
 
-const DSH_PROVIDER_CAPABILITIES: OrchestrationV2ProviderCapabilities = AcpProviderCapabilitiesV2;
+const DSH_PROVIDER_CAPABILITIES: OrchestrationV2ProviderCapabilities = AcpProviderCapabilities;
 
 /**
  * One session's flavour. The launch patch needs inputs the shared adapter does
@@ -240,7 +240,7 @@ function makeDshFlavor(input: {
   readonly fileSystem: FileSystem.FileSystem;
   readonly host: ProviderHost.ProviderHost["Service"];
   readonly path: Path.Path;
-}): AcpAdapterV2Flavor {
+}): AcpAdapterFlavor {
   const { options, session, states, fileSystem, host, path } = input;
   const dshHome = options.dshHome ?? path.join(host.paths.stateDir, DSH_HOME_DIR_NAME);
   /** Tools whose leaked markup this session removed, waiting for a log context. */
@@ -265,7 +265,7 @@ function makeDshFlavor(input: {
   });
 
   const makeRuntime = Effect.fn("DeepSeekDshAdapter.makeRuntime")(function* (
-    runtimeInput: AcpAdapterV2RuntimeInput,
+    runtimeInput: AcpAdapterRuntimeInput,
   ) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const provideFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) =>
@@ -531,7 +531,7 @@ export const makeDeepSeekDshAdapter = Effect.fn("makeDeepSeekDshAdapter")(functi
     Effect.provideService(Path.Path, path),
     Effect.ignore,
   );
-  return ProviderAdapter.ProviderAdapterV2.of({
+  return ProviderAdapter.ProviderAdapter.of({
     instanceId: options.instanceId,
     driver: DRIVER_KIND,
     getCapabilities: Effect.fn("DeepSeekDshAdapter.getCapabilities")(() =>
@@ -541,14 +541,14 @@ export const makeDeepSeekDshAdapter = Effect.fn("makeDeepSeekDshAdapter")(functi
       Effect.succeed(acpSelectionTransition(planInput)),
     ),
     openSession: Effect.fn("DeepSeekDshAdapter.openSession")(function* (
-      sessionInput: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+      sessionInput: ProviderAdapter.ProviderAdapterOpenSessionInput,
     ) {
       const session: DshSessionContext = {
         threadId: String(sessionInput.threadId),
         botId: sessionInput.personal?.personalBotId,
         mode: dshAgentModeFromSelection(sessionInput.modelSelection),
       };
-      const inner = yield* makeAcpAdapterV2({
+      const inner = yield* makeAcpAdapter({
         instanceId: options.instanceId,
         flavor: makeDshFlavor({ options, session, states, fileSystem, host, path }),
         selfInvocation: options.selfInvocation,

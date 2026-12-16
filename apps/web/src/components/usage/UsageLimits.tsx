@@ -6,7 +6,9 @@ import {
   ServerProvider,
   ServerProviderResetCredits,
   ServerProviderUsageWindow,
+  UsageProviderKind,
 } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import { resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
 import {
@@ -28,6 +30,7 @@ import { Fragment, useLayoutEffect, useState } from "react";
 
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { observeResize } from "../../lib/observeResize";
+import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -42,10 +45,11 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
+import { UsageLimitsPooled } from "./UsageLimitsPooled";
 import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { toastManager } from "../ui/toast";
+import { useShownUsagePresentations } from "~/features/personal/usage/useShownUsagePresentations";
 
 const PACE: Record<LimitPace, { readonly label: string; readonly icon: typeof GaugeIcon }> = {
   ahead: {
@@ -66,7 +70,7 @@ export function barColor(driver: ServerProvider["driver"]): string {
   return presentation?.color ?? "var(--foreground)";
 }
 
-function PaceIcon({ pace }: { readonly pace: LimitPace }) {
+export function PaceIcon({ pace }: { readonly pace: LimitPace }) {
   const Icon = PACE[pace].icon;
   const m = useMessages();
   return (
@@ -110,7 +114,7 @@ function paceMarkStyles(timeLeft: number | null) {
  * Pace mark styles for the bar given the returned ref. Below 6px there is no room for the gap
  * and tick, so the bar draws neither, as the mobile bars do.
  */
-function usePaceMark(timeLeft: number | null) {
+export function usePaceMark(timeLeft: number | null) {
   const [bar, setBar] = useState<HTMLElement | null>(null);
   const [roomy, setRoomy] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the bar DOM width before paint and remeasures through a ResizeObserver
@@ -281,7 +285,7 @@ const OUTCOME_TEXT: Record<ProviderConsumeResetCreditOutcome, string> = {
   alreadyRedeemed: msg("That credit was already redeemed."),
 };
 
-function useResetCredit(environmentId: EnvironmentId, ledgerLabel: string | undefined) {
+export function useResetCredit(environmentId: EnvironmentId) {
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const consume = useAtomCommand(serverEnvironment.consumeResetCredit, { reportFailure: false });
   const m = useMessages();
@@ -301,38 +305,16 @@ function useResetCredit(environmentId: EnvironmentId, ledgerLabel: string | unde
     )
       setStatus(RESET_CREDIT_PAIR_AGAIN_TEXT);
     setConfirming(false);
-    if (
-      !confirming ||
-      busy ||
-      !choice ||
-      !readEnvironmentScope(environmentId, AuthProvidersManageScope)
-    )
-      return;
+    if (!choice || !readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
     setBusy(true);
     setStatus(null);
     const result = await consume({ environmentId, input: choice.input });
     setBusy(false);
-    const message =
-      result._tag === "Success"
-        ? (result.value.warning ?? m(OUTCOME_TEXT[result.value.outcome]))
-        : resetCreditFailureText(result, m);
-    // The ledger can lose the whole credit column before the server returns. Chat keeps its snapshot.
-    if (!ledgerLabel) {
-      setStatus(message);
+    if (result._tag === "Success") {
+      setStatus(result.value.warning ?? m(OUTCOME_TEXT[result.value.outcome]));
       return;
     }
-    toastManager.add({
-      title: ledgerLabel,
-      description: message,
-      type:
-        result._tag === "Failure"
-          ? "error"
-          : result.value.warning
-            ? "warning"
-            : result.value.outcome === "reset"
-              ? "success"
-              : "info",
-    });
+    setStatus(resetCreditFailureText(result, m));
   };
 
   const confirm = (next: ResetCreditChoice) => {
@@ -346,17 +328,15 @@ function useResetCredit(environmentId: EnvironmentId, ledgerLabel: string | unde
 
 /** Require confirmation because redemption spends credits. Mount outside popovers, which stack above
  * dialogs and unmount on close. */
-function ResetCreditDialog({
+export function ResetCreditDialog({
   open,
   onOpenChange,
-  accountLabel,
   choice,
   onConfirm,
   disabled = false,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly accountLabel: string | undefined;
   readonly choice: ResetCreditChoice | null;
   readonly onConfirm: () => void;
   readonly disabled?: boolean;
@@ -368,12 +348,7 @@ function ResetCreditDialog({
           <AlertDialogTitle>
             <T>Use a reset credit?</T>
           </AlertDialogTitle>
-          <AlertDialogDescription>
-            {accountLabel && (
-              <span className="mb-1 block font-medium text-foreground">{accountLabel}</span>
-            )}
-            {choice?.confirmDescription}
-          </AlertDialogDescription>
+          <AlertDialogDescription>{choice?.confirmDescription}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogClose render={<Button variant="outline" />}>
@@ -391,18 +366,16 @@ function ResetCreditDialog({
 export function ResetCredits({
   environmentId,
   input,
-  ledgerLabel,
   credits,
   now,
 }: {
   readonly environmentId: EnvironmentId;
   readonly input: ProviderConsumeResetCreditInput;
-  readonly ledgerLabel?: string;
   readonly credits: ServerProviderResetCredits;
   readonly now: number;
 }) {
   const { canManageProviders, choice, confirming, setConfirming, confirm, busy, status, redeem } =
-    useResetCredit(environmentId, ledgerLabel);
+    useResetCredit(environmentId);
   const gt = useGT();
   const m = useMessages();
   if (credits.availableCount === 0 && status === null) return null;
@@ -410,7 +383,7 @@ export function ResetCredits({
   const offer = resetCreditOffer(credits.availableCount, canManageProviders);
   return (
     <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-      {resetCreditChoices(credits, input, now, Boolean(ledgerLabel), m).map((choice) => (
+      {resetCreditChoices(credits, input, now, false, m).map((choice) => (
         <div key={choice.key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="tabular-nums">{choice.summary}</span>
           {offer._tag === "Hidden" || choice.availableCount === 0 ? null : offer._tag ===
@@ -427,11 +400,56 @@ export function ResetCredits({
       <ResetCreditDialog
         open={confirming}
         onOpenChange={setConfirming}
-        accountLabel={ledgerLabel}
         choice={choice}
         onConfirm={() => void redeem()}
         disabled={!canManageProviders}
       />
     </div>
   );
+}
+
+/** Advance now only on explicit refresh to avoid page repaints from ticking. */
+export function UsageLimitsSection({
+  selectedEnvironmentIds,
+  hiddenProviders,
+  now,
+}: {
+  readonly selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
+  readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
+  readonly now: number;
+}) {
+  // personal-bots fork: drop the bots server's providers whose "Show usage" the owner turned off.
+  const presentations = useShownUsagePresentations(
+    useAtomValue(environmentPresentations.presentationsWithProvidersAtom),
+  );
+  const hiddenDrivers = new Set<ServerProvider["driver"]>(
+    [...hiddenProviders].map((provider) => PROVIDER_PRESENTATION[provider].driverKind),
+  );
+  const isVisible = (driver: ServerProvider["driver"]) => !hiddenDrivers.has(driver);
+  const selected = new Map(
+    [...presentations].flatMap(([id, presentation]) => {
+      if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(id)) return [];
+      const config = presentation.serverConfig;
+      if (hiddenDrivers.size === 0 || config === null) return [[id, presentation] as const];
+      return [
+        [
+          id,
+          {
+            ...presentation,
+            serverConfig: {
+              ...config,
+              providers: config.providers.filter((provider) => isVisible(provider.driver)),
+              usageLimitSources: config.usageLimitSources?.flatMap((source) => {
+                const accounts = source.accounts.filter((account) => isVisible(account.driver));
+                return accounts.length === 0 && source.accounts.length > 0
+                  ? []
+                  : [{ ...source, accounts }];
+              }),
+            },
+          },
+        ] as const,
+      ];
+    }),
+  );
+  return <UsageLimitsPooled presentations={selected} now={now} />;
 }

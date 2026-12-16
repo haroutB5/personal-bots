@@ -18,7 +18,7 @@ import type { DeepSeekEngine } from "./engine.ts";
 import type { DeepSeekTextGenerationFactory } from "./textGeneration.ts";
 
 export interface DeepSeekEngineHostService {
-  /** The app's `createClaudeAdapterV2`, already bound to its own services. */
+  /** The app's `createClaudeAdapter`, already bound to its own services. */
   readonly createClaudeAdapter: DeepSeekClaudeAdapterFactory;
   /** The app's Claude text-generation runtime, already bound to its own services. */
   readonly createTextGeneration: DeepSeekTextGenerationFactory;

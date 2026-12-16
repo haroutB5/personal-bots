@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 
 import { personalTaskMessageContext } from "../tasks/taskShared.ts";
 import type { PersonalTurnContextShape } from "../turnContext/PersonalTurnContext.ts";
-import { Provider, Story, Thread } from "../../orchestration-v2/story/Story.ts";
+import { Provider, Story, Thread } from "../../../testkit/story/Story.ts";
 
 const personalTurnContext: PersonalTurnContextShape = {
   sessionInstructions: () => Effect.succeedSome("BOT PERSONA"),

@@ -1,0 +1,461 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  ProviderInstanceId,
+  ProviderReplayEntry,
+  type ProviderReplayTranscript,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as UrlParams from "effect/http/UrlParams";
+
+import * as OpenCode2Client from "@t3tools/provider-opencode/server/v2/OpenCode2Client";
+import * as OpenCode2Server from "@t3tools/provider-opencode/server/v2/OpenCode2Server";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import type { ProviderReplayGate } from "@t3tools/provider-testing/replayGate";
+import type { OrchestratorV2ProviderReplayHarness } from "../../../testkit/ProviderReplayHarness.ts";
+import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import { OPENCODE_PROVIDER } from "@t3tools/provider-opencode/testing";
+import {
+  OpenCodeReplayController,
+  OpenCodeReplayTranscriptDecodeError,
+} from "./OpenCodeAdapter.testkit.ts";
+import * as OpenCode2Adapter from "@t3tools/provider-opencode/server/v2/adapter";
+
+export const OPENCODE2_HTTP_PROTOCOL = "opencode2-http.sse" as const;
+const BASE_URL = "http://opencode2.replay";
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const OpenCode2ReplayTranscript = Schema.Struct({
+  provider: Schema.Literal(OPENCODE_PROVIDER),
+  protocol: Schema.Literal(OPENCODE2_HTTP_PROTOCOL),
+  version: Schema.String,
+  scenario: Schema.String,
+  metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  entries: Schema.Array(ProviderReplayEntry),
+});
+type OpenCode2ReplayTranscript = typeof OpenCode2ReplayTranscript.Type;
+const decodeOpenCode2ReplayTranscript = Schema.decodeUnknownEffect(OpenCode2ReplayTranscript);
+
+const operationOf = (
+  method: string,
+  path: string,
+  query: Record<string, unknown>,
+  body: unknown,
+) => {
+  if (method === "GET" && path === "/api/experimental/job" && query.kind === "image")
+    return { type: "imageJobs", input: query };
+  if (method === "GET" && path.startsWith("/api/fs/read/"))
+    return { type: "image.read", input: { path, ...query } };
+  const rpc = /^\/api\/rpc\/([^/]+)\/([^/]+)$/.exec(path);
+  if (method === "POST" && rpc !== null)
+    return {
+      type: "rpc.call",
+      input: { rpcID: rpc[1], method: rpc[2], ...query, ...(body as object) },
+    };
+  if (method === "GET" && path === "/api/experimental/job")
+    return { type: "job.list", input: query };
+  const shell = /^\/api\/shell(?:\/([^/]+)(\/output)?)?$/.exec(path);
+  if (shell !== null) {
+    const input = { ...(shell[1] === undefined ? {} : { id: shell[1] }), ...query };
+    return {
+      type: `shell.${method === "DELETE" ? "remove" : shell[2] ? "output" : shell[1] ? "get" : "list"}`,
+      input,
+    };
+  }
+  const session = /^\/api\/session\/([^/]+)(\/.*)?$/.exec(path);
+  if (method === "GET" && path === "/api/event") return { type: "event.subscribe" };
+  if (method === "GET" && path === "/api/model") return { type: "model.list", input: query };
+  if (method === "GET" && path === "/api/agent") return { type: "agent.list", input: query };
+  if (method === "POST" && path === "/api/session") return { type: "session.create", input: body };
+  if (method === "GET" && path === "/api/session/active") return { type: "session.active" };
+  if (method === "GET" && path === "/api/command") return { type: "command.list", input: query };
+  const mcp = /^\/api\/experimental\/mcp\/([^/]+)$/.exec(path);
+  if (mcp !== null && method === "PUT") {
+    return { type: "mcp.add", input: { server: mcp[1], ...query, ...(body as object) } };
+  }
+  if (mcp !== null && method === "DELETE") {
+    return { type: "mcp.remove", input: { server: mcp[1], ...query } };
+  }
+  const entry = /^\/api\/experimental\/session\/([^/]+)\/instructions\/entries\/([^/]+)$/.exec(
+    path,
+  );
+  if (entry !== null && method === "PUT") {
+    return {
+      type: "session.instructions.entry.put",
+      input: { sessionID: entry[1], key: entry[2], ...(body as object) },
+    };
+  }
+  if (method === "GET" && path === "/api/skill") return { type: "skill.list", input: query };
+  if (session !== null) {
+    const [, sessionID, rest = ""] = session;
+    // The client sends absent optional fields as `null`; recordings omit them.
+    const fields = Object.entries((body ?? {}) as Record<string, unknown>).filter(
+      ([, value]) => value !== null,
+    );
+    const input = { sessionID, ...query, ...Object.fromEntries(fields) };
+    if (method === "GET" && rest === "") return { type: "session.get", input };
+    if (method === "DELETE" && rest === "") return { type: "session.remove", input };
+    if (method === "PATCH" && rest === "") return { type: "session.update", input };
+    if (method === "POST" && rest === "/prompt") return { type: "session.prompt", input };
+    if (method === "POST" && rest === "/command") return { type: "session.command", input };
+    if (method === "POST" && rest === "/compact") return { type: "session.compact", input };
+    if (method === "POST" && rest === "/interrupt") return { type: "session.interrupt", input };
+    if (method === "POST" && rest === "/model") return { type: "session.switchModel", input };
+    if (method === "POST" && rest === "/agent") return { type: "session.switchAgent", input };
+    if (method === "POST" && rest === "/move") return { type: "session.move", input };
+    if (method === "POST" && rest === "/synthetic") return { type: "session.synthetic", input };
+    if (method === "POST" && rest === "/fork") return { type: "session.fork", input };
+    if (method === "POST" && rest === "/revert/stage") {
+      return { type: "session.revert.stage", input };
+    }
+    if (method === "POST" && rest === "/revert/commit") {
+      return { type: "session.revert.commit", input };
+    }
+    if (method === "DELETE" && rest === "/revert") return { type: "session.revert.clear", input };
+    const inbox = /^\/inbox\/([^/]+)$/.exec(rest);
+    if (method === "DELETE" && inbox !== null) {
+      const inboxID = decodeURIComponent(inbox[1] ?? "");
+      return { type: "session.inbox.cancel", input: { ...input, inboxID } };
+    }
+    if (method === "GET" && rest === "/message") return { type: "message.list", input };
+    const message = /^\/message\/([^/]+)$/.exec(rest);
+    if (method === "GET" && message !== null) {
+      const messageID = decodeURIComponent(message[1] ?? "");
+      return { type: "session.message.get", input: { ...input, messageID } };
+    }
+    if (method === "GET" && rest === "/permission") return { type: "permission.list", input };
+    if (method === "GET" && rest === "/form") return { type: "session.form.list", input };
+    const form = /^\/form\/([^/]+)(\/reply)?$/.exec(rest);
+    if (form !== null) {
+      const formInput = { ...input, formID: form[1] };
+      if (method === "POST" && form[2] !== undefined) {
+        return { type: "session.form.reply", input: formInput };
+      }
+      if (method === "DELETE") return { type: "session.form.cancel", input: formInput };
+    }
+    const permission = /^\/permission\/([^/]+)\/reply$/.exec(rest);
+    if (method === "POST" && permission !== null) {
+      return { type: "permission.reply", input: { ...input, requestID: permission[1] } };
+    }
+  }
+  return { type: `${method} ${path}`, input: { ...query, body } };
+};
+
+const replayHttpClient = (
+  controller: OpenCodeReplayController,
+  replayGate: ProviderReplayGate | undefined,
+  onPrompt: ((input: unknown) => void) | undefined,
+  beforeResponse: ((path: string) => Effect.Effect<void>) | undefined,
+  onOperation?: ((type: string, input: unknown) => void) | undefined,
+) =>
+  HttpClient.make((request, url) =>
+    Effect.tryPromise({
+      try: async () => {
+        if (controller.exited && controller.finished) {
+          throw new Error("The replayed OpenCode server has exited.");
+        }
+        const raw =
+          request.body._tag === "Uint8Array"
+            ? new TextDecoder().decode(request.body.body)
+            : undefined;
+        const query = UrlParams.toRecord(UrlParams.fromInput(url.searchParams));
+        const operation = operationOf(
+          request.method,
+          url.pathname,
+          query,
+          raw === undefined ? undefined : decodeJson(raw),
+        );
+        // HTTP streams and requests use separate connections; deliver prior recorded inbound data before matching requests.
+        if (operation.type !== "event.subscribe") await controller.untilInboundDelivered();
+        if (operation.type === "session.prompt") onPrompt?.(operation.input);
+        onOperation?.(String(operation.type), operation.input);
+        await controller.expectOutbound(operation);
+        if (operation.type === "event.subscribe") {
+          controller.exited = false;
+          const encoder = new TextEncoder();
+          const events = controller.events(undefined, replayGate?.beforeEmit);
+          const frames = events[Symbol.asyncIterator]();
+          const body = new ReadableStream<Uint8Array>({
+            async pull(stream) {
+              const next = await frames.next();
+              if (next.done === true) stream.close();
+              else stream.enqueue(encoder.encode(`data: ${encodeJson(next.value)}\n\n`));
+            },
+          });
+          return new Response(body, { headers: { "content-type": "text/event-stream" } });
+        }
+        // Recorded responses are the raw HTTP bodies; `null` is an empty 204.
+        const body = await controller.response(operation.type);
+        if (typeof body === "object" && body !== null && "imageBase64" in body) {
+          return new Response(Buffer.from(String(body.imageBase64), "base64"), {
+            headers: { "content-type": "image/png" },
+          });
+        }
+        if (body === "<hang>") return new Promise<Response>(() => {});
+        if (typeof body === "object" && body !== null && "status" in body && "body" in body) {
+          return new Response(encodeJson(body.body), {
+            status: Number(body.status),
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return body === null
+          ? new Response(null, { status: 204 })
+          : new Response(encodeJson(body), { headers: { "content-type": "application/json" } });
+      },
+      catch: (cause) =>
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({ request, cause }),
+        }),
+    }).pipe(
+      Effect.map((response) => HttpClientResponse.fromWeb(request, response)),
+      Effect.tap(() => beforeResponse?.(url.pathname) ?? Effect.void),
+    ),
+  );
+
+export const replayServer = (
+  transcript: ProviderReplayTranscript,
+  options?: {
+    readonly external?: boolean;
+    readonly processExit?: Effect.Effect<void>;
+    readonly beforeResponse?: (path: string) => Effect.Effect<void>;
+    readonly onPrompt?: (input: unknown) => void;
+    /** Sees every request the adapter sends, by operation type. */
+    readonly onOperation?: (type: string, input: unknown) => void;
+    readonly replayGate?: ProviderReplayGate;
+    readonly borrowers?: { current: number };
+    readonly alive?: { current: boolean };
+    readonly connections?: { opened: number; closed: number };
+  },
+) =>
+  Effect.gen(function* () {
+    const controller = new OpenCodeReplayController(transcript);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        options?.replayGate?.releaseAll();
+        controller.assertComplete();
+      }),
+    );
+    const opencode = yield* OpenCode2Client.make.pipe(
+      Effect.provideService(
+        HttpClient.HttpClient,
+        replayHttpClient(
+          controller,
+          options?.replayGate,
+          options?.onPrompt,
+          options?.beforeResponse,
+          options?.onOperation,
+        ),
+      ),
+    );
+    const connection = {
+      ...(yield* opencode.connect({ baseUrl: BASE_URL, password: "replay" })),
+      url: BASE_URL,
+      version: transcript.version,
+      external: options?.external ?? false,
+      alive:
+        options?.alive === undefined
+          ? // Upstream's recovery tests expect a replaced server; the fork's resubscribe tests pass `alive`.
+            Effect.succeed(false)
+          : Effect.sync(() => options.alive?.current ?? true),
+      ...(options?.external ? {} : { processExit: options?.processExit ?? Effect.never }),
+    };
+    const borrowers = options?.borrowers;
+    const connections = options?.connections;
+    const lend = <A, E, R>(use: (lent: typeof connection) => Effect.Effect<A, E, R>) =>
+      connections === undefined
+        ? use(connection)
+        : Effect.acquireUseRelease(
+            Effect.sync(() => {
+              connections.opened += 1;
+            }),
+            () => use(connection),
+            () =>
+              Effect.sync(() => {
+                connections.closed += 1;
+              }),
+          );
+    return OpenCode2Server.OpenCode2Server.of({
+      withConnection: (use) =>
+        borrowers === undefined
+          ? lend(use)
+          : Effect.acquireUseRelease(
+              Effect.sync(() => {
+                borrowers.current += 1;
+              }),
+              () => lend(use),
+              () =>
+                Effect.sync(() => {
+                  borrowers.current -= 1;
+                }),
+            ),
+      withBotConnection: (_input, use) => lend(use),
+      forget: Effect.void,
+      closeIdle: Effect.void,
+      connections: Stream.never,
+    });
+  });
+
+const makeReplayAdapter = (
+  transcript: ProviderReplayTranscript,
+  options?: {
+    readonly external?: boolean;
+    readonly processExit?: Effect.Effect<void>;
+    readonly beforeResponse?: (path: string) => Effect.Effect<void>;
+    readonly onPrompt?: (input: unknown) => void;
+    /** Sees every request the adapter sends, by operation type. */
+    readonly onOperation?: (type: string, input: unknown) => void;
+    readonly replayGate?: ProviderReplayGate;
+    readonly borrowers?: { current: number };
+    readonly alive?: { current: boolean };
+    readonly connections?: { opened: number; closed: number };
+  },
+) =>
+  Effect.gen(function* () {
+    const server = yield* replayServer(transcript, options);
+    return yield* OpenCode2Adapter.make(ProviderInstanceId.make("opencode")).pipe(
+      Effect.provideService(OpenCode2Server.OpenCode2Server, server),
+    );
+  });
+
+const layerReplayHost = TestProviderHost.layer().pipe(
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+const layerReplayHostWithAttachments = (
+  attachmentsDir: string,
+  resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>,
+) =>
+  Layer.effect(
+    ProviderHost.ProviderHost,
+    Effect.gen(function* () {
+      const host = yield* ProviderHost.ProviderHost;
+      return ProviderHost.ProviderHost.of({
+        ...host,
+        paths: { ...host.paths, attachmentsDir },
+        resolveAttachmentPath: (attachment) =>
+          resolveAttachmentPath({ attachmentsDir, attachment }),
+        ...(resolveExtractedTextPath === undefined ? {} : { resolveExtractedTextPath }),
+      });
+    }),
+  ).pipe(Layer.provide(layerReplayHost));
+
+function layerRegistry(
+  transcript: OpenCode2ReplayTranscript,
+  options?: { readonly replayGate?: ProviderReplayGate },
+) {
+  return Layer.unwrap(
+    makeReplayAdapter(transcript, { external: true, ...options }).pipe(
+      Effect.map((adapter) => ProviderAdapterRegistry.layerFromAdapters([adapter])),
+    ),
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(layerReplayHost, IdAllocator.layer).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  );
+}
+
+export const openCode2ReplayAdapter = (
+  entries: ReadonlyArray<ProviderReplayEntry>,
+  options?: {
+    readonly external?: boolean;
+    readonly processExit?: Effect.Effect<void>;
+    readonly beforeResponse?: (path: string) => Effect.Effect<void>;
+    readonly version?: string;
+    readonly onPrompt?: (input: unknown) => void;
+    readonly onOperation?: (type: string, input: unknown) => void;
+    /** The opening thread's persona, as the session manager passes it. */
+    readonly systemInstructions?: string;
+    /** A thread's own persona for its turns, as the session manager passes it. */
+    readonly turnSystemInstructions?: (threadId: ThreadId) => string | undefined;
+    readonly borrowers?: { current: number };
+    readonly alive?: { current: boolean };
+    readonly connections?: { opened: number; closed: number };
+    readonly replayGate?: ProviderReplayGate;
+    readonly attachmentsDir?: string;
+    readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
+    readonly fileSystem?: FileSystem.FileSystem;
+  },
+) =>
+  Effect.gen(function* () {
+    const fileSystem = options?.fileSystem ?? (yield* FileSystem.FileSystem);
+    const adapter = yield* makeReplayAdapter(
+      {
+        provider: OPENCODE_PROVIDER,
+        protocol: OPENCODE2_HTTP_PROTOCOL,
+        version: options?.version ?? "2.0.18",
+        scenario: "opencode2_adapter",
+        entries,
+      },
+      options,
+    ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+    const openerInstructions = options?.systemInstructions;
+    const turnInstructions = options?.turnSystemInstructions;
+    if (openerInstructions === undefined && turnInstructions === undefined) return adapter;
+    // The persona rides on openSession and on each turn, like the session manager passes it.
+    return {
+      ...adapter,
+      openSession: (input: Parameters<typeof adapter.openSession>[0]) =>
+        adapter
+          .openSession({
+            ...input,
+            ...(openerInstructions === undefined ? {} : { systemInstructions: openerInstructions }),
+          })
+          .pipe(
+            Effect.map((session) => ({
+              ...session,
+              startTurn: (turn: Parameters<typeof session.startTurn>[0]) => {
+                const own = turnInstructions?.(turn.threadId);
+                return session.startTurn(
+                  own === undefined ? turn : { ...turn, systemInstructions: own },
+                );
+              },
+            })),
+          ),
+    } satisfies typeof adapter;
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        options?.attachmentsDir === undefined
+          ? layerReplayHost
+          : layerReplayHostWithAttachments(
+              options.attachmentsDir,
+              options.resolveExtractedTextPath,
+            ),
+        IdAllocator.layer,
+      ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ),
+  );
+
+export const OpenCode2OrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness<
+  OpenCode2ReplayTranscript,
+  OpenCodeReplayTranscriptDecodeError
+> = {
+  driver: OPENCODE_PROVIDER,
+  decodeTranscript: (transcript: ProviderReplayTranscript) =>
+    decodeOpenCode2ReplayTranscript(transcript).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OpenCodeReplayTranscriptDecodeError({
+            driver: transcript.provider,
+            protocol: transcript.protocol,
+            scenario: transcript.scenario,
+            cause,
+          }),
+      ),
+    ),
+  makeProviderAdapterRegistryLayer: layerRegistry,
+};

@@ -27,6 +27,10 @@
       "types": "./src/server/botProtectedPaths.ts",
       "import": "./src/server/botProtectedPaths.ts"
     },
+    "./server/promptSuggestion": {
+      "types": "./src/server/promptSuggestion.ts",
+      "import": "./src/server/promptSuggestion.ts"
+    },
     "./server/compatibility": {
       "types": "./src/server/compatibility.ts",
       "import": "./src/server/compatibility.ts"

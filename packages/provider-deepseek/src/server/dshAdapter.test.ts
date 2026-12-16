@@ -41,7 +41,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { ProviderAdapterV2RuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import { ProviderAdapterRuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 
@@ -55,7 +55,7 @@ const threadId = ThreadId.make("dsh-thread");
 const nativeSessionId = "mock-session-1";
 
 const decodeSettings = Schema.decodeSync(DeepSeekSettings);
-const runtimePolicy = ProviderAdapterV2RuntimePolicy.make({
+const runtimePolicy = ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: process.cwd(),
@@ -243,7 +243,7 @@ const turnInput = (input: {
     };
   });
 
-const collectTurn = (session: ProviderAdapter.ProviderAdapterV2SessionRuntime) =>
+const collectTurn = (session: ProviderAdapter.ProviderAdapterSessionRuntime) =>
   session.events.pipe(
     Stream.takeUntil((event) => event.type === "turn.terminal"),
     Stream.runCollect,
@@ -301,7 +301,7 @@ const ledgerLines = (file: string): ReadonlyArray<string> => {
 };
 
 const assistantTexts = (
-  events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+  events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
 ): ReadonlyArray<string> =>
   events.flatMap((event) =>
     event.type === "turn_item.updated" &&
@@ -312,7 +312,7 @@ const assistantTexts = (
   );
 
 const reasoningTexts = (
-  events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+  events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
 ): ReadonlyArray<string> =>
   events.flatMap((event) =>
     event.type === "turn_item.updated" &&
@@ -568,7 +568,7 @@ it.layer(testLayer)("DeepSeekDshAdapter", (it) => {
           modelSelection: { instanceId, model: "deepseek-flash" },
           runtimePolicy,
         });
-        const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        const seen: Array<ProviderAdapter.ProviderAdapterEvent> = [];
         const toolStarted = yield* Deferred.make<void>();
         const collector = yield* session.events.pipe(
           Stream.tap((event) =>

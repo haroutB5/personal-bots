@@ -10,6 +10,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
@@ -68,7 +69,7 @@ import {
   MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
   MAX_TOOL_OUTPUT_IMAGES,
 } from "@t3tools/shared/toolOutput";
-import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { resolveT3McpToolId, type T3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   CODEX_DIRECT_ONLY_T3_TOOL_SET,
@@ -86,6 +87,8 @@ import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
+import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
+import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
@@ -511,6 +514,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     return {
       ...limited,
+      questionCursor:
+        limited.client?.linked === true
+          ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
+          : undefined,
       linkedEnvironments: linksDisabled === undefined,
       ...(personalBot === undefined ? {} : { personalBot }),
       agentFeedback,
@@ -1745,9 +1752,20 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
   );
 
+/** A served tool without work-log copy in `T3_MCP_TOOLS` fails to compile here. */
+type RequirePresentation<Tools> = [Exclude<keyof Tools & string, T3McpToolId>] extends [never]
+  ? unknown
+  : { readonly missingT3McpToolPresentation: Exclude<keyof Tools & string, T3McpToolId> };
+
+/** Registers one of T3's own toolkits. */
+const servedToolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, RX>(
+  toolkit: Toolkit.Toolkit<Tools>,
+  handlers: McpToolAccess.HandlersLayer<Tools, EX, RX> & RequirePresentation<Tools>,
+) => toolkitRegistration(toolkit, handlers);
+
 const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, EX, RX>(
   register: Effect.Effect<A, E, R>,
-  handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
+  handlers: McpToolAccess.HandlersLayer<Tools, EX, RX> & RequirePresentation<Tools>,
 ) =>
   Layer.effectDiscard(
     withSecretGuard(withToolAnalytics(withToolResultCapture(withToolSpans(register)))),
@@ -1756,12 +1774,12 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
 export const layerHtmlToolkit = registers(
   [HtmlRenderToolkit, HtmlPreviewToolkit],
   Layer.mergeAll(
-    toolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
+    servedToolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
     imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
   ).pipe(Layer.provide(HtmlRender.layer)),
 );
 
-const layerPreviewStandardToolkitRegistration = toolkitRegistration(
+const layerPreviewStandardToolkitRegistration = servedToolkitRegistration(
   PreviewStandardToolkit,
   PreviewHandlers.layerStandard,
 );
@@ -1778,7 +1796,7 @@ export const layerPreviewToolkit = registers(
 
 export const layerOrchestratorToolkit = registers(
   [OrchestratorToolkit],
-  toolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer).pipe(
+  servedToolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer).pipe(
     Layer.provide(OrchestratorMcpService.layer),
     Layer.provide(ThreadMetadataMcpService.layer),
   ),
@@ -1786,53 +1804,65 @@ export const layerOrchestratorToolkit = registers(
 
 export const layerThreadToolkit = registers(
   [ThreadToolkit],
-  toolkitRegistration(ThreadToolkit, ThreadHandlers.layer),
+  servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer),
 );
 const layerWorkflowToolkit = registers(
   [WorkflowToolkit],
-  toolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer),
+  servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer),
 );
 
 export const layerMessageToolkit = registers(
   [MessageToolkit],
-  toolkitRegistration(MessageToolkit, MessageHandlers.layer),
+  servedToolkitRegistration(MessageToolkit, MessageHandlers.layer),
 );
 
 const layerWorktreeToolkitRegistration = registers(
   [WorktreeToolkit],
-  toolkitRegistration(WorktreeToolkit, WorktreeHandlers.layer).pipe(
+  servedToolkitRegistration(WorktreeToolkit, WorktreeHandlers.layer).pipe(
     Layer.provide(WorktreeMcpService.layer),
   ),
 );
 
 const layerPreviewControlsRegistration = registers(
   [PreviewControlsToolkit],
-  toolkitRegistration(PreviewControlsToolkit, PreviewControlsHandlers.layer),
+  servedToolkitRegistration(PreviewControlsToolkit, PreviewControlsHandlers.layer),
 );
 
 const layerEnvironmentToolkit = registers(
   [EnvironmentToolkit],
-  toolkitRegistration(EnvironmentToolkit, EnvironmentHandlers.layer).pipe(
+  servedToolkitRegistration(EnvironmentToolkit, EnvironmentHandlers.layer).pipe(
     Layer.provide(ThreadCommandExecutor.layer),
   ),
 );
 
 const layerThemeToolkit = registers(
   [ThemeToolkit],
-  toolkitRegistration(ThemeToolkit, ThemeHandlers.layer).pipe(
+  servedToolkitRegistration(ThemeToolkit, ThemeHandlers.layer).pipe(
     Layer.provide(ThreadCommandExecutor.layer),
+  ),
+);
+
+// Only the unreleased Nitro app can place these widgets, so agents see the tools behind a flag.
+const layerHomeWidgetToolkit = registers(
+  [HomeWidgetToolkit],
+  Layer.unwrap(
+    Effect.map(Effect.serviceOption(FeatureFlags.FeatureFlags), (flags) =>
+      Option.exists(flags, ({ homeWidgets }) => homeWidgets)
+        ? servedToolkitRegistration(HomeWidgetToolkit, HomeWidgetHandlers.layer)
+        : Layer.empty,
+    ),
   ),
 );
 
 export const layerProjectRegistration = registers(
   [ProjectToolkit],
-  toolkitRegistration(ProjectToolkit, ProjectHandlers.layer),
+  servedToolkitRegistration(ProjectToolkit, ProjectHandlers.layer),
 );
 
 // Reports may name any tool this server advertises, read when a report arrives.
 const layerFeedbackToolkit = registers(
   [FeedbackToolkit],
-  toolkitRegistration(FeedbackToolkit, FeedbackHandlers.layer).pipe(
+  servedToolkitRegistration(FeedbackToolkit, FeedbackHandlers.layer).pipe(
     Layer.provide(
       Layer.unwrap(
         Effect.map(McpServer.McpServer, (server) =>
@@ -1845,24 +1875,24 @@ const layerFeedbackToolkit = registers(
 
 export const layerAttachmentToolkit = registers(
   [AttachmentToolkit],
-  toolkitRegistration(AttachmentToolkit, AttachmentHandlers.layer).pipe(
+  servedToolkitRegistration(AttachmentToolkit, AttachmentHandlers.layer).pipe(
     Layer.provide(PendingUploadOwners.layer),
   ),
 );
 
 export const layerPullRequestsToolkit = registers(
   [PullRequestsToolkit],
-  toolkitRegistration(PullRequestsToolkit, PullRequestsHandlers.layer).pipe(
+  servedToolkitRegistration(PullRequestsToolkit, PullRequestsHandlers.layer).pipe(
     Layer.provide(PullRequestWatchService.layer),
   ),
 );
 
 const layerIssuesToolkit = registers(
   [IssuesToolkit],
-  toolkitRegistration(IssuesToolkit, IssuesHandlers.layer),
+  servedToolkitRegistration(IssuesToolkit, IssuesHandlers.layer),
 );
 
-const layerDeviceStandardToolkitRegistration = toolkitRegistration(
+const layerDeviceStandardToolkitRegistration = servedToolkitRegistration(
   DeviceStandardToolkit,
   DeviceHandlers.layerStandard,
 );
@@ -2008,6 +2038,7 @@ export const layerTools = mergeRegistrations(
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,
+  layerHomeWidgetToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
@@ -2139,6 +2170,8 @@ const layerDeferredListing = McpServer.visibility(
 export const layerToolSearch = registers(
   [ToolSearchToolkit],
   Layer.mergeAll(
+    // hbots hold G5a-tool-call: our `tool_call` is a toolkit tool (upstream registers it by hand
+    // and gives it no row copy, since its row shows the tool it calls), so it skips the copy check.
     toolkitRegistration(ToolSearchToolkit, ToolSearchHandlers.layer),
     layerDeferredListing,
   ).pipe(Layer.provide(layerToolExposure)),

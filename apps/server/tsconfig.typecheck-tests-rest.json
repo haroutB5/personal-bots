@@ -3,7 +3,18 @@
   "compilerOptions": {
     "incremental": true
   },
-  "include": ["src/**/*.test.ts", "src/**/*.test.tsx"],
+  "include": [
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx",
+    "stories/**/*.test.ts",
+    "stories/**/*.test.tsx",
+    "testkit/**/*.test.ts",
+    "testkit/**/*.test.tsx",
+    "benchmarks/**/*.test.ts",
+    "benchmarks/**/*.test.tsx",
+    "replays/**/*.test.ts",
+    "replays/**/*.test.tsx"
+  ],
   "exclude": [
     "src/*.test.ts",
     "src/*.test.tsx",

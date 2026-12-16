@@ -30,7 +30,7 @@ import { chatGptModels } from "../CodexChatGptModels.ts";
 import { makeCodexManagedRuntime } from "../CodexManagedRuntime.ts";
 import { CodexInstallationError, type CodexExecutable } from "../CodexInstallation.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { createCodexAdapterV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { createCodexAdapter } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import {
   checkCodexProviderStatus,
   makePendingCodexProvider,
@@ -152,7 +152,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
             ...(rollbackManagedRuntime ? { runTargetVersion: rollbackManagedRuntime } : {}),
           },
         }
-      : manualMaintenance;
+      : state.source === "local" && state.executablePath
+        ? { ...manualMaintenance, installPath: state.executablePath }
+        : manualMaintenance;
   const withVersionAdvisory =
     (executable: CodexExecutable) =>
     (snapshot: ServerProvider): Effect.Effect<ServerProvider> =>
@@ -375,7 +377,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   // Launch settings bind the refresh command to the signed-in profile. The registry
   // already wraps openSession in withAccess, so resolve without re-entering it.
   const models = snapshot.getSnapshot.pipe(Effect.map((value) => value.models));
-  const orchestrationAdapter = yield* createCodexAdapterV2(input, {
+  const orchestrationAdapter = yield* createCodexAdapter(input, {
     onUsageLimits: (update) => snapshot.applyUsageLimits(update),
     models,
     resolveRuntime: runtime.resolve,

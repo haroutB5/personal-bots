@@ -78,7 +78,7 @@ describe("bot instruction coverage", () => {
     assert.deepEqual(callSites, {
       acpRegistry: acp,
       antigravity: acp,
-      claudeAgent: "../orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      claudeAgent: "../orchestration-v2/Adapters/ClaudeAdapter.ts",
       codex: "CodexDeveloperInstructions.ts",
       deepseek: acp,
       fx: acp,

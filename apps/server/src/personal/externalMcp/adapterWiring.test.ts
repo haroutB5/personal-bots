@@ -2,8 +2,8 @@ import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts"
 import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import { describe, expect, it } from "vite-plus/test";
 
-import * as ClaudeAdapterV2 from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import * as CodexAdapterV2 from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as ClaudeAdapter from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import { mcpRules as openCodeMcpRules } from "@t3tools/provider-opencode/server/v2/adapter";
 import { acpMcpContext } from "@t3tools/provider-acp/server/adapter";
 
@@ -25,9 +25,9 @@ const makeSessionWithExtra = (): McpProviderSession.McpProviderSessionConfig => 
 });
 
 describe("extraMcpServers provider adapter wiring", () => {
-  it("ClaudeAdapterV2 injects extraMcpServers with ${T3_MCP_TOKEN} placeholder and omits them in readOnlySandbox", () => {
+  it("ClaudeAdapter injects extraMcpServers with ${T3_MCP_TOKEN} placeholder and omits them in readOnlySandbox", () => {
     const session = makeSessionWithExtra();
-    const full = ClaudeAdapterV2.claudeMcpQueryOverrides({
+    const full = ClaudeAdapter.claudeMcpQueryOverrides({
       mcpSession: session,
       readOnlySandbox: false,
       allowedTools: ["Read"],
@@ -39,17 +39,17 @@ describe("extraMcpServers provider adapter wiring", () => {
         type: "http",
         url: "http://127.0.0.1:43123/mcp",
         headers: { Authorization: "Bearer ${T3_MCP_TOKEN}" },
-        timeout: ClaudeAdapterV2.CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
+        timeout: ClaudeAdapter.CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },
       "ext-executor": {
         type: "http",
         url: "http://127.0.0.1:43123/api/personal/external-mcp/srv-1/mcp",
         headers: { Authorization: "Bearer ${T3_MCP_TOKEN}" },
-        timeout: ClaudeAdapterV2.CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
+        timeout: ClaudeAdapter.CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },
     });
 
-    const readOnly = ClaudeAdapterV2.claudeMcpQueryOverrides({
+    const readOnly = ClaudeAdapter.claudeMcpQueryOverrides({
       mcpSession: session,
       readOnlySandbox: true,
     });
@@ -57,9 +57,9 @@ describe("extraMcpServers provider adapter wiring", () => {
     expect(readOnly.mcpServers).not.toHaveProperty("ext-executor");
   });
 
-  it("CodexAdapterV2 adds mcp_servers.<name> entries alongside mcp_servers.t3-code", () => {
+  it("CodexAdapter adds mcp_servers.<name> entries alongside mcp_servers.t3-code", () => {
     const session = makeSessionWithExtra();
-    const params = CodexAdapterV2.codexThreadRuntimeParams({
+    const params = CodexAdapter.codexThreadRuntimeParams({
       threadId: session.threadId,
       mcpSession: session,
       backgroundCompaction: false,

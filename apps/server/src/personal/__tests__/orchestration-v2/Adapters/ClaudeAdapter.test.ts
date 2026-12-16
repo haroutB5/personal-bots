@@ -1,4 +1,4 @@
-// hbots: personal tests for orchestration-v2/Adapters/ClaudeAdapterV2.test.ts, moved out of upstream's file (phase 3 step 2).
+// hbots: personal tests for orchestration-v2/Adapters/ClaudeAdapter.test.ts, moved out of upstream's file (phase 3 step 2).
 
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import { assert, describe, it } from "@effect/vitest";
@@ -32,7 +32,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { type ClaudeModelCatalog } from "../../../../provider/ClaudeModelCatalog.ts";
 import * as ProviderInstallationGate from "../../../../provider/ProviderInstallationGate.ts";
-import * as ClaudeAdapterV2 from "../../../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as ClaudeAdapter from "../../../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import {
   ClaudeSdkFrames,
   makeFakeClaudeQueryRunner,
@@ -44,11 +44,11 @@ const layerAdapterTest = AdapterHarness.testLayer();
 
 const DEFAULT_CLAUDE_SETTINGS = Schema.decodeSync(ClaudeSettings)({});
 const CLAUDE_TEST_MODEL_SELECTION: ModelSelection = {
-  instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+  instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
   model: "claude-sonnet-4-6",
   options: [{ id: "effort", value: "ultrathink" }],
 };
-const CLAUDE_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const CLAUDE_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
@@ -66,8 +66,8 @@ interface ClaudeHarnessOptions {
   readonly settings?: ClaudeSettings;
   readonly environment?: NodeJS.ProcessEnv;
   readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
-  readonly routeModelCatalog?: ClaudeAdapterV2.ClaudeAdapterV2Options["routeModelCatalog"];
-  readonly onSessionInit?: ClaudeAdapterV2.ClaudeAdapterV2Options["onSessionInit"];
+  readonly routeModelCatalog?: ClaudeAdapter.ClaudeAdapterOptions["routeModelCatalog"];
+  readonly onSessionInit?: ClaudeAdapter.ClaudeAdapterOptions["onSessionInit"];
   readonly installationGate?: ProviderInstallationGate.ProviderInstallationGate["Service"];
   readonly resolveSettings?: typeof ClaudeSdk.resolveSettings;
   readonly fileSystem?: FileSystem.FileSystem;
@@ -75,11 +75,11 @@ interface ClaudeHarnessOptions {
   readonly threadId?: ThreadId;
   readonly title?: string;
   readonly modelSelection?: ModelSelection;
-  readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy>;
+  readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
   readonly promptSuggestions?: boolean;
   readonly backgroundCompaction?: boolean;
   /** A personal bot's session, as the session manager passes it. */
-  readonly personal?: ProviderAdapter.ProviderAdapterV2PersonalSession;
+  readonly personal?: ProviderAdapter.ProviderAdapterPersonalSession;
 }
 
 interface ClaudeTurnOptions {
@@ -88,18 +88,18 @@ interface ClaudeTurnOptions {
   readonly providerTurnOrdinal?: number;
   readonly nativeThreadHasTurns?: boolean;
   readonly title?: string;
-  readonly attachments?: ProviderAdapter.ProviderAdapterV2TurnMessage["attachments"];
+  readonly attachments?: ProviderAdapter.ProviderAdapterTurnMessage["attachments"];
   readonly modelSelection?: ModelSelection;
-  readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy>;
+  readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
   readonly providerThread?: OrchestrationV2ProviderThread;
   readonly appThread?: Partial<OrchestrationV2AppThread>;
-  readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
+  readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
   readonly inlineContextLength?: number;
-  readonly createdBy?: ProviderAdapter.ProviderAdapterV2TurnMessage["createdBy"];
-  readonly creationSource?: ProviderAdapter.ProviderAdapterV2TurnMessage["creationSource"];
+  readonly createdBy?: ProviderAdapter.ProviderAdapterTurnMessage["createdBy"];
+  readonly creationSource?: ProviderAdapter.ProviderAdapterTurnMessage["creationSource"];
 }
 
-const makeClaudeHarness = Effect.fn("ClaudeAdapterV2.test.makeHarness")(function* (
+const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* (
   options: ClaudeHarnessOptions = {},
 ) {
   const fileSystem = options.fileSystem ?? (yield* FileSystem.FileSystem);
@@ -115,8 +115,8 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapterV2.test.makeHarness")(function
 
   const continuationRequests: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
   const continuationChanges = yield* PubSub.unbounded<void>();
-  const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
-    instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+  const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
+    instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
     settings: options.settings ?? DEFAULT_CLAUDE_SETTINGS,
     environment: options.environment ?? {},
     attachmentsDir,
@@ -144,7 +144,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapterV2.test.makeHarness")(function
 
   const threadId = options.threadId ?? ThreadId.make("thread-claude-test");
   const baseModelSelection = options.modelSelection ?? CLAUDE_TEST_MODEL_SELECTION;
-  const baseRuntimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  const baseRuntimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     ...CLAUDE_TEST_RUNTIME_POLICY,
     ...options.runtimePolicy,
   });
@@ -180,7 +180,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapterV2.test.makeHarness")(function
       const ordinal = opts.providerTurnOrdinal ?? ++nextOrdinal;
       const attemptId = opts.attemptId ?? RunAttemptId.make(`attempt-${threadId}-${ordinal}`);
       const runId = opts.runId ?? RunId.make(`run-${attemptId}`);
-      const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const policy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         ...baseRuntimePolicy,
         ...opts.runtimePolicy,
       });
@@ -222,7 +222,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapterV2.test.makeHarness")(function
         ...(opts.inlineContextLength === undefined
           ? {}
           : { inlineContextLength: opts.inlineContextLength }),
-      } satisfies ProviderAdapter.ProviderAdapterV2TurnInput;
+      } satisfies ProviderAdapter.ProviderAdapterTurnInput;
     });
 
   const startTurn = (text: string, opts: ClaudeTurnOptions = {}) =>
@@ -236,13 +236,13 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapterV2.test.makeHarness")(function
     startTurn(text, { createdBy: "agent", creationSource: "provider", ...opts });
 
   const steerTurn = (
-    turn: ProviderAdapter.ProviderAdapterV2TurnInput,
+    turn: ProviderAdapter.ProviderAdapterTurnInput,
     text: string,
     opts: {
       readonly messageId?: MessageId;
-      readonly attachments?: ProviderAdapter.ProviderAdapterV2TurnMessage["attachments"];
+      readonly attachments?: ProviderAdapter.ProviderAdapterTurnMessage["attachments"];
       readonly modelSelection?: ModelSelection;
-      readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
+      readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
     } = {},
   ) =>
     harness.session.steerTurn({
@@ -250,7 +250,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapterV2.test.makeHarness")(function
       runId: turn.runId,
       providerThread: turn.providerThread,
       providerTurnId: idAllocator.derive.providerTurn({
-        driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+        driver: ClaudeAdapter.CLAUDE_PROVIDER,
         nativeTurnId: `turn:${turn.attemptId}`,
       }),
       message: {
@@ -331,14 +331,14 @@ const makeMcpSession = (
   environmentId: EnvironmentId.make(`environment-${threadId}`),
   threadId,
   providerSessionId: `mcp-session-${threadId}`,
-  providerInstanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+  providerInstanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
   endpoint: "http://127.0.0.1:43123/mcp",
   authorizationHeader: "Bearer secret-claude-token",
   browserToolsAvailable: true,
   ...overrides,
 });
 
-describe("ClaudeAdapterV2 query policy, launch args, MCP config & redaction", () => {
+describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () => {
   it("keeps the MCP token off the command line unless PERSONAL_MCP_TOKEN_ON_ARGV=1", () => {
     const session = makeMcpSession(ThreadId.make("thread-claude-mcp-token"));
     const offArgv = McpProviderSession.claudeMcpAuthorization(session, {});
@@ -353,7 +353,7 @@ describe("ClaudeAdapterV2 query policy, launch args, MCP config & redaction", ()
   });
 });
 
-describe("ClaudeAdapterV2 streaming, thinking, tool outputs, errors, usage & compaction", () => {
+describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compaction", () => {
   it.effect("keeps a Bash call's short description beside its command, for the live status", () =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness();

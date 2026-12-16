@@ -22,7 +22,10 @@ vi.mock("~/state/use-atom-command", () => ({
     return command.result;
   },
 }));
-vi.mock("~/state/threads", () => ({ threadEnvironment: { updateMetadata: {} } }));
+vi.mock("~/state/threads", () => ({
+  environmentThreadShells: {},
+  threadEnvironment: { updateMetadata: {} },
+}));
 // Base UI's dialog parts need a DOM; the form only uses the footer as a box.
 vi.mock("~/components/ui/alert-dialog", () => ({
   AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,

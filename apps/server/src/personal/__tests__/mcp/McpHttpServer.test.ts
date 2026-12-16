@@ -27,7 +27,8 @@ import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../../../mcp/McpSessionRegistry.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../../mcp/ThreadMetadataMcpService.ts";
-import * as HandoffTestkit from "../../../peer/handoff/ThreadHandoff.testkit.ts";
+import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
+import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
@@ -486,7 +487,9 @@ it.effect("refuses t3_background_wait to a bot whose session does not list it, w
             Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
             Layer.mock(PeerLinks.PeerLinks)({}),
             Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-            HandoffTestkit.layerUnused,
+            // Upstream deleted ThreadHandoff.testkit.ts (#55858); these are its two unused mocks.
+            Layer.mock(ThreadHandoff.ThreadHandoff)({}),
+            Layer.mock(HandoffImport.HandoffImport)({}),
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
               resolve: (token) => Effect.succeed(scopes.get(token)),
             }),
@@ -675,6 +678,10 @@ it("isToolListedForPersonalBot hides T3 desktop IDE tools and inapplicable lead/
   expect(McpHttpServer.isToolListedForPersonalBot("t3_thread_list", member)).toBe(false);
   expect(McpHttpServer.isToolListedForPersonalBot("t3_project_create", member)).toBe(false);
   expect(McpHttpServer.isToolListedForPersonalBot("schedule_task", member)).toBe(false);
+  // Upstream's home-screen widget tools stay desktop-only, even with home_widgets on.
+  for (const widgetTool of ["t3_widget_set", "t3_widget_list", "t3_widget_delete"]) {
+    expect(McpHttpServer.isToolListedForPersonalBot(widgetTool, member)).toBe(false);
+  }
   expect(McpHttpServer.isToolListedForPersonalBot("link_pull_request", member)).toBe(false);
   expect(McpHttpServer.isToolListedForPersonalBot("orchestrator_capabilities", member)).toBe(false);
   expect(McpHttpServer.isToolListedForPersonalBot("create_bot", member)).toBe(false);

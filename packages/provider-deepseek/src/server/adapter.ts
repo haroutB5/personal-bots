@@ -57,7 +57,7 @@ export interface DeepSeekClaudeAdapterFactoryInput {
 
 export type DeepSeekClaudeAdapterFactory = (
   input: DeepSeekClaudeAdapterFactoryInput,
-) => Effect.Effect<ProviderAdapter.ProviderAdapterV2["Service"], ProviderAdapterDriverCreateError>;
+) => Effect.Effect<ProviderAdapter.ProviderAdapter["Service"], ProviderAdapterDriverCreateError>;
 
 export interface DeepSeekClaudeAdapterOptions {
   readonly instanceId: ProviderInstanceId;
@@ -135,31 +135,31 @@ const withDeepSeekFailureText = <T>(event: T): T => {
   return { ...event, failure: { ...failure, message: translated } } as T;
 };
 
-const stampDeepSeekEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+const stampDeepSeekEvent = (event: ProviderAdapter.ProviderAdapterEvent) =>
   withDeepSeekFailureText(restampDriver(event));
 
 const rewriteAdapterError = (
-  error: ProviderAdapter.ProviderAdapterV2Error,
-): ProviderAdapter.ProviderAdapterV2Error => {
+  error: ProviderAdapter.ProviderAdapterError,
+): ProviderAdapter.ProviderAdapterError => {
   if (typeof error !== "object" || error === null || !("driver" in error)) return error;
   if ((error as { readonly driver?: unknown }).driver === DEEPSEEK_DRIVER) return error;
   const proto = Object.getPrototypeOf(error);
   return Object.assign(Object.create(proto), error, {
     driver: DEEPSEEK_DRIVER,
-  }) as ProviderAdapter.ProviderAdapterV2Error;
+  }) as ProviderAdapter.ProviderAdapterError;
 };
 
 const mapAdapterError = <A, R>(
-  effect: Effect.Effect<A, ProviderAdapter.ProviderAdapterV2Error, R>,
-): Effect.Effect<A, ProviderAdapter.ProviderAdapterV2Error, R> =>
+  effect: Effect.Effect<A, ProviderAdapter.ProviderAdapterError, R>,
+): Effect.Effect<A, ProviderAdapter.ProviderAdapterError, R> =>
   effect.pipe(Effect.mapError(rewriteAdapterError));
 
 const mapAdapterStream = (
   stream: Stream.Stream<
-    ProviderAdapter.ProviderAdapterV2Event,
-    ProviderAdapter.ProviderAdapterV2Error
+    ProviderAdapter.ProviderAdapterEvent,
+    ProviderAdapter.ProviderAdapterError
   >,
-): Stream.Stream<ProviderAdapter.ProviderAdapterV2Event, ProviderAdapter.ProviderAdapterV2Error> =>
+): Stream.Stream<ProviderAdapter.ProviderAdapterEvent, ProviderAdapter.ProviderAdapterError> =>
   stream.pipe(Stream.map(stampDeepSeekEvent), Stream.mapError(rewriteAdapterError));
 
 /** Flash-only: anything that does not canonicalize to Flash fails before the runtime spawns. */
@@ -186,23 +186,23 @@ const rewriteThread = (thread: OrchestrationV2ProviderThread): OrchestrationV2Pr
   restampDriver(thread);
 
 const rewriteSnapshot = (
-  snapshot: ProviderAdapter.ProviderAdapterV2ThreadSnapshot,
-): ProviderAdapter.ProviderAdapterV2ThreadSnapshot => ({
+  snapshot: ProviderAdapter.ProviderAdapterThreadSnapshot,
+): ProviderAdapter.ProviderAdapterThreadSnapshot => ({
   ...snapshot,
   providerThread: rewriteThread(snapshot.providerThread),
 });
 
 const wrapMcpApps = (
-  mcpApps: ProviderAdapter.ProviderAdapterV2McpApps,
-): ProviderAdapter.ProviderAdapterV2McpApps => ({
+  mcpApps: ProviderAdapter.ProviderAdapterMcpApps,
+): ProviderAdapter.ProviderAdapterMcpApps => ({
   listTools: (input) => mapAdapterError(mcpApps.listTools(input)),
   callTool: (input) => mapAdapterError(mcpApps.callTool(input)),
   readResource: (input) => mapAdapterError(mcpApps.readResource(input)),
 });
 
 const wrapSession = (
-  inner: ProviderAdapter.ProviderAdapterV2SessionRuntime,
-): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
+  inner: ProviderAdapter.ProviderAdapterSessionRuntime,
+): ProviderAdapter.ProviderAdapterSessionRuntime => {
   const innerMcpApps = inner.mcpApps;
   return {
     ...inner,
@@ -242,7 +242,7 @@ const wrapSession = (
     ...(inner.subscribeEvents === undefined
       ? {}
       : {
-          subscribeEvents: (accept?: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+          subscribeEvents: (accept?: (event: ProviderAdapter.ProviderAdapterEvent) => boolean) =>
             inner
               .subscribeEvents!(
                 // The caller filters the events it will see: stamped as DeepSeek.
@@ -303,7 +303,7 @@ export const makeDeepSeekClaudeAdapter = Effect.fn("makeDeepSeekClaudeAdapter")(
     processEnvironment: options.environment,
     providerCatalog: options.providerCatalog,
   });
-  return ProviderAdapter.ProviderAdapterV2.of({
+  return ProviderAdapter.ProviderAdapter.of({
     instanceId: options.instanceId,
     driver: DEEPSEEK_DRIVER,
     getCapabilities: Effect.fn("DeepSeekClaudeAdapter.getCapabilities")(() =>

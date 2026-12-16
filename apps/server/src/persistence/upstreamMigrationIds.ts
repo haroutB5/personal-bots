@@ -98,6 +98,16 @@ export const UPSTREAM_MIGRATION_IDS: Readonly<Record<string, number>> = {
   "137_EffectClaimIndex": 213,
   "138_ActiveShellIndexDelegatedFrom": 214,
   "139_TurnItemFoldPlanningIndexes": 215,
+  "140_LimitRecoveryWakeIndex": 216,
+  "141_PendingHandoffIndex": 217,
+  "142_ThreadWorktreeLookupIndex": 218,
+  "143_IssueThreadIndex": 219,
+  "144_ScheduledTaskSendMode": 220,
+  "145_SubagentResultTransferIndex": 221,
+  "146_EffectOutboxPruneIndex": 222,
+  "147_WorkflowStepThreadIndex": 223,
+  "148_HomeWidgets": 224,
+  "149_HomeWidgetInlineWorkOutput": 225,
 };
 
 /**

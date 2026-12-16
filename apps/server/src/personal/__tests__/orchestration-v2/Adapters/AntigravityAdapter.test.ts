@@ -1,4 +1,4 @@
-// hbots: personal tests for orchestration-v2/Adapters/AntigravityAdapterV2.test.ts, moved out of upstream's file (phase 3 step 2).
+// hbots: personal tests for orchestration-v2/Adapters/AntigravityAdapter.test.ts, moved out of upstream's file (phase 3 step 2).
 
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -8,7 +8,7 @@ import {
   type RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
-import { makeAcpAdapterV2, type AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
+import { makeAcpAdapter, type AcpAdapterFlavor } from "@t3tools/provider-acp/server/adapter";
 import {
   defaultAcpInitializeResult,
   makeFakeAcpRuntime,
@@ -34,10 +34,10 @@ import * as EffectAcpErrors from "effect-acp/errors";
 
 import { normalizeAntigravitySessionUpdate } from "../../../../provider/acp/AntigravityProtocol.ts";
 import {
-  type AntigravityAdapterV2Options,
+  type AntigravityAdapterOptions,
   makeAntigravityAcpAdapterFlavor,
-  makeAntigravityAdapterV2,
-} from "../../../../orchestration-v2/Adapters/AntigravityAdapterV2.ts";
+  makeAntigravityAdapter,
+} from "../../../../orchestration-v2/Adapters/AntigravityAdapter.ts";
 
 const layerSession = AdapterHarness.testLayer();
 const SESSION_ID = "mock-session-1";
@@ -135,12 +135,12 @@ interface OpenAgyOptions {
   readonly agentVersion?: string;
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: "default" | "plan";
-  readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy>;
+  readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
   readonly modelSelection?: ModelSelection;
   readonly initialNativeThreadId?: string;
   readonly supportsNativeGoals?: Effect.Effect<boolean>;
-  readonly onSessionEvent?: AntigravityAdapterV2Options["onSessionEvent"];
-  readonly flavorOverrides?: Partial<AcpAdapterV2Flavor>;
+  readonly onSessionEvent?: AntigravityAdapterOptions["onSessionEvent"];
+  readonly flavorOverrides?: Partial<AcpAdapterFlavor>;
   readonly enableContinuation?: boolean;
   readonly ensureThread?: boolean;
   readonly runtime?:
@@ -160,7 +160,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
   const controllers: Array<FakeAcpRuntimeController> = [];
   let spawnCount = 0;
 
-  const adapterOptions: AntigravityAdapterV2Options = {
+  const adapterOptions: AntigravityAdapterOptions = {
     instanceId,
     selfInvocation,
     withProcess: (_stop, task) => task,
@@ -200,7 +200,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
   const needsCustomFlavor =
     options.flavorOverrides !== undefined || options.enableContinuation !== false;
   const adapter = needsCustomFlavor
-    ? yield* makeAcpAdapterV2({
+    ? yield* makeAcpAdapter({
         instanceId,
         selfInvocation,
         flavor: {
@@ -224,7 +224,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
           onPromptInactivityCheck: (outcome) => Queue.offer(inactivityChecks, outcome),
         },
       })
-    : yield* makeAntigravityAdapterV2(adapterOptions);
+    : yield* makeAntigravityAdapter(adapterOptions);
 
   const modelSelection: ModelSelection = options.modelSelection ?? {
     instanceId,
@@ -369,7 +369,7 @@ const openRunningCommand = Effect.fn("openRunningCommand")(function* (
   };
 });
 
-describe("AntigravityAdapterV2 flavor", () => {
+describe("AntigravityAdapter flavor", () => {
   // hbots: the personal-bot deferred MCP tools default on, with T3CODE_PERSONAL_MCP_DEFER=off as the kill switch.
   it.effect("defers MCP tools by default and honors T3CODE_PERSONAL_MCP_DEFER=off", () =>
     Effect.gen(function* () {
@@ -401,7 +401,7 @@ describe("AntigravityAdapterV2 flavor", () => {
   );
 });
 
-describe("AntigravityAdapterV2 work after the prompt ends", () => {
+describe("AntigravityAdapter work after the prompt ends", () => {
   // hbots 1.67.94: agy holds session/prompt open while a background command runs; each completed
   // reply ends with usage_update and must settle immediately and promote to final_answer once
   // quiet, including after a steered "Update me" while background stdout keeps arriving.

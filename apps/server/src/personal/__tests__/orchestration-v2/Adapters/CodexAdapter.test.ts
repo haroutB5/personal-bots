@@ -1,4 +1,4 @@
-// hbots: personal tests for orchestration-v2/Adapters/CodexAdapterV2.test.ts, moved out of upstream's file (phase 3 step 2).
+// hbots: personal tests for orchestration-v2/Adapters/CodexAdapter.test.ts, moved out of upstream's file (phase 3 step 2).
 import {
   CodexSettings,
   type ModelSelection,
@@ -10,6 +10,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -19,39 +20,42 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 
+import * as ServerSettings from "../../../../serverSettings.ts";
+import * as CodexSampleUsage from "../../../../usage/CodexSampleUsage.ts";
+import { ServerConfig } from "../../../../config.ts";
 import * as PortScanner from "../../../../preview/PortScanner.ts";
-import * as ProviderReplayHarness from "../../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import * as CodexAdapterV2 from "../../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as ProviderReplayHarness from "../../../../../testkit/ProviderReplayHarness.ts";
+import * as CodexAdapter from "../../../../orchestration-v2/Adapters/CodexAdapter.ts";
 import {
   makeFakeCodexClient,
   type FakeCodexClientOptions,
 } from "../../../../orchestration-v2/Adapters/CodexFakeClient.ts";
 
-const layerAdapterTest = AdapterHarness.testLayer();
+const layerAdapterTest = Layer.merge(AdapterHarness.testLayer(), ServerSettings.layerTest());
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 const CODEX_TEST_MODEL_SELECTION = {
-  instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+  instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
   model: "gpt-5.4",
 } satisfies ModelSelection;
-const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
 });
-const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(function* (
+const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(function* (
   options: {
     readonly scenario?: string;
     readonly client?: FakeCodexClientOptions;
-    readonly compatibility?: CodexAdapterV2.CodexAdapterV2Options["compatibility"];
-    readonly onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"];
-    readonly models?: CodexAdapterV2.CodexAdapterV2Options["models"];
+    readonly compatibility?: CodexAdapter.CodexAdapterOptions["compatibility"];
+    readonly onUsageLimits?: CodexAdapter.CodexAdapterOptions["onUsageLimits"];
+    readonly models?: CodexAdapter.CodexAdapterOptions["models"];
     readonly promptSuggestions?: Effect.Effect<boolean>;
     readonly backgroundCompaction?: Effect.Effect<boolean>;
     readonly attachmentsDir?: string;
-    readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy>;
+    readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
     readonly ensureThread?: boolean;
     /** A personal bot's session, as the session manager passes it. */
-    readonly personal?: ProviderAdapter.ProviderAdapterV2PersonalSession;
+    readonly personal?: ProviderAdapter.ProviderAdapterPersonalSession;
     readonly onOpenClient?: (environment: NodeJS.ProcessEnv) => void;
   } = {},
 ) {
@@ -67,8 +71,8 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
   const serverConfig = options.attachmentsDir
     ? { ...baseServerConfig, attachmentsDir: options.attachmentsDir }
     : baseServerConfig;
-  const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-    instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+  const adapter = yield* CodexAdapter.makeCodexAdapter({
+    instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
     settings: DEFAULT_CODEX_SETTINGS,
     environment: {},
     clientFactory: {
@@ -86,6 +90,10 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
     homeDirectory: "/home/test",
     idAllocator: yield* IdAllocator.IdAllocatorV2,
     serverConfig,
+    sampleUsage: yield* CodexSampleUsage.CodexSampleUsage.pipe(
+      Effect.provide(CodexSampleUsage.layer),
+      Effect.provideService(ServerConfig, serverConfig),
+    ),
     continuationRequests: {
       offer: (request) =>
         Effect.sync(() => {
@@ -140,10 +148,10 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
   };
 });
 
-describe("CodexAdapterV2 runtime policy", () => {
+describe("CodexAdapter runtime policy", () => {
   it.effect("carries the bot persona into the runtime context", () =>
     Effect.gen(function* () {
-      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const params = yield* CodexAdapter.buildCodexTurnStartParams({
         nativeThreadId: "native-persona",
         codexInput: [{ type: "text", text: "hello" }],
         runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
@@ -166,9 +174,9 @@ describe("CodexAdapterV2 runtime policy", () => {
             calls.push({ method, params });
             return {};
           }),
-      } as unknown as Parameters<typeof CodexAdapterV2.registerCodexExtraSkillRoots>[0];
+      } as unknown as Parameters<typeof CodexAdapter.registerCodexExtraSkillRoots>[0];
 
-      yield* CodexAdapterV2.registerCodexExtraSkillRoots(client, ["/skills/shared", "/skills/bot"]);
+      yield* CodexAdapter.registerCodexExtraSkillRoots(client, ["/skills/shared", "/skills/bot"]);
 
       assert.deepEqual(calls, [
         {
@@ -189,9 +197,9 @@ describe("CodexAdapterV2 runtime policy", () => {
     return Effect.gen(function* () {
       const client = {
         request: () => Effect.fail("refused"),
-      } as unknown as Parameters<typeof CodexAdapterV2.registerCodexExtraSkillRoots>[0];
+      } as unknown as Parameters<typeof CodexAdapter.registerCodexExtraSkillRoots>[0];
 
-      yield* CodexAdapterV2.registerCodexExtraSkillRoots(client, ["/skills/bot"]);
+      yield* CodexAdapter.registerCodexExtraSkillRoots(client, ["/skills/bot"]);
 
       assert.deepEqual(lines, [
         "Codex refused this bot's own skill roots; its plugin skills will be missing.",
@@ -200,7 +208,7 @@ describe("CodexAdapterV2 runtime policy", () => {
   });
 });
 
-describe("CodexAdapterV2 session lifecycle & initialize", () => {
+describe("CodexAdapter session lifecycle & initialize", () => {
   it.effect(
     "forwards personal env-mode PB_SECRET_* variables into Codex process env and thread shell policy without shadowing T3CODE_THREAD_ID",
     () =>

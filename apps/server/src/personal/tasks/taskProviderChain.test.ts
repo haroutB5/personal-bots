@@ -30,11 +30,11 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { ProjectService } from "../../project/ProjectService.ts";
@@ -57,12 +57,12 @@ const LIMIT_TEXT = "Codex usage limit reached. Try again later.";
 
 /** What the scripted adapter has started, so a test can answer for that turn. */
 interface ActiveTurn {
-  readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   providerTurn: {
     readonly id: ReturnType<typeof ProviderTurnId.make>;
     readonly providerThreadId: ReturnType<typeof ProviderThreadId.make>;
-    readonly nodeId: NonNullable<ProviderAdapter.ProviderAdapterV2TurnInput["rootNodeId"]>;
-    readonly runAttemptId: ProviderAdapter.ProviderAdapterV2TurnInput["attemptId"];
+    readonly nodeId: NonNullable<ProviderAdapter.ProviderAdapterTurnInput["rootNodeId"]>;
+    readonly runAttemptId: ProviderAdapter.ProviderAdapterTurnInput["attemptId"];
     readonly ordinal: number;
     status: "running" | "completed" | "failed" | "interrupted" | "cancelled";
     readonly startedAt: DateTime.Utc;
@@ -71,28 +71,28 @@ interface ActiveTurn {
 }
 
 interface FakeProvider {
-  readonly adapter: ProviderAdapter.ProviderAdapterV2["Service"];
+  readonly adapter: ProviderAdapter.ProviderAdapter["Service"];
   readonly turns: Map<string, ActiveTurn>;
-  readonly starts: Array<ProviderAdapter.ProviderAdapterV2TurnInput>;
-  readonly emit: (event: ProviderAdapter.ProviderAdapterV2Event) => Effect.Effect<boolean>;
-  readonly events: PubSub.PubSub<ProviderAdapter.ProviderAdapterV2Event>;
+  readonly starts: Array<ProviderAdapter.ProviderAdapterTurnInput>;
+  readonly emit: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<boolean>;
+  readonly events: PubSub.PubSub<ProviderAdapter.ProviderAdapterEvent>;
   readonly sessions: Map<string, OrchestrationV2ProviderSession>;
   readonly openCount: () => number;
 }
 
 /** The scripted adapter: a provider whose events are whatever the test publishes. */
 const makeFakeProvider = Effect.gen(function* () {
-  const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+  const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterEvent>();
   const turns = new Map<string, ActiveTurn>();
-  const starts: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+  const starts: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
   const sessions = new Map<string, OrchestrationV2ProviderSession>();
   let opened = 0;
-  const emit = (event: ProviderAdapter.ProviderAdapterV2Event) => PubSub.publish(events, event);
+  const emit = (event: ProviderAdapter.ProviderAdapterEvent) => PubSub.publish(events, event);
 
-  const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+  const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
     instanceId,
     driver,
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (input) =>
       Effect.gen(function* () {
@@ -105,7 +105,7 @@ const makeFakeProvider = Effect.gen(function* () {
           status: "ready",
           cwd: input.runtimePolicy.cwd ?? process.cwd(),
           model: input.modelSelection.model,
-          capabilities: CodexProviderCapabilitiesV2,
+          capabilities: CodexProviderCapabilities,
           createdAt: now,
           updatedAt: now,
           lastError: null,
