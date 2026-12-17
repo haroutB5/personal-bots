@@ -11,7 +11,7 @@ Surface: the hbots Android app (`apps/hbots-mobile`). One command installs an AP
 env -u NODE_ENV bash apps/hbots-mobile/.claude/skills/verify-hbots-android/scripts/verify.sh <x86_64.apk> [label] [--only 1,2 | --tier blocking|async --base <live release sha>]
 ```
 
-### A phone release runs all 18 flows before it arms (1.67.56; 18 since 1.67.92)
+### A phone release runs all 19 flows before it arms (1.67.56; 19 since the skill picker)
 
 Run `verify.sh <x86_64.apk> <label>` with no `--tier`, with `VERIFY_RELEASE` set to the staged release, before arming, and pass no `--emulator-apk` to `tools/hbots-release-finish.sh`. Opusito's decision after Fable's review (P1, 23 Nov 2026): replayed over the last 25 releases the selector picked all 14 flows for 23 of them, so it saved almost nothing, and the split between tiers could leave a flow in neither (F3). A full run takes about 4.3 min.
 

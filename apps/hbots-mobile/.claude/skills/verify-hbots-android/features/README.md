@@ -37,6 +37,7 @@ The maintained source for what a phone release must still do. `scripts/drive.py`
 | 16      | [delegation-card-progress.md](./delegation-card-progress.md)         | Delegated task card: full width, bot line, done points, Interrupt                  |
 | 17      | [helper-status-hidden-reports.md](./helper-status-hidden-reports.md) | Helper status chip and list; helper reports and task results not drawn as messages |
 | 18      | [provider-accounts.md](./provider-accounts.md)                       | Antigravity accounts: add, rename, bot picker, remove blocked while used, remove   |
+| 19      | [skill-picker.md](./skill-picker.md)                                 | skill/ list, filter, chip, Back, chip x; the bot gets the skill instruction        |
 
 ## Not covered
 

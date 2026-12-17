@@ -7,7 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-export const FLOWS = [1, 7, 9, 3, 2, 5, 4, 6, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+export const FLOWS = [1, 7, 9, 3, 2, 5, 4, 6, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
 /** drive.py's F10_FILLERS. */
 export const F10_FILLERS = [1, 7, 9, 3, 2, 11, 13, 12];
 export const CORE = [1, 8];
@@ -19,7 +19,7 @@ const PC = "packages/personal-client/src/";
 const SERVER = "apps/server/src/";
 
 // Chat flows: everything that opens a chat and reads it.
-const CHAT = [7, 9, 3, 2, 10, 12, 14, 16, 17];
+const CHAT = [7, 9, 3, 2, 10, 12, 14, 16, 17, 19];
 const ROWS = [6, 10, 14]; // what a Chats row says: reply preview, Needs approval, Working in background
 const TASKS = [5, 4, 8];
 const CARDS = [10, 12, 14, 4, 16];
@@ -74,7 +74,8 @@ export const RULES = [
     [3, 2],
     "attach sheet and photos",
   ],
-  [new RegExp(`^${SRC}chat/([Cc]omposer)`), [7, 9, 3, 2], "composer"],
+  [new RegExp(`^${SRC}chat/([Ss]killPicker)`), [19], "the skill picker"],
+  [new RegExp(`^${SRC}chat/([Cc]omposer)`), [7, 9, 3, 2, 19], "composer"],
   [
     new RegExp(
       `^${SRC}chat/([Mm]essage|swipeTime|markdown|readerDoc|jumpToLatest|chatStreamPerf|useStreamCommitPerf|textSelectNative|ChipPill|chip|useFreshChipIds)`,
@@ -150,6 +151,7 @@ export const RULES = [
   [new RegExp(`^${SERVER}personal/(tasks|delegat)`), [14, 16], "server tasks"],
   [`${SERVER}assets/`, [2], "server attachments"],
   [`${SERVER}personal/providerAccounts/`, [18], "server provider accounts"],
+  [`${SERVER}personal/skillPicker/`, [19], "server skill picker"],
   [SERVER, [], "server code no flow targets (core and gates)"],
   [/^packages\/contracts\//, ALL, "the shared contracts"],
 
@@ -209,6 +211,9 @@ export const DRIVE_METHODS = {
   f18_tap_button: [18],
   f18_submit: [18],
   f18: [18],
+  f19_field: [19],
+  f19_row: [19],
+  f19: [19],
   // The offline-draft probe is not a verification flow.
   attach_three: [],
   draft_state: [],

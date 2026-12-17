@@ -10,6 +10,11 @@ import * as NodeSqlite from "node:sqlite";
 const SKILL = NodePath.resolve(NodePath.dirname(new URL(import.meta.url).pathname), "..");
 const SCRATCH = `${SKILL}/.scratch`;
 const FAKE = NodePath.resolve(SKILL, "../../../../../scripts/personal/testing/fake-claude");
+// Flow 19: the curated skill list Harout chose, served from this run's data dir.
+const SKILL_PICKER = NodePath.resolve(
+  SKILL,
+  "../../../../../apps/server/src/personal/skillPicker/skill-picker.json",
+);
 const RELEASE = process.env.VERIFY_RELEASE;
 const BIN = `/home/harout/.personal-bots/releases/${RELEASE}/dist/bin.mjs`;
 const PORT = Number(process.env.VERIFY_SERVER_PORT ?? 34671);
@@ -78,6 +83,32 @@ function settings() {
   NodeFS.mkdirSync(`${ROOT}/userdata`, { recursive: true });
   const f = `${ROOT}/userdata/settings.json`;
   if (!NodeFS.existsSync(f)) NodeFS.writeFileSync(f, JSON.stringify({ providers }));
+  skillPicker();
+}
+
+// The skill picker (flow 19) offers only allowlisted skills installed in the shared plugin. Stub
+// SKILL.md files stand in for the real ones; their front matter is what the server reads.
+function skillPicker() {
+  NodeFS.mkdirSync(`${ROOT}/config`, { recursive: true });
+  NodeFS.copyFileSync(SKILL_PICKER, `${ROOT}/config/skill-picker.json`);
+  const shared = `${ROOT}/bot-plugins/_shared`;
+  NodeFS.mkdirSync(`${shared}/.claude-plugin`, { recursive: true });
+  NodeFS.writeFileSync(
+    `${shared}/.claude-plugin/plugin.json`,
+    JSON.stringify({ name: "hbots-shared", version: "1.0.0", skills: "./.claude/skills/" }),
+  );
+  const names = { "taste-skill": "design-taste-frontend" };
+  const userOnly = new Set(["poteto-mode"]);
+  for (const row of JSON.parse(NodeFS.readFileSync(SKILL_PICKER, "utf8"))) {
+    const dir = `${shared}/.claude/skills/${row.name}`;
+    NodeFS.mkdirSync(dir, { recursive: true });
+    const front = [
+      `name: ${names[row.name] ?? row.name}`,
+      `description: Verify stub for ${row.name}.`,
+      ...(userOnly.has(row.name) ? ["disable-model-invocation: true"] : []),
+    ];
+    NodeFS.writeFileSync(`${dir}/SKILL.md`, `---\n${front.join("\n")}\n---\n\n# ${row.label}\n`);
+  }
 }
 
 const alive = (pid) => {
