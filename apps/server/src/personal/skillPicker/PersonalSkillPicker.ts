@@ -38,7 +38,7 @@ import * as Path from "effect/Path";
 
 import * as ServerConfig from "../../config.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
-import { parseSkillFrontmatter } from "../../provider/Drivers/ClaudeSkills.ts";
+import { parseSkillFileFrontmatter } from "../../provider/Drivers/ClaudeSkills.ts";
 import {
   PERSONAL_BOT_PLUGINS_DIR,
   PERSONAL_BOT_SHARED_PLUGIN,
@@ -168,6 +168,8 @@ export const makePersonalSkillPicker = Effect.fn("makePersonalSkillPicker")(func
     checkedAtMs = now;
     if (loaded !== null && loaded.stamp === current.stamp) return loaded.skills;
     const plugin = yield* pluginName;
+    // yaml loads on first use, as upstream's ClaudeSkills does (6347), to keep startup lean.
+    const parseYamlDocument = (yield* Effect.promise(() => import("yaml"))).parse;
     const skills: ResolvedPickerSkill[] = [];
     const missing: string[] = [];
     for (const entry of current.entries) {
@@ -177,7 +179,7 @@ export const makePersonalSkillPicker = Effect.fn("makePersonalSkillPicker")(func
       }
       const skillFile = path.join(current.skillsDir, entry.name, "SKILL.md");
       const text = yield* readText(skillFile, 1024 * 1024);
-      const frontmatter = parseSkillFrontmatter(text);
+      const frontmatter = parseSkillFileFrontmatter(text, parseYamlDocument);
       if (text.length === 0 || frontmatter.kind !== "parsed") {
         missing.push(entry.name);
         continue;
