@@ -110,6 +110,7 @@ import { withSendHold } from "../personal/backgroundHolds";
 import { blockedMessage } from "../share/pickerModel";
 import { discardCameraDraft, discardShare, readShare, shrinkPhoto } from "../share/shareIntake";
 import { SheetAction, SheetCancel, SheetShell } from "../sheets/SheetShell";
+import { useNativeBackBlocker } from "../shell/nativeBackRuntime";
 import { SkillChips, SkillPickerList } from "./SkillPicker";
 import {
   chipsOnlyText,
@@ -360,7 +361,9 @@ export function Composer({
 
   const openTriggerStart = skillPickerOpen ? skillTrigger.start : null;
 
-  // Back closes the open list first, leaving the typed text alone.
+  // Back closes the open list first, leaving the typed text alone. The chat's Back is native,
+  // so the open list asks for it to come to JS.
+  useNativeBackBlocker(openTriggerStart !== null);
   useEffect(() => {
     if (openTriggerStart === null) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
