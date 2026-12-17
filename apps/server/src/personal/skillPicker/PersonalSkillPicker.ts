@@ -8,6 +8,14 @@
  * the allowlist, the shared plugin manifest and each named SKILL.md) and
  * reloads only when one changed, so neither typing nor sending reads them.
  *
+ * The live list is `<data root>/config/skill-picker.json` (or the path in
+ * `T3CODE_PERSONAL_SKILL_PICKER_FILE`); a missing or empty file is an empty
+ * list. The nine skills Harout chose are in `skill-picker.json` beside this
+ * file: copy it there to turn the picker on. Each row is
+ * `{ name, label, description }`, `name` being a skill folder in the shared
+ * plugin; a pack is one row naming its router skill (Remotion is
+ * `remotion-best-practices`, PStack is `poteto-mode`).
+ *
  * @module personal/skillPicker/PersonalSkillPicker
  */
 import {

@@ -34,10 +34,7 @@ const skill = (overrides: Partial<ResolvedPickerSkill> = {}): ResolvedPickerSkil
 
 describe("parseSkillPickerFile", () => {
   it("reads the curated allowlist checked into the repo, all nine entries intact", () => {
-    const file = NodePath.resolve(
-      import.meta.dirname,
-      "../../../../../scripts/personal/skill-picker/skill-picker.json",
-    );
+    const file = NodePath.resolve(import.meta.dirname, "skill-picker.json");
     const raw = NodeFS.readFileSync(file, "utf8");
     const rows = parseSkillPickerFile(raw);
     expect(rows.map((row) => [row.name, row.label])).toEqual([
