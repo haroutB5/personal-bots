@@ -1,5 +1,6 @@
 import type { ChatAttachment, PersonalReplyQuote } from "@t3tools/contracts";
-import { MessageId, readPersonalReplyQuote } from "@t3tools/contracts";
+import { MessageId, readPersonalReplyQuote, readPersonalSkillPicks } from "@t3tools/contracts";
+import { SkillTags } from "./SkillPicker";
 import {
   dayKey,
   formatDayDivider,
@@ -1452,6 +1453,7 @@ const ChatRow = memo(function ChatRow({ inputs, shared }: RowViewProps) {
                 })
               }
             />
+            <SkillTags skills={readPersonalSkillPicks(message.context)} />
             {inputs.readStatus !== null ? (
               <Text style={styles.readStatus}>
                 {inputs.readStatus === "read"

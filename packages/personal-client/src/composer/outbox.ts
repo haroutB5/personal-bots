@@ -1,11 +1,13 @@
-// @effect-diagnostics globalTimers:off -- The removal retry is a plain device-storage timer, not Effect work.
+/* oxlint-disable effecttsgo/global-timers -- The removal retry is a plain device-storage timer, not Effect work. */
 import { useMemo, useSyncExternalStore } from "react";
 
-import type {
-  ModelSelection,
-  PersonalReplyQuote,
-  ProviderInteractionMode,
-  RuntimeMode,
+import {
+  normalizePersonalSkillPicks,
+  type ModelSelection,
+  type PersonalReplyQuote,
+  type PersonalSkillPick,
+  type ProviderInteractionMode,
+  type RuntimeMode,
 } from "@t3tools/contracts";
 import type { ThreadTurnFollowUp } from "../conversation/wireTypes.ts";
 
@@ -71,6 +73,11 @@ export interface OutboxEntry {
   readonly sendText: string;
   readonly createdAt: string;
   readonly replyTo: PersonalReplyQuote | null;
+  /**
+   * Skills picked in the composer ("skill/"). Optional: entries queued before
+   * the picker existed, and group messages, have none.
+   */
+  readonly skills?: ReadonlyArray<PersonalSkillPick>;
   readonly turn: OutboxTurnSettings | null;
   readonly attachments: ReadonlyArray<OutboxAttachment>;
   /** Order of typing, across every chat; the flush walks it ascending. */
@@ -215,6 +222,9 @@ function parseEntry(value: unknown): OutboxEntry | null {
     sendText,
     createdAt,
     replyTo: isRecord(value.replyTo) ? (value.replyTo as unknown as PersonalReplyQuote) : null,
+    ...(Array.isArray(value.skills) && value.skills.length > 0
+      ? { skills: normalizePersonalSkillPicks(value.skills) }
+      : {}),
     // followUp is normalised here rather than carried by the cast: entries
     // stored before 1.66.28 have no field, and anything that is not "queue"
     // (the only non-default choice) reads back as a plain steer.
@@ -426,6 +436,7 @@ export function enqueueOutboxEntry(entry: NewOutboxEntry): OutboxEntry | null {
     commandId: entry.commandId ?? outboxCommandId(entry.id),
     commandAttempt: 1,
     seq: entries.reduce((max, item) => Math.max(max, item.seq), 0) + 1,
+    // oxlint-disable-next-line effecttsgo/global-date -- Plain device-storage timestamp, not Effect work.
     queuedAt: Date.now(),
     status: "waiting",
     error: null,

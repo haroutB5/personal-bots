@@ -1,0 +1,47 @@
+[
+  {
+    "name": "cinetic-studio",
+    "label": "Cinetic",
+    "description": "Launch films, motion graphics and animated product videos."
+  },
+  {
+    "name": "taste-skill",
+    "label": "Taste",
+    "description": "Polished, non-generic website and landing page design."
+  },
+  {
+    "name": "scroll-craft",
+    "label": "Scroll craft",
+    "description": "Premium scroll-driven landing pages with a layered hero."
+  },
+  {
+    "name": "remotion-best-practices",
+    "label": "Remotion",
+    "description": "Make, preview and render videos in code with Remotion."
+  },
+  {
+    "name": "agent-browser",
+    "label": "Agent browser",
+    "description": "Scripted browser checks: open, click, type, screenshot."
+  },
+  {
+    "name": "speedoptimiser",
+    "label": "Speed optimiser",
+    "description": "Find what makes something slow and fix it, measured."
+  },
+  {
+    "name": "hill-climb",
+    "label": "Hill climb",
+    "description": "Improve a measurable goal in small steps, keeping only wins."
+  },
+  {
+    "name": "modern-web-guidance",
+    "label": "Modern web guidance",
+    "description": "Browser-vendor advice for web UI, CSS and JavaScript."
+  },
+  {
+    "name": "poteto-mode",
+    "label": "PStack",
+    "description": "The PStack engineering workflow and its skill pack."
+  }
+]

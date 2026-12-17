@@ -43,6 +43,11 @@ import { openProjectsContext } from "../projects/projectText.ts";
 import * as PersonalSessionAccess from "../secrets/PersonalSessionAccess.ts";
 import * as PersonalVoiceCallRepository from "../voiceCalls/PersonalVoiceCallRepository.ts";
 import { voiceCallSummaryContextPacked } from "../voiceCalls/voiceCallSummaryContext.ts";
+import {
+  PersonalSkillPicker,
+  type PersonalSkillPickerShape,
+} from "../skillPicker/PersonalSkillPicker.ts";
+import { withSkillInstruction } from "../skillPicker/skillPickerCore.ts";
 
 export interface PersonalThreadLookup {
   readonly personalBot: boolean;
@@ -93,6 +98,8 @@ export interface PersonalTurnContextShape {
     readonly messageId: MessageId | undefined;
     readonly text: string;
     readonly context: OrchestrationMessageContext | null | undefined;
+    /** The provider driver, for the picked skills' instruction. */
+    readonly driver?: string | undefined;
     readonly freshSession: boolean;
     readonly activeSession: ActiveSession | undefined;
   }) => Effect.Effect<PreparedPersonalTurn>;
@@ -116,6 +123,7 @@ export const makePersonalTurnContext = (deps: {
     PersonalProjectRepository.PersonalProjectRepository["Service"],
     "listOpenForChat"
   >;
+  readonly skillPicker?: Option.Option<PersonalSkillPickerShape>;
 }): PersonalTurnContextShape => {
   const sessionInstructions = (threadId: ThreadId) =>
     deps.personalBots.getInstructionsForThread({ threadId }).pipe(
@@ -297,8 +305,18 @@ export const makePersonalTurnContext = (deps: {
         (part): part is string => part !== undefined && part.length > 0,
       );
       const extraContext = contextParts.length === 0 ? memoryContext : contextParts.join("\n\n");
+      const skillInstruction =
+        deps.skillPicker !== undefined && Option.isSome(deps.skillPicker)
+          ? yield* deps.skillPicker.value.turnInstruction({
+              context: input.context,
+              driver: input.driver,
+            })
+          : undefined;
       return {
-        text: withPersonalReplyQuote(input.text, input.context),
+        text: withSkillInstruction(
+          withPersonalReplyQuote(input.text, input.context),
+          skillInstruction,
+        ),
         extraContext,
         memoryBlock: memoryContext,
         memoryPreferencesBlock: memory?.preferencesBlock,
@@ -351,6 +369,7 @@ const make = Effect.gen(function* () {
   const voiceCalls = yield* PersonalVoiceCallRepository.PersonalVoiceCallRepository;
   const projectionStore = yield* ProjectionStoreV2;
   const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
+  const skillPicker = yield* Effect.serviceOption(PersonalSkillPicker);
   return makePersonalTurnContext({
     personalBots,
     personalSessions,
@@ -359,6 +378,7 @@ const make = Effect.gen(function* () {
     voiceCalls,
     projectionStore,
     projects,
+    skillPicker,
   });
 });
 

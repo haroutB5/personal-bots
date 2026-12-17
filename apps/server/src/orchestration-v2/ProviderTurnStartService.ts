@@ -1773,6 +1773,7 @@ export const layer: Layer.Layer<
         freshContext: run.freshContext === true,
         existingSession: existingSessionProjection,
         maxInputChars: PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+        driver: session.driver,
       });
       const slashCommand = isSlashCommandMessage(providerMessage);
       const goalDriver =

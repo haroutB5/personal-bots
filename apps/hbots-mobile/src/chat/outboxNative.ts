@@ -3,6 +3,7 @@ import {
   MessageId,
   ThreadId,
   withPersonalFollowUp,
+  withPersonalSkills,
   personalReplyContext,
   type ChatAttachment,
 } from "@t3tools/contracts";
@@ -384,7 +385,10 @@ export function useNativeOutboxFlusher(native: NativePersonal, chat: ChatEnviron
     }
     try {
       const context = withPersonalFollowUp(
-        entry.replyTo !== null ? personalReplyContext(entry.replyTo) : null,
+        withPersonalSkills(
+          entry.replyTo !== null ? personalReplyContext(entry.replyTo) : null,
+          entry.skills ?? [],
+        ),
         entry.turn.followUp ?? undefined,
       );
       const result = await startTurnRef.current({

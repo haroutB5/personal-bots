@@ -5,9 +5,12 @@ import {
   botEffectiveModelSelection,
   personalReplyContext,
   withPersonalFollowUp,
+  withPersonalSkills,
   type ChatAttachment,
   type PersonalBot,
   type PersonalReplyQuote,
+  type PersonalSkillPick,
+  type PersonalSkillPickerEntry,
 } from "@t3tools/contracts";
 import type { ThreadTurnFollowUp } from "@hbots/personal-client/conversation/wireTypes";
 import type { ChatThread } from "@hbots/personal-client/conversation/chatThread";
@@ -28,6 +31,7 @@ import { IconArrowUp, IconFile, IconPaperclip, IconPlus, IconSquare, IconX } fro
 import { useEffect, useRef, useState } from "react";
 import {
   AppState,
+  BackHandler,
   Image,
   Linking,
   Pressable,
@@ -106,6 +110,17 @@ import { withSendHold } from "../personal/backgroundHolds";
 import { blockedMessage } from "../share/pickerModel";
 import { discardCameraDraft, discardShare, readShare, shrinkPhoto } from "../share/shareIntake";
 import { SheetAction, SheetCancel, SheetShell } from "../sheets/SheetShell";
+import { useNativeBackBlocker } from "../shell/nativeBackRuntime";
+import { SkillChips, SkillPickerList } from "./SkillPicker";
+import {
+  chipsOnlyText,
+  dropLastSkillChip,
+  findSkillTrigger,
+  pickSkill,
+  removeSkillChip,
+  restoreSkillChips,
+  skillListState,
+} from "./skillPicker";
 
 const MAX_ATTACHMENTS = 10;
 const DRAFT_DEBOUNCE_MS = 400;
@@ -247,6 +262,16 @@ export function Composer({
   const [capture, setCapture] = useState<{ readonly reason: string | null } | null>(null);
   const [embedded, setEmbedded] = useState(embeddedPickerAvailable);
   const [previewAttachment, setPreviewAttachment] = useState<DraftAttachment | null>(null);
+  // Skills picked with "skill/": chips above the box, sent with the next message only.
+  const [skillChips, setSkillChipsState] = useState<ReadonlyArray<PersonalSkillPick>>([]);
+  const skillChipsRef = useRef<ReadonlyArray<PersonalSkillPick>>(skillChips);
+  const setSkillChips = (next: ReadonlyArray<PersonalSkillPick>) => {
+    skillChipsRef.current = next;
+    setSkillChipsState(next);
+  };
+  const [cursor, setCursor] = useState<number | null>(null);
+  /** Where a "skill/" the owner closed with Back starts; that one stays closed. */
+  const [dismissedTrigger, setDismissedTrigger] = useState<number | null>(null);
   const systemCameraStuck = useRef<string | null>(null);
   const cameraLaunching = useRef(false);
   const connection = native.useConnectionState();
@@ -326,7 +351,43 @@ export function Composer({
     };
   }, []);
 
-  const hasContent = hasDraftContent(draft);
+  const skillTrigger = findSkillTrigger(text, cursor ?? text.length);
+  const skillPickerOpen = skillTrigger !== null && dismissedTrigger !== skillTrigger.start;
+  const skillsQuery = native.bots.usePersonalSkills(native.environmentId, {
+    open: skillPickerOpen,
+    threadId,
+    botId: bot?.botId ?? null,
+  });
+
+  const openTriggerStart = skillPickerOpen ? skillTrigger.start : null;
+
+  // Back closes the open list first, leaving the typed text alone. The chat's Back is native,
+  // so the open list asks for it to come to JS.
+  useNativeBackBlocker(openTriggerStart !== null);
+  useEffect(() => {
+    if (openTriggerStart === null) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      setDismissedTrigger(openTriggerStart);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [openTriggerStart]);
+
+  const pickFromList = (entry: PersonalSkillPickerEntry) => {
+    const current = draftRef.current;
+    const trigger = findSkillTrigger(current.text, cursor ?? current.text.length);
+    if (trigger === null) return;
+    const result = pickSkill(current.text, trigger, skillChipsRef.current, entry);
+    if (result.kind === "full") {
+      setNotice(plainNotice("Up to 3 skills per message. Remove one to add another."));
+      return;
+    }
+    setDraft((latest) => ({ ...latest, text: result.text }));
+    setCursor(result.cursor);
+    if (result.kind === "added") setSkillChips(result.chips);
+  };
+
+  const hasContent = hasDraftContent(draft) || skillChips.length > 0;
   const showStop = working && !hasContent;
   const canSend = hasContent && !preparing;
 
@@ -654,6 +715,7 @@ export function Composer({
     followUp: ThreadTurnFollowUp | null,
     snapshot: ReadonlyArray<DraftAttachment>,
     quote: PersonalReplyQuote | null,
+    skills: ReadonlyArray<PersonalSkillPick>,
   ): Promise<boolean> => {
     try {
       const entry: OutboxEntry | null = enqueueOutboxEntry({
@@ -667,6 +729,7 @@ export function Composer({
         sendText: textValue || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
         createdAt,
         replyTo: quote,
+        ...(skills.length > 0 ? { skills } : {}),
         turn: {
           modelSelection: bot === null ? thread.modelSelection : botEffectiveModelSelection(bot),
           titleSeed: titleSeedFor(textValue, snapshot),
@@ -726,7 +789,11 @@ export function Composer({
   const keepStored = (outgoing: Outgoing, meta: SendMeta): boolean =>
     writeStored(addStoredOutgoing(native.client.ports.kv.getItem(outgoingKey), outgoing, meta));
 
-  const restoreIntoComposer = (outgoing: Outgoing) => {
+  const restoreIntoComposer = (
+    outgoing: Outgoing,
+    skills: ReadonlyArray<PersonalSkillPick> = [],
+  ) => {
+    if (skills.length > 0) setSkillChips(restoreSkillChips(skillChipsRef.current, skills));
     const next = restoreDraft(outgoing, draftRef.current);
     setDraft(next);
     if (next.text.length === 0) native.client.ports.kv.removeItem(key);
@@ -778,6 +845,7 @@ export function Composer({
       meta.followUp ?? null,
       outgoing.attachments,
       meta.quote,
+      meta.skills,
     );
 
   /**
@@ -823,7 +891,7 @@ export function Composer({
         dropActive(outgoing);
         if (meta.clearDraftAfter) {
           reholdClaimedIntakes(messageId);
-          restoreIntoComposer(outgoing);
+          restoreIntoComposer(outgoing, meta.skills);
         }
         void discardOutgoingFiles(messageId);
         setNotice(plainNotice("Upload cancelled. Your message is back in the box."));
@@ -854,7 +922,10 @@ export function Composer({
       followUp: meta.followUp ?? null,
     };
     const context = withPersonalFollowUp(
-      meta.quote !== null ? personalReplyContext(meta.quote) : null,
+      withPersonalSkills(
+        meta.quote !== null ? personalReplyContext(meta.quote) : null,
+        meta.skills,
+      ),
       meta.followUp,
     );
     const attempt = startTurn({
@@ -914,7 +985,7 @@ export function Composer({
         localImages.drop(messageId);
         if (meta.clearDraftAfter) {
           reholdClaimedIntakes(messageId);
-          restoreIntoComposer(failed);
+          restoreIntoComposer(failed, meta.skills);
         } else {
           discardClaimedIntakes(messageId);
         }
@@ -928,7 +999,7 @@ export function Composer({
         const queued = await queueForLater(outgoing, meta);
         if (!queued) {
           reholdClaimedIntakes(messageId);
-          if (meta.clearDraftAfter) restoreIntoComposer(outgoing);
+          if (meta.clearDraftAfter) restoreIntoComposer(outgoing, meta.skills);
           void discardOutgoingFiles(messageId);
           return false;
         }
@@ -951,12 +1022,14 @@ export function Composer({
     snapshot,
     followUp,
     quote,
+    skills,
     clearDraftAfter,
   }: {
     readonly textValue: string;
     readonly snapshot: ReadonlyArray<DraftAttachment>;
     readonly followUp: ThreadTurnFollowUp | undefined;
     readonly quote: PersonalReplyQuote | null;
+    readonly skills: ReadonlyArray<PersonalSkillPick>;
     readonly clearDraftAfter: boolean;
   }): Promise<boolean> => {
     const messageId = newOutboxId();
@@ -968,10 +1041,12 @@ export function Composer({
       messageId,
       createdAt,
     );
-    const meta: SendMeta = { followUp, quote, clearDraftAfter };
+    const meta: SendMeta = { followUp, quote, skills, clearDraftAfter };
     claimIntakes(messageId, snapshot);
     if (clearDraftAfter) {
       setDraft(clearedDraft);
+      setSkillChips([]);
+      setCursor(null);
       native.client.ports.kv.removeItem(key);
       onClearReply();
     }
@@ -1054,8 +1129,12 @@ export function Composer({
 
   const send = async (followUp?: ThreadTurnFollowUp) => {
     const current = draftRef.current;
-    if (!hasDraftContent(current) || preparing) return;
-    const textValue = current.text.trim();
+    const skills = skillChipsRef.current;
+    if ((!hasDraftContent(current) && skills.length === 0) || preparing) return;
+    const typed = current.text.trim();
+    // Chips alone still send: the message then names the skills.
+    const textValue =
+      typed.length === 0 && current.attachments.length === 0 ? chipsOnlyText(skills) : typed;
     const secretCheck = await checkSecrets(textValue);
     if (secretCheck.kind === "hold") return;
     if (secretCheck.kind === "remove") {
@@ -1068,6 +1147,7 @@ export function Composer({
       snapshot: current.attachments,
       followUp,
       quote: replyTo,
+      skills,
       clearDraftAfter: true,
     });
   };
@@ -1081,6 +1161,7 @@ export function Composer({
         snapshot: [],
         followUp: undefined,
         quote: null,
+        skills: [],
         clearDraftAfter: false,
       });
     } finally {
@@ -1239,6 +1320,21 @@ export function Composer({
           ))}
         </View>
       ) : null}
+      {skillPickerOpen && skillTrigger !== null ? (
+        <SkillPickerList
+          state={skillListState({
+            data: skillsQuery.data,
+            error: skillsQuery.error,
+            query: skillTrigger.query,
+          })}
+          full={skillChips.length >= 3}
+          onPick={pickFromList}
+        />
+      ) : null}
+      <SkillChips
+        chips={skillChips}
+        onRemove={(name) => setSkillChips(removeSkillChip(skillChipsRef.current, name))}
+      />
       <View style={styles.row}>
         <Pressable
           onPress={() => setAttachOpen(true)}
@@ -1258,7 +1354,28 @@ export function Composer({
           >
             <TextInput
               value={text}
-              onChangeText={(value) => setDraft((current) => ({ ...current, text: value }))}
+              onChangeText={(value) => {
+                // A closed "skill/" opens again once it is deleted and typed anew.
+                if (
+                  dismissedTrigger !== null &&
+                  value.slice(dismissedTrigger, dismissedTrigger + 6).toLowerCase() !== "skill/"
+                ) {
+                  setDismissedTrigger(null);
+                }
+                setDraft((current) => ({ ...current, text: value }));
+              }}
+              onSelectionChange={(event) => setCursor(event.nativeEvent.selection.end)}
+              onKeyPress={(event) => {
+                // Backspace in an empty box takes the last skill chip, like a tag field.
+                if (
+                  event.nativeEvent.key === "Backspace" &&
+                  draftRef.current.text.length === 0 &&
+                  skillChipsRef.current.length > 0
+                ) {
+                  setSkillChips(dropLastSkillChip(skillChipsRef.current));
+                }
+              }}
+              testID="composer-input"
               placeholder={placeholder}
               placeholderTextColor={tokens.textSecondary}
               accessibilityLabel={placeholder}

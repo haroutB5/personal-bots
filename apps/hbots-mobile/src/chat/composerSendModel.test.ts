@@ -195,9 +195,10 @@ describe("retry and persistence", () => {
     expect(mergePending([], [pending])).toEqual([pending]);
   });
 
-  it("keeps a restored send's quote and follow-up so a refused retry restores the text", () => {
+  it("keeps a restored send's quote, skills and follow-up so a refused retry restores the text", () => {
     const quote = { messageId: "message-0", name: "Bot", excerpt: "Earlier" };
-    const meta = { followUp: "queue" as const, quote, clearDraftAfter: true };
+    const skills = [{ name: "cinetic-studio", label: "Cinetic" }];
+    const meta = { followUp: "queue" as const, quote, skills, clearDraftAfter: true };
     const failed = settle(outgoingOf(), { ok: false });
     const stored = parseStoredOutgoing(addStoredOutgoing(null, failed, meta));
 

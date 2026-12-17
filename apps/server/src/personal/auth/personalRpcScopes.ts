@@ -38,6 +38,7 @@ export const PERSONAL_RPC_REQUIRED_SCOPES = {
   [WS_METHODS.personalBotsSearchMessages]: AuthOrchestrationReadScope,
   [WS_METHODS.personalBotsWorkingProgress]: AuthOrchestrationReadScope,
   [WS_METHODS.personalBotsTokenUsage]: AuthOrchestrationReadScope,
+  [WS_METHODS.personalSkillsList]: AuthOrchestrationReadScope,
   [WS_METHODS.personalBotsDeleteThreads]: AuthOrchestrationOperateScope,
   [WS_METHODS.personalBotsPrewarmThread]: AuthOrchestrationOperateScope,
   [WS_METHODS.personalBotsGetProfile]: AuthOrchestrationReadScope,

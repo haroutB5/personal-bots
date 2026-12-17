@@ -1901,12 +1901,137 @@ class Run:
                         f"Remove blocked by {blocked_by} with 'Planner uses Gemini work. Move it to another account first, then remove it.' and the account stayed; "
                         f"after Planner moved back, Remove asked, deleted the account and left the first account's settings as they were; device {night}; {size}")
 
+    def f19_field(self):
+        s = self.d.dump()
+        field = self.composer_field(s)
+        return s, (field.text if field and field.text != field.desc and not re.fullmatch(r"Message .*…", field.text) else "")
+
+    def f19_row(self, s, label):
+        return next((n for n in s.find(desc=rf"Use skill {label}") if n.clickable and s.drawn(n)), None)
+
+    def f19(self):
+        """Skill picker: skill/ opens the curated list, a query filters it, a tap makes a chip, Back closes the list, a send carries
+        the skills to the bot as the Claude instruction above the text while the bubble shows only the text and a Skill tag."""
+        self.open_bot("Developer")
+        d = self.d
+        d.tap_xy(*self.h["field"])
+        time.sleep(0.3)
+        d.type("skill/")
+        s, row = d.wait(lambda s: self.f19_row(s, "Cinetic"), 10)
+        self.shot("f19-list-open")
+        if not row:
+            msg = s.first(rid="skill-picker-message")
+            return "FAIL", f"skill/ opened no list with a Cinetic row ({'list says ' + repr(msg.text) if msg else 'no list'})"
+        shown = [n.desc[len("Use skill "):] for n in s.find(desc=r"Use skill .*") if s.drawn(n)]
+        if not {"Cinetic", "Taste"} <= set(shown):
+            return "FAIL", f"the open list shows {shown}, not Cinetic and Taste first"
+        if not s.first(text="Launch films, motion graphics and animated product videos."):
+            return "FAIL", "the Cinetic row shows no description"
+        d.type("remo")
+        s, rem = d.wait(lambda s: self.f19_row(s, "Remotion") and not self.f19_row(s, "Cinetic"), 8)
+        self.shot("f19-filtered")
+        if not rem:
+            shown = [n.desc for n in s.find(desc=r"Use skill .*") if s.drawn(n)]
+            return "FAIL", f"skill/remo did not filter to Remotion alone (shows {shown})"
+        d.tap(self.f19_row(s, "Remotion"))
+        time.sleep(0.8)
+        s, chip = d.wait(lambda s: s.first(text="Skill: Remotion") and not s.first(rid="skill-picker-list"), 6)
+        _, text = self.f19_field()
+        self.shot("f19-chip")
+        if not chip:
+            return "FAIL", "tapping Remotion added no 'Skill: Remotion' chip or left the list open"
+        if "skill/" in text:
+            return "FAIL", f"the typed trigger stayed in the box after the pick: {text!r}"
+        # Back closes an open list and leaves the chat and the typed text alone.
+        d.type("skill/cin")
+        s, cin = d.wait(lambda s: self.f19_row(s, "Cinetic"), 8)
+        if not cin:
+            return "FAIL", "skill/cin showed no Cinetic row"
+        d.key(4)
+        time.sleep(0.8)
+        s = d.dump()
+        if s.first(rid="skill-picker-list"):
+            if self.composer_field(s) is None:
+                return "FAIL", "Back left the chat instead of closing the list"
+            d.key(4)  # the first Back closed the keyboard; the next one is for the list
+            time.sleep(0.8)
+            s = d.dump()
+        _, text = self.f19_field()
+        if s.first(rid="skill-picker-list") or self.composer_field(s) is None or not text.endswith("skill/cin"):
+            self.shot("f19-back-fail")
+            return "FAIL", f"Back did not close only the list (list open {bool(s.first(rid='skill-picker-list'))}, box {text!r})"
+        # A closed trigger stays closed until it is deleted: clear the box (not Backspace on an empty box, which takes a chip) and retype.
+        d.tap_xy(*self.h["field"])
+        time.sleep(0.3)
+        d.sh("input keycombination KEYCODE_CTRL_LEFT KEYCODE_A")
+        d.key(67)
+        time.sleep(0.4)
+        if not d.dump().first(text="Skill: Remotion"):
+            return "FAIL", "clearing the typed text also removed the Remotion chip"
+        d.type("skill/cin")
+        s, cin = d.wait(lambda s: self.f19_row(s, "Cinetic"), 8)
+        if not cin:
+            return "FAIL", "the list did not open again for a new skill/ after the closed one was deleted"
+        d.tap(cin)
+        time.sleep(0.8)
+        s, both = d.wait(lambda s: s.first(text="Skill: Remotion") and s.first(text="Skill: Cinetic"), 6)
+        if not both:
+            return "FAIL", "the second pick did not add a 'Skill: Cinetic' chip next to Remotion"
+        # A third chip, then its x takes it off again.
+        d.type("skill/tas")
+        s, tas = d.wait(lambda s: self.f19_row(s, "Taste"), 8)
+        if not tas:
+            return "FAIL", "skill/tas showed no Taste row"
+        d.tap(tas)
+        s, x = d.wait(lambda s: next((n for n in s.find(desc="Remove skill Taste") if n.clickable and s.drawn(n)), None), 6)
+        if not x:
+            return "FAIL", "picking Taste made no chip with a 'Remove skill Taste' x"
+        d.tap(x)
+        s, gone = d.wait(lambda s: not s.first(text="Skill: Taste") and s.first(text="Skill: Cinetic"), 6)
+        if not gone:
+            return "FAIL", "the chip's x did not remove only the Taste chip"
+        before = len(self.fake_lines())
+        d.type("SKILLTEST")
+        d.key(111)
+        time.sleep(0.4)
+        self.shot("f19-two-chips")
+        d.tap_xy(*self.h["send"])
+        want = ('[The owner picked skills for this message. Before you start, use the Skill tool with skill '
+                '"hbots-shared:remotion-best-practices" and follow it; then use the Skill tool with skill '
+                '"hbots-shared:cinetic-studio" and follow it.]\n\nSKILLTEST')
+        line = None
+        for _ in range(40):
+            line = next((l for l in self.fake_lines()[before:] if prompt_text(l) is not None and "SKILLTEST" in prompt_text(l)), None)
+            if line:
+                break
+            time.sleep(0.3)
+        if not line:
+            return "FAIL", "the bot never received the SKILLTEST message"
+        got = prompt_text(line)
+        if got != want:
+            return "FAIL", f"the bot got {got[:160]!r}, not the Claude skill instruction above the text"
+        s, sent = d.wait(lambda s: s.first(text=r"Got it\..*") and s.first(text="Skill: Remotion"), 15)
+        self.shot("f19-sent")
+        tags = [n.text for n in s.find(text=r"Skill: .*") if s.drawn(n)]
+        if not s.first(text="SKILLTEST"):
+            return "FAIL", "the sent bubble does not show SKILLTEST"
+        if any("Skill tool" in t for t in s.texts()):
+            return "FAIL", "the raw skill instruction is drawn in the chat"
+        if sorted(tags) != ["Skill: Cinetic", "Skill: Remotion"]:
+            return "FAIL", f"after the send the screen shows skill tags {tags} (want the bubble's Remotion and Cinetic, chips cleared)"
+        if s.first(rid="skill-chips"):
+            return "FAIL", "the chips stayed in the composer after the send"
+        return "PASS", ("skill/ opened the curated list (Cinetic, Taste first, with descriptions), skill/remo filtered to Remotion, a tap made a chip "
+                        "and removed the trigger, Back closed only the list, a second pick made two chips, a third came off with its x; the bot got the Claude Skill-tool "
+                        "instruction for both above SKILLTEST, the bubble shows SKILLTEST with 'Skill: Remotion' and 'Skill: Cinetic' tags")
+
     def flows(self):
         order = [(1, "chat-send-reply", self.f1), (7, "swipe-quote", self.f7), (9, "long-press-reply", self.f9), (3, "camera-entry-once", self.f3), (2, "pick-three-photos", self.f2),
                  ("4s", None, self.f4_seed), (5, "in-app-on-tasks-tab", self.f5), (4, "work-card-unread-only", self.f4), (6, "background-goes-push", self.f6), (8, "open-and-back-logcat-clean", self.f8), (10, "tool-approval-card", self.f10), (11, "restart-laptop-dry-run", self.f11), (12, "secret-card-problem", self.f12),
                  (13, "email-integrations", self.f13), (14, "working-in-background", self.f14), (15, "computer-zoom-landscape", self.f15), (16, "delegation-card-progress", self.f16),
                  (17, "helper-status-hidden-reports", self.f17),
-                 (18, "provider-accounts", self.f18)]
+                 (18, "provider-accounts", self.f18),
+                 (19, "skill-picker", self.f19)]
         only = set(self.a.only.split(",")) if self.a.only else None
         seed_secs = 0
         self.order = order
