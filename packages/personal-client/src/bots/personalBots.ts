@@ -15,6 +15,7 @@ import type {
   PersonalPushInAppNotification,
   PersonalRemovedBotsListResult,
   PersonalRoutineListResult,
+  PersonalSkillsListResult,
   PersonalSecretsListPendingResult,
   PersonalTask,
   PersonalTaskDetail,
@@ -189,6 +190,18 @@ export function createPersonalBotsClient<R, ER, P>(
     tag: WS_METHODS.personalBotsTokenUsage,
     staleTimeMs: 60_000,
     idleTtlMs: 10 * 60_000,
+  });
+
+  /**
+   * The skill picker's curated list for one chat ("skill/" in the composer).
+   * Asked for only while the picker is open; an older laptop without the
+   * method answers with an error, which the composer shows as "not available".
+   */
+  const personalSkillsList = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "personal-skills:list",
+    tag: WS_METHODS.personalSkillsList,
+    staleTimeMs: 30_000,
+    idleTtlMs: 5 * 60_000,
   });
 
   const refreshBotsList = (
@@ -576,7 +589,6 @@ export function createPersonalBotsClient<R, ER, P>(
         ((old.atom === atom && old.updatedAt !== listUpdatedAt) ||
           (old.atom !== atom && result.data !== null))
       ) {
-        // oxlint-disable-next-line react/exhaustive-effect-dependencies -- the query view is stable per environment
         result.refresh();
       }
     }, [atom, listUpdatedAt, result.data, result.refresh]);
@@ -635,6 +647,28 @@ export function createPersonalBotsClient<R, ER, P>(
           ? null
           : personalBotsTokenUsage({ environmentId, input: { timeZone: deviceTimeZone() } }),
       [environmentId],
+    );
+    return client.useEnvironmentQuery(atom);
+  }
+
+  /** The skills the picker offers in this chat; `open: false` asks for nothing. */
+  function usePersonalSkills(
+    environmentId: EnvironmentId | null,
+    input: { readonly open: boolean; readonly threadId: string; readonly botId: string | null },
+  ): EnvironmentQueryView<PersonalSkillsListResult> {
+    const { open, threadId, botId } = input;
+    const atom = useMemo(
+      () =>
+        environmentId === null || !open
+          ? null
+          : personalSkillsList({
+              environmentId,
+              input: {
+                ...(threadId.trim() === "" ? {} : { threadId }),
+                ...(botId === null ? {} : { botId }),
+              },
+            }),
+      [environmentId, open, threadId, botId],
     );
     return client.useEnvironmentQuery(atom);
   }
@@ -822,6 +856,7 @@ export function createPersonalBotsClient<R, ER, P>(
     personalProfile,
     personalFilesList,
     personalBotsTokenUsage,
+    personalSkillsList,
     personalBotCreate,
     personalBotUpdate,
     personalBotsReorderPinned,
@@ -852,6 +887,7 @@ export function createPersonalBotsClient<R, ER, P>(
     usePersonalProfile,
     useHiddenUsageProviders,
     usePersonalTokenUsage,
+    usePersonalSkills,
   };
 }
 

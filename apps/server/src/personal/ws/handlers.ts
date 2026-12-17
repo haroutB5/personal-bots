@@ -46,6 +46,7 @@ import * as PersonalMemoryService from "../memory/PersonalMemoryService.ts";
 import * as PersonalMemoryTidy from "../memory/PersonalMemoryTidyService.ts";
 import * as PersonalExternalMcpService from "../externalMcp/PersonalExternalMcpService.ts";
 import * as PersonalBotTokenUsage from "../PersonalBotTokenUsageService.ts";
+import * as PersonalSkillPicker from "../skillPicker/PersonalSkillPicker.ts";
 import { signPersonalFiles } from "../PersonalFiles.ts";
 import * as PersonalBotService from "../PersonalBotService.ts";
 import * as PersonalProviderUpdates from "../providerUpdates/PersonalProviderUpdates.ts";
@@ -119,6 +120,7 @@ export const makePersonalWsHandlers = (deps: PersonalWsHandlerDeps) =>
     const personalBots = yield* PersonalBotService.PersonalBotService;
     const personalBotShellStream = yield* PersonalBotShellStream.PersonalBotShellStream;
     const personalBotTokenUsage = yield* PersonalBotTokenUsage.PersonalBotTokenUsage;
+    const personalSkillPicker = yield* PersonalSkillPicker.PersonalSkillPicker;
     const personalTasks = yield* PersonalTaskService.PersonalTaskService;
     const personalGroups = yield* PersonalGroupService.PersonalGroupService;
     const personalSecrets = yield* PersonalSecretService.PersonalSecretService;
@@ -393,6 +395,10 @@ export const makePersonalWsHandlers = (deps: PersonalWsHandlerDeps) =>
         ),
       [WS_METHODS.personalBotsTokenUsage]: (input) =>
         observeRpcEffect(WS_METHODS.personalBotsTokenUsage, personalBotTokenUsage.read(input), {
+          "rpc.aggregate": "server",
+        }),
+      [WS_METHODS.personalSkillsList]: (input) =>
+        observeRpcEffect(WS_METHODS.personalSkillsList, personalSkillPicker.list(input), {
           "rpc.aggregate": "server",
         }),
       [WS_METHODS.personalBotsDeleteThreads]: (input) =>

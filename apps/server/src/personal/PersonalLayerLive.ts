@@ -10,6 +10,7 @@ import * as PersonalBotRepository from "./PersonalBotRepository.ts";
 import * as PersonalBotService from "./PersonalBotService.ts";
 import * as PersonalBotShellStream from "./PersonalBotShellStream.ts";
 import * as PersonalBotTokenUsage from "./PersonalBotTokenUsageService.ts";
+import * as PersonalSkillPicker from "./skillPicker/PersonalSkillPicker.ts";
 import * as PersonalChatResume from "./PersonalChatResumeService.ts";
 import * as PersonalClaudeCodeReview from "./claudeCodeReview/PersonalClaudeCodeReview.ts";
 import * as PersonalConnectionApprovalService from "./connections/approvalService.ts";
@@ -257,7 +258,8 @@ export const PersonalRuntimeLayerLive = Layer.empty.pipe(
   ),
   Layer.provideMerge(PersonalTaskService.layerLive),
   Layer.provideMerge(PersonalGroupService.layerLive),
-  Layer.provideMerge(PersonalBotsSeedLive),
+  // With the skill picker's curated list and turn instruction, which reads the bot repository below.
+  Layer.provideMerge(Layer.mergeAll(PersonalBotsSeedLive, PersonalSkillPicker.layer)),
   Layer.provideMerge(PersonalBotService.layer),
   Layer.provideMerge(PersonalBotRepository.layer),
   Layer.provideMerge(PersonalLayerWithCallSummaryLive),

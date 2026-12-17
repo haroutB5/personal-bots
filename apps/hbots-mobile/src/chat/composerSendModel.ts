@@ -1,4 +1,8 @@
-import type { PersonalReplyQuote } from "@t3tools/contracts";
+import {
+  normalizePersonalSkillPicks,
+  type PersonalReplyQuote,
+  type PersonalSkillPick,
+} from "@t3tools/contracts";
 import type { ThreadTurnFollowUp } from "@hbots/personal-client/conversation/wireTypes";
 import type { PendingOutgoingMessage } from "@hbots/personal-client/feed/types";
 import type { KeyValueStore } from "@hbots/personal-client/ports/keyValueStore";
@@ -13,6 +17,8 @@ export interface ComposerDraft {
 export interface SendMeta {
   readonly followUp: ThreadTurnFollowUp | undefined;
   readonly quote: PersonalReplyQuote | null;
+  /** Skills picked with "skill/"; empty for a plain send. */
+  readonly skills: ReadonlyArray<PersonalSkillPick>;
   readonly clearDraftAfter: boolean;
 }
 
@@ -141,6 +147,7 @@ export interface StoredOutgoing {
   readonly attachments: ReadonlyArray<DraftAttachment>;
   readonly followUp: ThreadTurnFollowUp | null;
   readonly quote: PersonalReplyQuote | null;
+  readonly skills: ReadonlyArray<PersonalSkillPick>;
   readonly clearDraftAfter: boolean;
 }
 
@@ -167,6 +174,7 @@ export function sendMetaFromStored(stored: StoredOutgoing): SendMeta {
   return {
     followUp: stored.followUp ?? undefined,
     quote: stored.quote,
+    skills: stored.skills,
     clearDraftAfter: stored.clearDraftAfter,
   };
 }
@@ -267,6 +275,8 @@ export function parseStoredOutgoing(raw: string | null): ReadonlyArray<StoredOut
           attachments,
           followUp: followUpOf(value.followUp),
           quote: isQuote(value.quote) ? value.quote : null,
+          // Saved before the picker existed: no field, no skills.
+          skills: Array.isArray(value.skills) ? normalizePersonalSkillPicks(value.skills) : [],
           clearDraftAfter: value.clearDraftAfter === true,
         },
       ];
@@ -284,6 +294,7 @@ function storedOf(outgoing: Outgoing, meta: SendMeta | null): StoredOutgoing {
     attachments: outgoing.attachments,
     followUp: meta?.followUp ?? null,
     quote: meta?.quote ?? null,
+    skills: meta?.skills ?? [],
     clearDraftAfter: meta?.clearDraftAfter ?? false,
   };
 }

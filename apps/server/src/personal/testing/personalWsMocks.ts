@@ -29,6 +29,7 @@ import * as NotificationActions from "../push/notificationActions.ts";
 import * as PersonalPushService from "../push/PersonalPushService.ts";
 import * as PersonalRoutineService from "../routines/PersonalRoutineService.ts";
 import * as PersonalSecretService from "../secrets/PersonalSecretService.ts";
+import * as PersonalSkillPicker from "../skillPicker/PersonalSkillPicker.ts";
 import * as PersonalTaskService from "../tasks/PersonalTaskService.ts";
 import * as PersonalVoiceCallService from "../voiceCalls/PersonalVoiceCallService.ts";
 import * as PersonalVoiceSampleService from "../voiceCalls/PersonalVoiceSampleService.ts";
@@ -57,6 +58,7 @@ export const layerUnusedPersonalWsServices = Layer.mergeAll(
   Layer.mock(PersonalPushService.PersonalPushService)({}),
   Layer.mock(PersonalRoutineService.PersonalRoutineService)({}),
   Layer.mock(PersonalSecretService.PersonalSecretService)({}),
+  Layer.mock(PersonalSkillPicker.PersonalSkillPicker)({}),
   Layer.mock(PersonalTaskService.PersonalTaskService)({}),
   Layer.mock(PersonalVoiceCallService.PersonalVoiceCallService)({}),
   Layer.mock(PersonalVoiceSampleService.PersonalVoiceSampleService)({}),

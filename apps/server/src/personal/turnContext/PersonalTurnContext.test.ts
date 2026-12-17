@@ -4,6 +4,8 @@ import {
   ThreadId,
   personalReplyContext,
   makePersonalReplyQuote,
+  readPersonalSkillPicks,
+  withPersonalSkills,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -41,6 +43,7 @@ const harness = (input: {
   readonly memoryBlock?: string;
   readonly preferencesBlock?: string;
   readonly callSummaries?: ReadonlyArray<unknown>;
+  readonly skillDrivers?: Array<string | undefined>;
 }) => {
   const marks: Marks = { delivered: [], confirmed: 0 };
   const context = makePersonalTurnContext({
@@ -83,6 +86,16 @@ const harness = (input: {
           projectId: "project-1",
         } as never),
     },
+    skillPicker: Option.some({
+      list: () => Effect.succeed({ skills: [] }),
+      turnInstruction: ({ context: messageContext, driver }) =>
+        Effect.sync(() => {
+          input.skillDrivers?.push(driver);
+          return readPersonalSkillPicks(messageContext).length > 0
+            ? `[skills for ${driver ?? "unknown"}]`
+            : undefined;
+        }),
+    }),
   });
   return { context, marks };
 };
@@ -154,6 +167,41 @@ describe("PersonalTurnContext", () => {
       );
       expect(prepared.callContext).toContain("The owner asked");
       expect(prepared.memoryBlock).toBe("Known facts from memory.");
+    }),
+  );
+
+  it.effect("picked skills put the provider's instruction above the quote and the text", () =>
+    Effect.gen(function* () {
+      const drivers: Array<string | undefined> = [];
+      const { context } = harness({ skillDrivers: drivers });
+      const prepared = yield* context.prepareTurn({
+        threadId: THREAD,
+        messageId: MessageId.make("message-2"),
+        text: "make the launch film",
+        context: withPersonalSkills(
+          personalReplyContext(
+            makePersonalReplyQuote({ messageId: "quoted-1", name: "You", text: "Ship it" }),
+          ),
+          [{ name: "cinetic-studio", label: "Cinetic" }],
+        ),
+        driver: "codex",
+        freshSession: false,
+        activeSession: undefined,
+      });
+      expect(prepared.text).toBe(
+        '[skills for codex]\n\n[Replying to my earlier message: "Ship it"]\n\nmake the launch film',
+      );
+      const plain = yield* context.prepareTurn({
+        threadId: THREAD,
+        messageId: MessageId.make("message-3"),
+        text: "no skills here",
+        context: null,
+        driver: "claudeAgent",
+        freshSession: false,
+        activeSession: undefined,
+      });
+      expect(plain.text).toBe("no skills here");
+      expect(drivers).toEqual(["codex", "claudeAgent"]);
     }),
   );
 

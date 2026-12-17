@@ -14,6 +14,7 @@ import {
 } from "./providerCatalog.ts";
 import { ProviderSetupError, ProviderTestRunInput } from "./providerSetup.ts";
 import { ServerSettings } from "./settings.ts";
+import { PersonalSkillsListInput, PersonalSkillsListResult } from "./personalSkills.ts";
 import {
   PersonalProviderAccountAddInput,
   PersonalProviderAccountAddResult,
@@ -327,6 +328,11 @@ const WsPersonalBotsCreateRpc = Rpc.make(WS_METHODS.personalBotsCreate, {
 const WsPersonalBotsUpdateRpc = Rpc.make(WS_METHODS.personalBotsUpdate, {
   payload: PersonalBotUpdateInput,
   success: PersonalBot,
+  error: PersonalBotsRpcError,
+});
+const WsPersonalSkillsListRpc = Rpc.make(WS_METHODS.personalSkillsList, {
+  payload: PersonalSkillsListInput,
+  success: PersonalSkillsListResult,
   error: PersonalBotsRpcError,
 });
 const WsPersonalBotsReorderPinnedRpc = Rpc.make(WS_METHODS.personalBotsReorderPinned, {
@@ -1215,6 +1221,7 @@ export const WsPersonalRpcGroup = RpcGroup.make(
   WsPersonalBotsCreateRpc,
   WsPersonalBotsUpdateRpc,
   WsPersonalBotsReorderPinnedRpc,
+  WsPersonalSkillsListRpc,
   WsPersonalBotsDeleteRpc,
   WsPersonalBotsCreateThreadRpc,
   WsPersonalBotsArchiveThreadRpc,

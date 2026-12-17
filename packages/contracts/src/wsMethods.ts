@@ -193,6 +193,7 @@ export const WS_METHODS = {
   personalProviderAccountsRename: "personalProviderAccounts.rename",
   personalProviderAccountsRemove: "personalProviderAccounts.remove",
   personalBotsReorderPinned: "personalBots.reorderPinned",
+  personalSkillsList: "personalSkills.list",
   personalBotsListRemoved: "personalBots.listRemoved",
   personalBotsRestore: "personalBots.restore",
 

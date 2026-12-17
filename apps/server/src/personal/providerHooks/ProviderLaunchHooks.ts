@@ -78,6 +78,8 @@ export interface PrepareTurnInput {
     | undefined;
   /** The provider's turn input limit, so a carried chat tail leaves room for the turn. */
   readonly maxInputChars: number;
+  /** The driver this turn runs on, so personal instructions can use its own wording. */
+  readonly driver?: ProviderDriverKind | undefined;
 }
 
 export interface PreparedTurnLaunch {
@@ -248,6 +250,7 @@ export const makePersonalProviderLaunchHooks = (deps: {
         messageId: input.message.id,
         text: input.message.text,
         context: input.message.context,
+        ...(input.driver === undefined ? {} : { driver: input.driver }),
         freshSession: input.freshContext,
         activeSession:
           input.existingSession === undefined
