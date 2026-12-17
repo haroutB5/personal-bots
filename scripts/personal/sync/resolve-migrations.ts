@@ -3,8 +3,10 @@
 //
 // Run from the repo root in the middle of `git merge --no-commit upstream/main`.
 // Takes OUR Migrations.ts (HEAD) and appends every migration upstream added
-// since the merge-base at our next free id, keeping upstream's file name and
-// importing it as MigrationUpstreamNNNN. Records each renumbering in
+// since the merge-base at our next free id, keeping upstream's file name. A
+// static registry imports it as MigrationUpstreamNNNN; the lazy registry (6347
+// on: `[id, "Name", () => import("./Migrations/NNN_Name.ts")]`, one line when it
+// fits in 100 columns, else one value per line) loads it. Records each renumbering in
 // apps/server/src/persistence/upstreamMigrationIds.ts and stages both files.
 // The migrator only runs ids above the latest applied one, so an upstream
 // migration left at its upstream number would be skipped on the live DB.
@@ -31,6 +33,23 @@ import * as NodePath from "node:path";
 const MIGRATIONS_TS = "apps/server/src/persistence/Migrations.ts";
 const MIGRATIONS_DIR = "apps/server/src/persistence/Migrations/";
 const MAP_TS = "apps/server/src/persistence/upstreamMigrationIds.ts";
+const LINE_WIDTH = 100;
+
+// One registry entry, static (`[1, "Name", Migration0001],`) or lazy
+// (`[1, "Name", () => import("./Migrations/001_Name.ts")],`, on one line or split
+// one value per line by the formatter).
+const ENTRY_SOURCE =
+  /^[ \t]*\[\s*(\d+),\s*"[^"]+",\s*(?:\w+|\(\) => import\("\.\/Migrations\/[^"]+"\)),?\s*\],[ \t]*$/
+    .source;
+const entryPattern = () => new RegExp(ENTRY_SOURCE, "gm");
+const STATIC_IMPORT = /^import Migration\w+ from "\.\/Migrations\/\d{3}_\w+\.ts";$/gm;
+const isLazyRegistry = (text: string) => /\(\) => import\("\.\/Migrations\//.test(text);
+
+function lazyEntry(id: number, name: string, file: string): string {
+  const load = `() => import("./Migrations/${file}.ts")`;
+  const line = `  [${id}, "${name}", ${load}],`;
+  return line.length <= LINE_WIDTH ? line : `  [\n    ${id},\n    "${name}",\n    ${load},\n  ],`;
+}
 
 function git(...args: string[]): string {
   return NodeChildProcess.execFileSync("git", args, {
@@ -105,8 +124,8 @@ const mapped = new Map(
 
 // Ours: HEAD's registry, never the conflicted working copy.
 let registry = git("show", `HEAD:${MIGRATIONS_TS}`) + "\n";
-const entryPattern = /^\s*\[(\d+), "[^"]+", \w+\],$/gm;
-const ids = [...registry.matchAll(entryPattern)].map((match) => Number(match[1]));
+const lazy = isLazyRegistry(registry);
+const ids = [...registry.matchAll(entryPattern())].map((match) => Number(match[1]));
 if (ids.length === 0) finish(1, { status: "error", reason: "no migration entries found in HEAD" });
 let nextId = Math.max(...ids) + 1;
 
@@ -122,14 +141,17 @@ for (const file of appendedFiles) {
   const alias = `MigrationUpstream${file.slice(0, 3).padStart(4, "0")}`;
   const name = file.slice(4);
   const id = nextId++;
-  const imports = [...registry.matchAll(/^import Migration\w+ from "\.\/Migrations\/[^"]+";$/gm)];
-  const lastImport = imports.at(-1)!;
-  const importEnd = lastImport.index! + lastImport[0].length;
-  registry = `${registry.slice(0, importEnd)}\nimport ${alias} from "./Migrations/${file}.ts";${registry.slice(importEnd)}`;
-  const entries = [...registry.matchAll(entryPattern)];
+  if (!lazy) {
+    const imports = [...registry.matchAll(STATIC_IMPORT)];
+    const lastImport = imports.at(-1)!;
+    const importEnd = lastImport.index! + lastImport[0].length;
+    registry = `${registry.slice(0, importEnd)}\nimport ${alias} from "./Migrations/${file}.ts";${registry.slice(importEnd)}`;
+  }
+  const entries = [...registry.matchAll(entryPattern())];
   const lastEntry = entries.at(-1)!;
   const entryEnd = lastEntry.index! + lastEntry[0].length;
-  registry = `${registry.slice(0, entryEnd)}\n  // Upstream ${file}, renumbered (see upstreamMigrationIds.ts).\n  [${id}, "${name}", ${alias}],${registry.slice(entryEnd)}`;
+  const entry = lazy ? lazyEntry(id, name, file) : `  [${id}, "${name}", ${alias}],`;
+  registry = `${registry.slice(0, entryEnd)}\n  // Upstream ${file}, renumbered (see upstreamMigrationIds.ts).\n${entry}${registry.slice(entryEnd)}`;
   const mapEnd = mapSource.indexOf("\n};", mapSource.indexOf("UPSTREAM_MIGRATION_IDS"));
   if (!mapSource.includes("UPSTREAM_MIGRATION_IDS") || mapEnd < 0) {
     finish(1, { status: "error", reason: `no UPSTREAM_MIGRATION_IDS object in ${MAP_TS}` });
@@ -145,17 +167,18 @@ if (
   finish(0, { status: "resolved", appended, held: heldFiles, note: "no new upstream migrations" });
 }
 
-// Upstream's own edits to Migrations.ts (anything but its new migration import
-// and entry lines). The file written below starts from OURS, so without this
-// they would vanish from the merge with no conflict and no error.
-const migrationLine = (line: string) =>
-  /^import Migration\w+ from "\.\/Migrations\/\d{3}_\w+\.ts";$/.test(line) ||
-  /^\s*\[\d+, "[^"]+", \w+\],$/.test(line);
+// Upstream's own edits to Migrations.ts (anything but its new migration imports
+// and entries). The file written below starts from OURS, so without this they
+// would vanish from the merge with no conflict and no error. A lazy entry spans
+// up to five lines, so whole entries are dropped, not single lines.
 const baseRegistry = git("show", `${base}:${MIGRATIONS_TS}`) + "\n";
 const baseLines = new Set(baseRegistry.split("\n"));
+const DROPPED = "\u0000dropped";
 const upstreamEdits = (git("show", `${upstream}:${MIGRATIONS_TS}`) + "\n")
+  .replace(STATIC_IMPORT, (line) => (baseLines.has(line) ? line : DROPPED))
+  .replace(entryPattern(), (entry) => (baseRegistry.includes(entry) ? entry : DROPPED))
   .split("\n")
-  .filter((line) => baseLines.has(line) || !migrationLine(line))
+  .filter((line) => line !== DROPPED)
   .join("\n");
 
 let carryConflicts = 0;

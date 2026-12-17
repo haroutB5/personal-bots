@@ -238,3 +238,123 @@ test("6303 migrations only (no registry edits): resolves as before", { skip }, (
     repo.cleanup();
   }
 });
+
+// 6347 on: upstream's registry loads each migration lazily, and the formatter
+// splits an entry over 100 columns one value per line. A small synthetic repo,
+// so it runs in any clone.
+function lazyRepo({ upstreamExtra = "" } = {}) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "resolve-migrations-lazy-"));
+  const run = (...args) => NodeChildProcess.spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  const ok = (...args) => {
+    const r = run(...args);
+    NodeAssert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+  };
+  const write = (path, text) => {
+    NodeFS.mkdirSync(NodePath.join(dir, NodePath.dirname(path)), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(dir, path), text);
+  };
+  const entry = (id, file) => {
+    const line = `  [${id}, "${file.slice(4)}", () => import("./Migrations/${file}.ts")],`;
+    return line.length <= 100
+      ? line
+      : `  [\n    ${id},\n    "${file.slice(4)}",\n    () => import("./Migrations/${file}.ts"),\n  ],`;
+  };
+  const registry = (entries, extra = "") =>
+    `const migrationEntries = [\n${entries.join("\n")}\n] as const;\n${extra}\nexport const manifest = migrationEntries;\n`;
+  const migration =
+    "export default Effect.gen(function* () { yield* sql`CREATE TABLE t (id TEXT)`; });\n";
+  ok("init", "-q", "-b", "main");
+  ok("config", "user.email", "test@example.invalid");
+  ok("config", "user.name", "test");
+  ok("config", "commit.gpgsign", "false");
+  const baseEntries = [
+    entry(1, "001_Events"),
+    entry(2, "002_ProjectionThreadSessionRuntimeModeColumnsAndMore"),
+  ];
+  write(MIGRATIONS_TS, registry(baseEntries));
+  write(MAP_TS, "export const UPSTREAM_MIGRATION_IDS: Record<string, number> = {\n};\n");
+  write(`${MIGRATIONS_DIR}001_Events.ts`, migration);
+  write(`${MIGRATIONS_DIR}002_ProjectionThreadSessionRuntimeModeColumnsAndMore.ts`, migration);
+  ok("add", ".");
+  ok("commit", "-q", "--no-verify", "-m", "base");
+  const base = run("rev-parse", "HEAD").stdout.trim();
+  ok("switch", "-q", "-c", "upstream");
+  const upstreamAdded = [
+    "003_Short",
+    "004_AVeryLongUpstreamMigrationNameThatWillNotFitOnOneLineAnyMore",
+  ];
+  write(
+    MIGRATIONS_TS,
+    registry(
+      [...baseEntries, entry(3, upstreamAdded[0]), entry(4, upstreamAdded[1])],
+      upstreamExtra,
+    ),
+  );
+  for (const file of upstreamAdded) write(`${MIGRATIONS_DIR}${file}.ts`, migration);
+  ok("add", ".");
+  ok("commit", "-q", "--no-verify", "-m", "upstream");
+  ok("switch", "-q", "main");
+  write(
+    MIGRATIONS_TS,
+    registry([...baseEntries, entry(3, "003_HbotsOwn"), entry(4, "004_HbotsOther")]),
+  );
+  write(`${MIGRATIONS_DIR}003_HbotsOwn.ts`, migration);
+  write(`${MIGRATIONS_DIR}004_HbotsOther.ts`, migration);
+  ok("add", ".");
+  ok("commit", "-q", "--no-verify", "-m", "ours");
+  run("merge", "--no-ff", "--no-commit", "upstream");
+  const resolve = (...flags) => {
+    const r = NodeChildProcess.spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", base, "--upstream", "upstream", ...flags],
+      { cwd: dir, encoding: "utf8" },
+    );
+    return { code: r.status, out: JSON.parse(r.stdout.trim().split("\n").at(-1)) };
+  };
+  const read = (path) => NodeFS.readFileSync(NodePath.join(dir, path), "utf8");
+  return { resolve, read, cleanup: () => NodeFS.rmSync(dir, { recursive: true, force: true }) };
+}
+
+test("lazy registry: appends renumbered lazy entries, splitting long ones", () => {
+  const repo = lazyRepo();
+  try {
+    const { code, out } = repo.resolve();
+    NodeAssert.equal(code, 0, JSON.stringify(out));
+    NodeAssert.equal(out.carried, undefined);
+    NodeAssert.equal(out.maxId, 6);
+    NodeAssert.deepEqual(
+      out.appended.map(({ file, id }) => [file, id]),
+      [
+        ["003_Short", 5],
+        ["004_AVeryLongUpstreamMigrationNameThatWillNotFitOnOneLineAnyMore", 6],
+      ],
+    );
+    const registry = repo.read(MIGRATIONS_TS);
+    NodeAssert.ok(registry.includes('  [5, "Short", () => import("./Migrations/003_Short.ts")],'));
+    NodeAssert.ok(
+      registry.includes(
+        '  [\n    6,\n    "AVeryLongUpstreamMigrationNameThatWillNotFitOnOneLineAnyMore",\n    () => import("./Migrations/004_AVeryLongUpstreamMigrationNameThatWillNotFitOnOneLineAnyMore.ts"),\n  ],',
+      ),
+    );
+    NodeAssert.ok(
+      registry.includes('[4, "HbotsOther", () => import("./Migrations/004_HbotsOther.ts")],'),
+    );
+    NodeAssert.doesNotMatch(registry, /^import Migration/m);
+    NodeAssert.match(repo.read(MAP_TS), /"003_Short": 5,/);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test("lazy registry: still stops on upstream's own registry edits", () => {
+  const repo = lazyRepo({ upstreamExtra: "const LONG_MIGRATION_IDS = new Set([3]);\n" });
+  try {
+    const { code, out } = repo.resolve();
+    NodeAssert.equal(code, 2);
+    NodeAssert.match(out.diff, /LONG_MIGRATION_IDS/);
+    // The new entries, one line or five, are not reported as edits.
+    NodeAssert.doesNotMatch(out.diff, /003_Short|AVeryLong|^\+\s*\[$|^\+\s*\],$/m);
+  } finally {
+    repo.cleanup();
+  }
+});

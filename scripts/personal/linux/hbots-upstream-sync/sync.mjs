@@ -400,7 +400,9 @@ function packageVersion(ref, file, name) {
 
 function maxMigrationAt(ref) {
   const text = showFile(WT, ref, "apps/server/src/persistence/Migrations.ts") ?? "";
-  const ids = [...text.matchAll(/^\s*\[(\d+), "[^"]+", \w+\],$/gm)].map((m) => Number(m[1]));
+  // Static `[1, "Name", Migration0001],` or lazy `[1, "Name", () => import(...)],`, which the
+  // formatter splits one value per line when it is over 100 columns (6347 on).
+  const ids = [...text.matchAll(/^[ \t]*\[\s*(\d+),\s*"[^"]+",/gm)].map((m) => Number(m[1]));
   return ids.length ? Math.max(...ids) : null;
 }
 
