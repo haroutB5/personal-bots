@@ -41,7 +41,9 @@ const callsWithBotInstructions = (source: string): boolean =>
 
 const DRIVER_KIND_PATTERN = /ProviderDriverKind\.make\(\s*"([^"]+)"\s*\)/;
 const DRIVER_KIND_CONSTANT_PATTERN = /\b([A-Z][A-Z0-9_]*_DRIVER_KIND)\b/;
-const RELATIVE_IMPORT_PATTERN = /from\s+"(\.[^"]+\.ts)"/g;
+// Static `from "./x.ts"` and lazy `import("./x.ts")`: from upstream nightly 6347 on, the
+// Claude and Codex drivers load their adapter on first use (makeLazyProviderAdapter).
+const RELATIVE_IMPORT_PATTERN = /(?:from\s+|import\(\s*)"(\.[^"]+\.ts)"/g;
 
 export interface DriverInstructionCoverage {
   /** Driver kind slug, as declared by the driver module itself. */

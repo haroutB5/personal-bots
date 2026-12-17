@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- reads Migrations.ts and the Migrations folder to tie each id to its file
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -23,13 +23,18 @@ for (const match of registrySource.matchAll(
   importedFiles.set(match[1]!, match[2]!);
 }
 
-const registered = [...registrySource.matchAll(/^\s*\[(\d+), "([^"]+)", (\w+)\],$/gm)].map(
-  (match) => ({
-    id: Number(match[1]),
-    name: match[2]!,
-    file: importedFiles.get(match[3]!),
-  }),
-);
+// Static `[1, "Name", Migration0001],` or, from upstream nightly 6347 on, lazy
+// `[1, "Name", () => import("./Migrations/001_Name.ts")],`, which the formatter splits one
+// value per line when it is over 100 columns.
+const registered = [
+  ...registrySource.matchAll(
+    /^[ \t]*\[\s*(\d+),\s*"([^"]+)",\s*(?:\(\)\s*=>\s*import\("\.\/Migrations\/([^"]+)\.ts"\)|(\w+)),?\s*\],$/gm,
+  ),
+].map((match) => ({
+  id: Number(match[1]),
+  name: match[2]!,
+  file: match[3] ?? importedFiles.get(match[4]!),
+}));
 
 const migrationFiles = NodeFS.readdirSync(migrationsDir)
   .filter((file) => /^\d{3}_\w+\.ts$/.test(file) && !file.endsWith(".test.ts"))
