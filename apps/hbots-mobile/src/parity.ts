@@ -221,6 +221,8 @@ export const DONE_ITEMS: readonly string[] = [
   "rpc:personalBotsCreate",
   "rpc:personalBotsUpdate",
   "rpc:personalBotsReorderPinned",
+  // Chat composer "skill/" picker.
+  "rpc:personalSkillsList",
   "rpc:personalBotsRecheckProvider",
   // 1.67.92: Settings > Antigravity > Accounts (add, rename, remove a Google account).
   "rpc:personalProviderAccountsAdd",
