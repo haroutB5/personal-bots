@@ -4,6 +4,7 @@ import type {
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
 } from "@t3tools/contracts";
+import { claudeScopedWindowId } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -11,7 +12,6 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import { windowHasReset } from "@t3tools/shared/personalUsageLimits";
-import { scopedWeeklyWindowId } from "@t3tools/shared/usageLimits";
 import {
   clampPercent,
   makeUnavailableUsageLimits,
@@ -58,7 +58,7 @@ function scopedWindow(
   resetsAt: string | undefined,
 ): ServerProviderUsageWindow {
   return {
-    id: scopedWeeklyWindowId(displayName),
+    id: claudeScopedWindowId(displayName),
     kind: "weekly",
     label: displayName,
     windowDurationMins: WEEK_MINS,

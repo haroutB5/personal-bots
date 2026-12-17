@@ -26,6 +26,7 @@ import { ServerConfig } from "../../../../config.ts";
 import * as PortScanner from "../../../../preview/PortScanner.ts";
 import * as ProviderReplayHarness from "../../../../../testkit/ProviderReplayHarness.ts";
 import * as CodexAdapter from "../../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CODEX_DEFAULT_INSTANCE_ID } from "../../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   makeFakeCodexClient,
   type FakeCodexClientOptions,
@@ -34,7 +35,7 @@ import {
 const layerAdapterTest = Layer.merge(AdapterHarness.testLayer(), ServerSettings.layerTest());
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 const CODEX_TEST_MODEL_SELECTION = {
-  instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
+  instanceId: CODEX_DEFAULT_INSTANCE_ID,
   model: "gpt-5.4",
 } satisfies ModelSelection;
 const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
@@ -72,7 +73,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     ? { ...baseServerConfig, attachmentsDir: options.attachmentsDir }
     : baseServerConfig;
   const adapter = yield* CodexAdapter.makeCodexAdapter({
-    instanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
+    instanceId: CODEX_DEFAULT_INSTANCE_ID,
     settings: DEFAULT_CODEX_SETTINGS,
     environment: {},
     clientFactory: {

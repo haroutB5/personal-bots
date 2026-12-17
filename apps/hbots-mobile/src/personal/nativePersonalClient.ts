@@ -2,10 +2,13 @@ import type { ServerProvider } from "@t3tools/contracts";
 import { EnvironmentId } from "@t3tools/contracts";
 import { Persistence } from "@t3tools/client-runtime/platform";
 import {
+  EnvironmentThreads,
+  ThreadCommandQueue,
   ThreadHistoryController,
   ThreadHistoryPageLoader,
   ThreadSnapshotLoader,
 } from "@t3tools/client-runtime/state/threads";
+import { AssetUrlMinter } from "@t3tools/client-runtime/state/assets";
 import * as ExpoCrypto from "expo-crypto";
 import { fetch as expoFetch } from "expo/fetch";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -21,7 +24,7 @@ import {
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
 import { KnownSessionGrants } from "@t3tools/client-runtime/state/runtime";
-import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
+import { EnvironmentShells, ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import { createEnvironmentShellAtoms } from "@t3tools/client-runtime/state/shell";
 import { createPersonalClient, type PersonalClient } from "@hbots/personal-client/client";
 import { deleteOutboxBlobs } from "@hbots/personal-client/composer/outboxBlobs";
@@ -169,7 +172,14 @@ export type NativePersonalRuntime =
   | ThreadHistoryController.ThreadHistoryController
   | ThreadHistoryPageLoader
   | KnownSessionGrants
-  | SecureRandom.SecureRandom;
+  | SecureRandom.SecureRandom
+  | ReplyDelivery.ReplyDelivery
+  // Upstream's shared sync engines (6347): one thread or shell sync per chat or laptop,
+  // shared by every atom over it.
+  | EnvironmentThreads.EnvironmentThreads
+  | EnvironmentShells.EnvironmentShells
+  | ThreadCommandQueue.ThreadCommandQueue
+  | AssetUrlMinter.AssetUrlMinter;
 
 export interface NativePersonal {
   readonly environmentId: EnvironmentId;
@@ -331,30 +341,35 @@ export function createNativePersonal(
   // A chat opened before this read finishes subscribes with the default and follows the
   // saved choice once it is read.
   void loadReplySetting();
+  const services = Layer.mergeAll(
+    Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry),
+    Layer.succeed(Persistence.EnvironmentCacheStore, cache),
+    Layer.succeed(ShellSnapshotLoader.ShellSnapshotLoader, {
+      load: () => Effect.succeed(Option.none()),
+    }),
+    Layer.succeed(ThreadSnapshotLoader, loader),
+    // Older messages load page by page as the chat scrolls up (1.67.90).
+    ThreadHistoryController.layer,
+    Layer.succeed(ThreadHistoryPageLoader, threadHistoryPageLoader(stored)),
+    ReplyDelivery.layer(replyDeliveryService),
+    Layer.succeed(KnownSessionGrants, {
+      authenticated: true,
+      scopes: grantedScopes(stored.scope),
+      // The token's scopes are the whole grant: never lend a legacy parent
+      // scope an authority the server will refuse.
+      permissions: grantedScopes(stored.scope),
+    }),
+    Layer.succeed(
+      SecureRandom.SecureRandom,
+      SecureRandom.make((size) => ExpoCrypto.getRandomBytes(size)),
+    ),
+  );
   const runtime = Atom.runtime(
     Layer.mergeAll(
-      Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry),
-      Layer.succeed(Persistence.EnvironmentCacheStore, cache),
-      Layer.succeed(ShellSnapshotLoader.ShellSnapshotLoader, {
-        load: () => Effect.succeed(Option.none()),
-      }),
-      Layer.succeed(ThreadSnapshotLoader, loader),
-      // Older messages load page by page as the chat scrolls up (1.67.90).
-      ThreadHistoryController.layer,
-      Layer.succeed(ThreadHistoryPageLoader, threadHistoryPageLoader(stored)),
-      ReplyDelivery.layer(replyDeliveryService),
-      Layer.succeed(KnownSessionGrants, {
-        authenticated: true,
-        scopes: grantedScopes(stored.scope),
-        // The token's scopes are the whole grant: never lend a legacy parent
-        // scope an authority the server will refuse.
-        permissions: grantedScopes(stored.scope),
-      }),
-      Layer.succeed(
-        SecureRandom.SecureRandom,
-        SecureRandom.make((size) => ExpoCrypto.getRandomBytes(size)),
-      ),
-    ),
+      EnvironmentThreads.layer,
+      ThreadCommandQueue.layer.pipe(Layer.provideMerge(EnvironmentShells.layer)),
+      AssetUrlMinter.layer,
+    ).pipe(Layer.provideMerge(services)),
   );
 
   const host = {

@@ -36,6 +36,19 @@ class Unresolved extends Data.Class<{ readonly stamp: string | undefined }> {}
 const REMOTE_CONFIG_PATTERN = "^(remote\\..*\\.(url|gh-resolved)|include(if\\..*)?\\.path)$";
 const INCLUDE_CONFIG_LINE = /^include(?:if\..*)?\.path(?: |$)/u;
 
+// Git did not answer (a stalled disk or FUSE mount), so the repository is unknown, not missing.
+export class RepositoryIdentityUnavailableError extends Schema.TaggedError<RepositoryIdentityUnavailableError>()(
+  "RepositoryIdentityUnavailableError",
+  {
+    cwd: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return "Git did not answer while reading the repository identity.";
+  }
+}
+
 export interface RepositoryIdentityResolverOptions {
   readonly cacheCapacity?: number;
   readonly notARepositoryCacheTtl?: Duration.Input;
@@ -50,7 +63,7 @@ export class RepositoryIdentityResolver extends Context.Service<
     readonly resolve: (
       cwd: string,
       options?: { readonly refresh?: boolean },
-    ) => Effect.Effect<RepositoryIdentity | null>;
+    ) => Effect.Effect<RepositoryIdentity | null, RepositoryIdentityUnavailableError>;
   }
 >()("t3/project/RepositoryIdentityResolver") {}
 
@@ -281,6 +294,7 @@ class RepositoryIdentityCacheKey extends Data.Class<{
   readonly isBare: boolean;
 }> {}
 
+// The folder is gone: resolve answers null without caching it (Git stalls fail instead).
 class GitRootUnavailable extends Schema.TaggedError<GitRootUnavailable>()(
   "GitRootUnavailable",
   {},
@@ -291,6 +305,19 @@ const gitEnv = (platform: NodeJS.Platform): NodeJS.ProcessEnv => ({
   ...unsetInheritedRepositoryEnv(process.env, platform),
   ...explicitBareRepositoryEnv(process.env, platform),
 });
+
+const runGitProbe = (
+  processRunner: ProcessRunner.ProcessRunner["Service"],
+  cwd: string,
+  input: ProcessRunner.ProcessRunInput,
+) =>
+  processRunner.run({ ...input, timeoutBehavior: "timedOutResult" }).pipe(
+    Effect.mapError((cause) => new RepositoryIdentityUnavailableError({ cwd, cause })),
+    Effect.filterOrFail(
+      (result) => !result.timedOut,
+      () => new RepositoryIdentityUnavailableError({ cwd }),
+    ),
+  );
 
 // Git replaces a config file on every write, sometimes within one filesystem clock tick.
 const statStamp = (fileSystem: FileSystem.FileSystem, target: string) =>
@@ -321,26 +348,18 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
     if (!isFolder) return yield* new GitRootUnavailable();
 
     // git is always a real executable; cmd shell mode would split spaced paths on re-tokenization.
-    const topLevelResult = yield* processRunner
-      .run({
-        command: "git",
-        args: ["-C", cwd, "rev-parse", "--show-toplevel"],
-        env,
-        timeoutBehavior: "timedOutResult",
-      })
-      .pipe(Effect.option);
-    if (topLevelResult._tag === "None" || topLevelResult.value.timedOut) {
-      return yield* new GitRootUnavailable();
+    const topLevelResult = yield* runGitProbe(processRunner, cwd, {
+      command: "git",
+      args: ["-C", cwd, "rev-parse", "--show-toplevel"],
+      env,
+    });
+    // Exit 128 is git's "not a repository"; any other failure leaves the answer unknown.
+    if (topLevelResult.code !== 0 && topLevelResult.code !== GIT_NOT_A_REPOSITORY_EXIT_CODE) {
+      return yield* new RepositoryIdentityUnavailableError({ cwd });
     }
-    if (
-      topLevelResult.value.code !== 0 &&
-      topLevelResult.value.code !== GIT_NOT_A_REPOSITORY_EXIT_CODE
-    ) {
-      return yield* new GitRootUnavailable();
-    }
-    if (topLevelResult.value.code === 0) {
+    if (topLevelResult.code === 0) {
       // Git appends LF on every platform; a preceding CR belongs to the path.
-      const rootPath = topLevelResult.value.stdout.replace(/\n$/, "");
+      const rootPath = topLevelResult.stdout.replace(/\n$/, "");
       return rootPath.length > 0
         ? new RepositoryIdentityCacheKey({ rootPath, isBare: false })
         : null;
@@ -366,27 +385,21 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
         Effect.orElseSucceed(() => true),
       );
       if (!hasEntry) continue;
-      const bareResult = yield* processRunner
-        .run({
-          command: "git",
-          args: [
-            "-C",
-            cwd,
-            `--git-dir=${gitDir}`,
-            "rev-parse",
-            "--is-bare-repository",
-            "--absolute-git-dir",
-          ],
-          env,
-          timeoutBehavior: "timedOutResult",
-        })
-        .pipe(Effect.option);
-      if (bareResult._tag === "None" || bareResult.value.timedOut) {
-        return yield* new GitRootUnavailable();
-      }
-      if (bareResult.value.code !== 0) continue;
+      const bareResult = yield* runGitProbe(processRunner, cwd, {
+        command: "git",
+        args: [
+          "-C",
+          cwd,
+          `--git-dir=${gitDir}`,
+          "rev-parse",
+          "--is-bare-repository",
+          "--absolute-git-dir",
+        ],
+        env,
+      });
+      if (bareResult.code !== 0) continue;
 
-      const [isBare, ...rootLines] = bareResult.value.stdout.split("\n");
+      const [isBare, ...rootLines] = bareResult.stdout.split("\n");
       const rootPath = rootLines.join("\n").replace(/\n$/, "");
       // A checkout's .git directory contains remotes but is not a project root.
       return isBare === "true" && rootPath.length > 0
@@ -402,23 +415,28 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
 )(function* (
   cacheKey: RepositoryIdentityCacheKey,
   configStamp: string | undefined,
-): Effect.fn.Return<RepositoryIdentity | Unresolved, never, ProcessRunner.ProcessRunner> {
+): Effect.fn.Return<
+  RepositoryIdentity | Unresolved,
+  RepositoryIdentityUnavailableError,
+  ProcessRunner.ProcessRunner
+> {
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const env = gitEnv(yield* HostProcess.Platform);
+  const gitInput = (args: ReadonlyArray<string>) => ({
+    command: "git",
+    args: ["-C", cacheKey.rootPath, ...(cacheKey.isBare ? ["--git-dir=."] : []), ...args],
+    env,
+  });
   const runGit = (args: ReadonlyArray<string>) =>
-    processRunner
-      .run({
-        command: "git",
-        args: ["-C", cacheKey.rootPath, ...(cacheKey.isBare ? ["--git-dir=."] : []), ...args],
-        env,
-        timeoutBehavior: "timedOutResult",
-      })
-      .pipe(Effect.option);
+    processRunner.run({ ...gitInput(args), timeoutBehavior: "timedOutResult" }).pipe(Effect.option);
   const [remoteResult, configResult] = yield* Effect.all(
-    [runGit(["remote", "-v"]), runGit(["config", "--get-regexp", REMOTE_CONFIG_PATTERN])],
+    [
+      runGitProbe(processRunner, cacheKey.rootPath, gitInput(["remote", "-v"])),
+      runGit(["config", "--get-regexp", REMOTE_CONFIG_PATTERN]),
+    ],
     { concurrency: "unbounded" },
   );
-  if (remoteResult._tag === "None" || remoteResult.value.code !== 0) {
+  if (remoteResult.code !== 0) {
     return new Unresolved({ stamp: undefined });
   }
 
@@ -430,7 +448,7 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
     : Option.none();
   const emptyClears = version._tag === "Some" && gitVersionAtLeast(version.value.stdout, 46);
   const remotes = parseRemoteFetchUrls(
-    remoteResult.value.stdout,
+    remoteResult.stdout,
     parseConfiguredRemoteUrls(resolved, emptyClears),
   );
   const remote = pickPrimaryRemote(remotes, resolved);
@@ -465,7 +483,7 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
   const path = yield* Path.Path;
   const cacheCapacity = options.cacheCapacity ?? DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY;
   const refine = options.refine ?? Effect.succeed;
-  const timeToLive = (exit: Exit.Exit<unknown>) =>
+  const timeToLive = (exit: Exit.Exit<unknown, unknown>) =>
     Exit.match(exit, {
       onSuccess: (value) =>
         value === null || (value instanceof Unresolved && value.stamp === undefined)
@@ -480,7 +498,7 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
   const repositoryRootCache = yield* Cache.makeWith<
     string,
     RepositoryIdentityCacheKey | null,
-    GitRootUnavailable
+    GitRootUnavailable | RepositoryIdentityUnavailableError
   >(
     (cwd) =>
       resolveRepositoryIdentityCacheKey(cwd).pipe(
@@ -560,8 +578,10 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
   const resolve: RepositoryIdentityResolver["Service"]["resolve"] = Effect.fnUntraced(
     function* (cwd, options) {
       if (options?.refresh) yield* Cache.invalidate(repositoryRootCache, cwd);
-      const cacheKeyResult = yield* Cache.get(repositoryRootCache, cwd).pipe(Effect.option);
-      const cacheKey = cacheKeyResult._tag === "Some" ? cacheKeyResult.value : null;
+      // A missing folder is not cached, so a later clone there resolves; a Git stall still fails.
+      const cacheKey = yield* Cache.get(repositoryRootCache, cwd).pipe(
+        Effect.catchTag("GitRootUnavailable", () => Effect.succeed(null)),
+      );
       if (cacheKey === null) return null;
       if (options?.refresh) yield* Cache.invalidate(repositoryIdentityCache, cacheKey);
       const cached = Option.getOrUndefined(

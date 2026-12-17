@@ -7,7 +7,9 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import { parseSkillFrontmatter } from "./Drivers/ClaudeSkills.ts";
+import { parse as parseYamlDocument } from "yaml";
+
+import { parseSkillFileFrontmatter } from "./Drivers/ClaudeSkills.ts";
 import { resolvePersonalBotPluginSkillDirs } from "./botPluginSkillRoots.ts";
 
 /** One `SKILL.md` a provider would refuse, and why. */
@@ -31,7 +33,7 @@ const botPluginSkillLoadFailure = (contents: string): string | undefined => {
   if (contents.startsWith("\uFEFF")) {
     return `the file starts with a UTF-8 BOM, so its frontmatter is not recognized (${MISSING_FRONTMATTER_REASON})`;
   }
-  switch (parseSkillFrontmatter(contents).kind) {
+  switch (parseSkillFileFrontmatter(contents, parseYamlDocument).kind) {
     case "parsed":
       return undefined;
     case "missing":

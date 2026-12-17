@@ -6,9 +6,8 @@ import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
 
-import { makeCli } from "../binCli.ts";
+import { runCliWith } from "../binCli.ts";
 
 const layerCliRuntime = Layer.mergeAll(
   NodeServices.layer,
@@ -18,7 +17,7 @@ const layerCliRuntime = Layer.mergeAll(
 );
 
 const helpText = Effect.gen(function* () {
-  yield* Command.runWith(makeCli(), { version: "0.0.0" })(["--help"]).pipe(
+  yield* runCliWith(["--help"], { version: "0.0.0" }).pipe(
     Effect.provide(layerCliRuntime),
     Effect.exit,
   );
@@ -38,7 +37,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer)
 
     it.effect("lists the export and import subcommands", () =>
       Effect.gen(function* () {
-        yield* Command.runWith(makeCli(), { version: "0.0.0" })(["secrets", "--help"]).pipe(
+        yield* runCliWith(["secrets", "--help"], { version: "0.0.0" }).pipe(
           Effect.provide(layerCliRuntime),
           Effect.exit,
         );

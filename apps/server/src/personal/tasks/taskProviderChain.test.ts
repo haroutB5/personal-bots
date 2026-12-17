@@ -30,7 +30,7 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";

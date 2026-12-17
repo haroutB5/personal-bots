@@ -2029,6 +2029,16 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         isError: false,
         structuredContent: { ok: true },
       });
+      // Antigravity models copy agy's display-only toolSummary into the proxied arguments (#57240).
+      const summarized = yield* proxying.call("tool_call", {
+        name: "schedule_task",
+        arguments: { toolSummary: "Schedule a task" },
+      });
+      expect(summarized.result?.structuredContent).toMatchObject({
+        tool: "schedule_task",
+        isError: false,
+        structuredContent: { ok: true },
+      });
       // Core tools such as delegate_task also work through tool_call if the agent evicts them.
       const delegated = yield* proxying.call("tool_call", { name: "delegate_task", arguments: {} });
       expect(delegated.result?.structuredContent).toMatchObject({

@@ -23,7 +23,7 @@ import {
   personalBotOpenCodeEnvironment,
   type PersonalBotOpenCodeHome,
 } from "../opencodeBotIsolation.ts";
-import * as OpenCode2Client from "./OpenCode2Client.ts";
+import * as OpenCode2Client from "./OpenCode2ClientService.ts";
 
 const INFO_TIMEOUT_MS = 5_000;
 

@@ -2099,7 +2099,11 @@ const layerToolExposure = Layer.effect(
               message: "Missing MCP client context for tool_call dispatch.",
             });
           }
-          return yield* server.callTool({ name, arguments: args }).pipe(
+          // Upstream #57240: Antigravity's toolSummary is dropped unless the target declares it.
+          const inputSchema = server.tools.find(({ tool }) => tool.name === name)?.tool.inputSchema;
+          return yield* server
+            .callTool({ name, arguments: withoutUndeclaredToolSummary(args, inputSchema) })
+            .pipe(
             Effect.provideService(McpSchema.McpServerClient, clientOption.value),
             Effect.mapError(
               (error) =>
@@ -2120,6 +2124,23 @@ const layerToolExposure = Layer.effect(
 );
 
 export const isToolListedForPersonalBot = McpToolExposure.isToolListedForPersonalBot;
+
+/**
+ * agy requires a display-only `toolSummary` on every MCP call and models copy it into the
+ * proxied arguments, where the target tool's strict argument check would reject the call.
+ */
+const withoutUndeclaredToolSummary = (
+  args: Record<string, unknown>,
+  inputSchema: unknown,
+): Record<string, unknown> => {
+  if (!("toolSummary" in args)) return args;
+  const properties = Predicate.isObject(inputSchema)
+    ? (inputSchema as { readonly properties?: unknown }).properties
+    : undefined;
+  if (Predicate.isObject(properties) && "toolSummary" in properties) return args;
+  const { toolSummary: _toolSummary, ...rest } = args;
+  return rest;
+};
 
 /**
  * A provider session sending `MCP_TOOL_EXPOSURE_HEADER` (`deferred` or `deferred-proxy`)

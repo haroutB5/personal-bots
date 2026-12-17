@@ -16,9 +16,8 @@ import * as Logger from "effect/Logger";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Option from "effect/Option";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
 
-import { makeCli } from "../binCli.ts";
+import { runCliWith } from "../binCli.ts";
 import { CLOUD_CLI_DESIRED_LINK_SECRET } from "../cloud/CliState.ts";
 import {
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
@@ -142,13 +141,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
               );
         }
 
-        yield* Command.runWith(makeCli({ cloudEnabled: true }), { version: "0.0.0" })([
-          "connect",
-          options?.command ?? "unlink",
-          ...(options?.json ? ["--json"] : []),
-          "--base-dir",
-          baseDir,
-        ]).pipe(
+        yield* runCliWith(
+          [
+            "connect",
+            options?.command ?? "unlink",
+            ...(options?.json ? ["--json"] : []),
+            "--base-dir",
+            baseDir,
+          ],
+          { version: "0.0.0", cloudEnabled: true },
+        ).pipe(
           Effect.provide(
             Logger.layer([
               Logger.make(({ logLevel, message }) => {

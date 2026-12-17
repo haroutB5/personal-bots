@@ -62,7 +62,6 @@ export function createChatEnvironment(native: NativePersonal) {
   const thread = createThreadEnvironmentAtoms(
     native.runtime,
     snapshotAtom,
-    native.shell.statusAtom,
     native.shell.commandHistoryAtom,
   );
   const attachments = createAttachmentEnvironmentAtoms(native.runtime);

@@ -35,9 +35,9 @@ import * as Persistence from "../../platform/persistence.ts";
 import * as RpcSession from "../../rpc/session.ts";
 import { v2Projection, v2ThreadId } from "../../state/orchestrationV2TestFixtures.ts";
 import * as ThreadHistoryController from "../../state/threadHistoryController.ts";
+import { makeEnvironmentThreadState } from "../../state/environmentThreads.ts";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
-  makeEnvironmentThreadState,
   type EnvironmentThreadState,
   type ThreadSnapshotLoadResult,
 } from "../../state/threads.ts";
