@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- a one-shot sync script run with plain node mid-merge (no Effect runtime); it shells out to git and prints one JSON line.
 // Deterministic Migrations.ts resolution for the weekly upstream sync.
 //
 // Run from the repo root in the middle of `git merge --no-commit upstream/main`.
@@ -11,12 +12,21 @@
 // Exit codes: 0 resolved (or nothing to do), 1 error, 2 needs a human:
 //   - upstream modified, renamed or deleted an existing migration file;
 //   - a new upstream migration is non-additive (DROP / RENAME / DELETE FROM),
-//     which would make a binary-only rollback unsafe.
+//     which would make a binary-only rollback unsafe;
+//   - upstream changed Migrations.ts beyond adding migrations (6303 added
+//     LONG_MIGRATION_IDS, a progress step and a checkDatabaseFile option).
+//     Writing OUR registry would silently drop those edits, so the run stops
+//     and prints them. --carry-registry-edits 3-way merges them into ours
+//     instead (exit 0 when clean, 2 with conflict markers left unstaged); any
+//     migration id in them is still an UPSTREAM id and needs mapping by hand
+//     (see upstreamMigrationIds.ts).
 // Prints one JSON line with the outcome.
 //
-// Usage: node scripts/personal/sync/resolve-migrations.ts [--base <sha>] [--upstream <ref>] [--hold 063,064] [--allow-modified] [--allow-non-additive]
+// Usage: node scripts/personal/sync/resolve-migrations.ts [--base <sha>] [--upstream <ref>] [--hold 063,064] [--allow-modified] [--allow-non-additive] [--carry-registry-edits]
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 const MIGRATIONS_TS = "apps/server/src/persistence/Migrations.ts";
 const MIGRATIONS_DIR = "apps/server/src/persistence/Migrations/";
@@ -135,7 +145,84 @@ if (
   finish(0, { status: "resolved", appended, held: heldFiles, note: "no new upstream migrations" });
 }
 
+// Upstream's own edits to Migrations.ts (anything but its new migration import
+// and entry lines). The file written below starts from OURS, so without this
+// they would vanish from the merge with no conflict and no error.
+const migrationLine = (line: string) =>
+  /^import Migration\w+ from "\.\/Migrations\/\d{3}_\w+\.ts";$/.test(line) ||
+  /^\s*\[\d+, "[^"]+", \w+\],$/.test(line);
+const baseRegistry = git("show", `${base}:${MIGRATIONS_TS}`) + "\n";
+const baseLines = new Set(baseRegistry.split("\n"));
+const upstreamEdits = (git("show", `${upstream}:${MIGRATIONS_TS}`) + "\n")
+  .split("\n")
+  .filter((line) => baseLines.has(line) || !migrationLine(line))
+  .join("\n");
+
+let carryConflicts = 0;
+if (upstreamEdits !== baseRegistry) {
+  const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "resolve-migrations-"));
+  try {
+    const file = (name: string, text: string) => {
+      const path = NodePath.join(tmp, name);
+      NodeFS.writeFileSync(path, text);
+      return path;
+    };
+    const ours = file("ours.ts", registry);
+    const baseFile = file("base.ts", baseRegistry);
+    const theirs = file("upstream.ts", upstreamEdits);
+    const diff = NodeChildProcess.spawnSync(
+      "git",
+      ["diff", "--no-index", "--no-color", "-U1", baseFile, theirs],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    );
+    const hunks = diff.stdout.split("\n").slice(4).join("\n");
+    if (!process.argv.includes("--carry-registry-edits")) {
+      finish(2, {
+        status: "needs_judgment",
+        reason:
+          "upstream changed Migrations.ts beyond adding migrations; taking ours would silently drop these edits",
+        hint: "carry them by hand, or rerun with --carry-registry-edits (3-way merge into ours); either way map any upstream migration id in them to its hbots id (upstreamMigrationIds.ts)",
+        appended,
+        diff: hunks.length > 6000 ? `${hunks.slice(0, 6000)}\n... (truncated)` : hunks,
+      });
+    }
+    const merged = NodeChildProcess.spawnSync(
+      "git",
+      ["merge-file", "-p", "-L", "ours", "-L", "base", "-L", "upstream", ours, baseFile, theirs],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    );
+    if (merged.status === null || merged.status > 127) {
+      finish(1, { status: "error", reason: `git merge-file failed: ${merged.stderr.trim()}` });
+    }
+    registry = merged.stdout;
+    carryConflicts = merged.status;
+  } finally {
+    NodeFS.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 NodeFS.writeFileSync(MIGRATIONS_TS, registry.replace(/\n+$/, "\n"));
 NodeFS.writeFileSync(MAP_TS, mapSource);
+if (carryConflicts > 0) {
+  git("add", MAP_TS);
+  finish(2, {
+    status: "needs_judgment",
+    reason: `carrying upstream's Migrations.ts edits left ${carryConflicts} conflict(s); markers are in ${MIGRATIONS_TS} (not staged)`,
+    appended,
+    held: heldFiles,
+    maxId: nextId - 1,
+  });
+}
 git("add", MIGRATIONS_TS, MAP_TS);
-finish(0, { status: "resolved", appended, held: heldFiles, maxId: nextId - 1 });
+finish(0, {
+  status: "resolved",
+  appended,
+  held: heldFiles,
+  maxId: nextId - 1,
+  ...(upstreamEdits === baseRegistry
+    ? {}
+    : {
+        carried: true,
+        note: "upstream's Migrations.ts edits were merged in; map any upstream migration id in them to its hbots id",
+      }),
+});
