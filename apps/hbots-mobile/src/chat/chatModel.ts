@@ -19,6 +19,7 @@ import type {
 } from "@hbots/personal-client/bots/threadShell";
 import { botMuteState, mutedUntilLabel } from "@hbots/personal-client/bots/botMuteModel";
 import { botActiveModelShortLabel } from "@hbots/personal-client/bots/botModelLabel";
+import { isThreadWorkingInBackground } from "@hbots/personal-client/bots/botSummaries";
 import { isChatArchived } from "@hbots/personal-client/bots/chatState";
 import { conversationChatTitle } from "@hbots/personal-client/feed/chatNames";
 import {
@@ -149,8 +150,11 @@ export function chatHeaderModel(input: {
     activities: input.activities as never,
   });
   // Only over "Idle": a live turn (the bot was woken), an error or a provider
-  // wait says more than the task's flag, which stays set until the task ends.
-  const workingInBackground = input.workingInBackground === true && state === "idle";
+  // wait says more than the task's or shell's background flag.
+  const workingInBackground =
+    (input.workingInBackground === true ||
+      (input.shell !== null && isThreadWorkingInBackground(input.shell))) &&
+    state === "idle";
   const mute =
     input.bot === null ? { muted: false as const } : botMuteState(input.bot, input.nowMs);
   return {
@@ -219,7 +223,7 @@ export function buildChatChips(input: {
   const chips = sorted.map((row): ChatChipModel => {
     const threadId = row.link.threadId as string;
     const currentChip = threadId === input.currentThreadId;
-    const state: ConversationState = currentChip
+    const derivedState: ConversationState = currentChip
       ? "idle"
       : deriveConversationState({
           session: row.shell.session,
@@ -227,6 +231,10 @@ export function buildChatChips(input: {
           pendingApprovals: [],
           pendingUserInputs: [],
         });
+    const state: ConversationState =
+      !currentChip && derivedState === "idle" && isThreadWorkingInBackground(row.shell)
+        ? "working"
+        : derivedState;
     return {
       threadId,
       text: conversationChatTitle(row.shell.title) ?? "New chat",

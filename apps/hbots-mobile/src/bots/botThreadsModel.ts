@@ -10,6 +10,7 @@ import { isChatPinned } from "@hbots/personal-client/bots/chatState";
 import {
   isThreadLive,
   isThreadRateLimited,
+  isThreadWorkingInBackground,
   threadNeedsAttention,
 } from "@hbots/personal-client/bots/botSummaries";
 import { isChatUnread, type ChatSeenState } from "@hbots/personal-client/bots/unreadChats";
@@ -114,7 +115,11 @@ export function workingCount(
   rows: ReadonlyArray<BotThreadRow>,
   chosen: ReadonlyArray<string>,
 ): number {
-  return rows.filter((row) => chosen.includes(row.link.threadId) && isThreadLive(row.shell)).length;
+  return rows.filter(
+    (row) =>
+      chosen.includes(row.link.threadId) &&
+      (isThreadLive(row.shell) || isThreadWorkingInBackground(row.shell)),
+  ).length;
 }
 
 export interface BulkBarButton {
@@ -248,7 +253,9 @@ export type RowStatus =
 export function rowStatus(row: BotThreadRow): RowStatus {
   if (threadNeedsAttention(row.shell)) return { kind: "needsYou", label: "Needs you" };
   if (isThreadRateLimited(row.shell)) return { kind: "rateLimited", label: "Rate limited" };
-  if (isThreadLive(row.shell)) return { kind: "working", label: "Working" };
+  if (isThreadLive(row.shell) || isThreadWorkingInBackground(row.shell)) {
+    return { kind: "working", label: "Working" };
+  }
   return { kind: "none" };
 }
 

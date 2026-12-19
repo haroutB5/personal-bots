@@ -1208,4 +1208,115 @@ describe("PersonalEngineV2 events", () => {
       );
     },
   );
+
+  it.effect(
+    "backgroundLiveness and TurnEnded.waitingOnBackground distinguish awaited background work from monitors, daemons, and user-action waits",
+    () => {
+      const harness = makeHarness();
+      return withEngine(harness, (engine) =>
+        Effect.gen(function* () {
+          yield* seedThread(harness);
+          const record = harness.threads.get("thread-1")!;
+
+          // Detached awaited command (e.g. Antigravity background shell): working + holds push.
+          yield* seedRun(harness, "thread-1", "run-1", "completed");
+          record.shell = {
+            ...record.shell,
+            status: "completed",
+            pendingBackgroundTasks: [
+              { taskId: "cmd-1", kind: "command", description: "rm -rf old", awaited: true },
+            ],
+          };
+          expect(
+            Option.getOrThrow(yield* engine.getThread(ThreadId.make("thread-1")))
+              .backgroundLiveness,
+          ).toBe("working");
+          const awaitedEventsFiber = yield* Effect.forkChild(
+            Stream.runCollect(Stream.take(engine.events, 2)),
+          );
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* PubSub.publish(harness.pubsub, {
+            id: EventId.make("event-bg-1"),
+            threadId: ThreadId.make("thread-1"),
+            occurredAt: AT,
+            type: "run.updated",
+            payload: runFor({
+              threadId: ThreadId.make("thread-1"),
+              runId: RunId.make("run-1"),
+              status: "completed",
+              ordinal: 1,
+            }),
+          } as OrchestrationV2DomainEvent);
+          const awaitedEvents = Array.from(
+            yield* Fiber.join(awaitedEventsFiber),
+          ) as Array<PersonalThreadEvent>;
+          expect(awaitedEvents[1]).toMatchObject({
+            _tag: "TurnEnded",
+            outcome: { _tag: "Completed" },
+            waitingOnBackground: true,
+          });
+
+          // Unawaited command (dev server) -> monitoring, does not suppress reply push.
+          yield* seedRun(harness, "thread-1", "run-2", "completed");
+          record.shell = {
+            ...record.shell,
+            status: "completed",
+            pendingBackgroundTasks: [{ taskId: "dev-1", kind: "command", description: "vite dev" }],
+          };
+          expect(
+            Option.getOrThrow(yield* engine.getThread(ThreadId.make("thread-1")))
+              .backgroundLiveness,
+          ).toBe("monitoring");
+          const daemonEventsFiber = yield* Effect.forkChild(
+            Stream.runCollect(Stream.take(engine.events, 2)),
+          );
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* PubSub.publish(harness.pubsub, {
+            id: EventId.make("event-bg-2"),
+            threadId: ThreadId.make("thread-1"),
+            occurredAt: AT,
+            type: "run.updated",
+            payload: runFor({
+              threadId: ThreadId.make("thread-1"),
+              runId: RunId.make("run-2"),
+              status: "completed",
+              ordinal: 2,
+            }),
+          } as OrchestrationV2DomainEvent);
+          const daemonEvents = Array.from(
+            yield* Fiber.join(daemonEventsFiber),
+          ) as Array<PersonalThreadEvent>;
+          expect(daemonEvents[1]).toMatchObject({
+            _tag: "TurnEnded",
+            outcome: { _tag: "Completed" },
+          });
+          expect(
+            (daemonEvents[1] as Extract<PersonalThreadEvent, { _tag: "TurnEnded" }>)
+              .waitingOnBackground,
+          ).toBeUndefined();
+
+          // Awaited task that needs user action (e.g. sign-in link) -> monitoring, notifies user.
+          record.shell = {
+            ...record.shell,
+            pendingBackgroundTasks: [
+              { taskId: "auth-1", kind: "command", awaited: true, needsUserAction: true },
+            ],
+          };
+          expect(
+            Option.getOrThrow(yield* engine.getThread(ThreadId.make("thread-1")))
+              .backgroundLiveness,
+          ).toBe("monitoring");
+
+          // Cleared once background work finishes -> null.
+          record.shell = { ...record.shell, pendingBackgroundTasks: [] };
+          expect(
+            Option.getOrThrow(yield* engine.getThread(ThreadId.make("thread-1")))
+              .backgroundLiveness,
+          ).toBeNull();
+        }),
+      );
+    },
+  );
 });

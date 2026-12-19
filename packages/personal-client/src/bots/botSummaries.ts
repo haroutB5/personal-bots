@@ -305,6 +305,16 @@ export function isThreadLive(shell: EnvironmentThreadShell): boolean {
   );
 }
 
+/**
+ * The chat's foreground turn ended, but awaited background work (for example,
+ * detached Antigravity shell commands or a `t3_background_wait` shell) is still
+ * running and will wake the bot when it finishes.
+ */
+export function isThreadWorkingInBackground(shell: EnvironmentThreadShell): boolean {
+  if (isThreadRateLimited(shell)) return false;
+  return shell.backgroundLiveness === "working";
+}
+
 /** Every live linked thread is still thinking (see {@link BotSummary.thinking}). */
 export function isBotThinking(shells: ReadonlyArray<EnvironmentThreadShell>): boolean {
   const live = shells.filter(isThreadLive);
@@ -365,6 +375,7 @@ export function botStatus(
       label: conversationStateLabel(
         "rate_limited",
         summary.rateLimitedThread.session,
+        // oxlint-disable-next-line effecttsgo/global-date -- pure UI model helper takes epoch millis outside Effect.
         new Date(now),
       ),
       tone: "review",
@@ -473,6 +484,7 @@ export function buildBotSummaries(input: {
     memoOn
       ? chatActivityMs(shell, linksByThread.get(shell.id))
       : chatActivityMsUncached(shell, linksByThread.get(shell.id));
+  // oxlint-disable-next-line effecttsgo/global-date -- pure UI model helper defaults to wall-clock millis outside Effect.
   const nowMs = input.nowMs ?? Date.now();
   const shellsByBot = new Map<string, EnvironmentThreadShell[]>();
   // Every linked chat, archived or not: what the bot is doing counts wherever
@@ -560,9 +572,15 @@ export function buildBotSummaries(input: {
         newestThread === null ? null : (newestMessageByThread.get(newestThread.id) ?? null),
       threadTitles: shells.map((shell) => shell.title),
       live,
-      // Every linked chat, like `live`: the task chat may be archived or snoozed.
+      // Every linked chat, like `live`: the task chat may be archived or snoozed,
+      // and a direct chat may also wait on detached background work on its shell.
       workingInBackground:
-        !live && busyShells.some((shell) => input.backgroundThreadIds?.has(shell.id) ?? false),
+        !live &&
+        busyShells.some(
+          (shell) =>
+            (input.backgroundThreadIds?.has(shell.id) ?? false) ||
+            isThreadWorkingInBackground(shell),
+        ),
       liveThread: busyShells.find(isThreadLive) ?? null,
       thinking: isBotThinking(busyShells),
       rateLimited: rateLimitedThread !== null,

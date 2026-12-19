@@ -1,7 +1,7 @@
 import type { EnvironmentThreadShell } from "./threadShell.ts";
 import type { PersonalBotThread } from "@t3tools/contracts";
 
-import { isThreadLive, isThreadRateLimited } from "./botSummaries.ts";
+import { isThreadLive, isThreadRateLimited, isThreadWorkingInBackground } from "./botSummaries.ts";
 import { chatActivityMs } from "./chatActivity.ts";
 import {
   type ChatChipKind,
@@ -93,7 +93,10 @@ export function buildChatSettingsTarget(input: {
     state,
     words: stateWords(state, shell, input.waitingLabel),
     working:
-      (isOpenChat && input.openChatBusy) || isThreadLive(shell) || isThreadRateLimited(shell),
+      (isOpenChat && input.openChatBusy) ||
+      isThreadLive(shell) ||
+      isThreadWorkingInBackground(shell) ||
+      isThreadRateLimited(shell),
     activityMs: chatActivityMs(shell, link),
     preview: text === "" || link.newestMessage?.hidden === true ? null : text,
   };

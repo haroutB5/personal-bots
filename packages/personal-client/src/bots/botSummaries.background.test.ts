@@ -13,7 +13,13 @@ import {
   threadIdsWaitingOnBackground,
   WORKING_IN_BACKGROUND_LABEL,
 } from "../conversation/delegationModel.ts";
-import { botStatus, buildBotSummaries, isBotWorking } from "./botSummaries.ts";
+import {
+  botStatus,
+  buildBotSummaries,
+  isBotWorking,
+  isThreadWorkingInBackground,
+} from "./botSummaries.ts";
+import { chatChipState, stateWords } from "./chatChipRows.ts";
 
 // 1.67.55, Harout's screenshots of 23 Nov: Opuser's task was `running` with
 // `waitingOnBackgroundSince` set (gates in the background). The task card said
@@ -39,6 +45,7 @@ const opuser = makeBot("opuser", "Opuser", 1);
 const idle = makeBot("idle", "Idle bot", 0);
 
 const NOW = Date.UTC(2026, 10, 23, 12, 0);
+// oxlint-disable-next-line effecttsgo/global-date -- pure test fixture timestamp outside Effect.
 const iso = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
 const link = (botId: string, threadId: string) =>
   ({ botId, threadId, createdAt: iso(600), archivedAt: null }) as unknown as PersonalBotThread;
@@ -159,5 +166,53 @@ describe("the task card agrees with the row", () => {
     expect(card(task("running", true), true).status).toBe("Working");
     expect(card(task("running", false)).status).toBe("Working");
     expect(card(task("running", false)).steps.at(-1)?.state).toBe("current");
+  });
+});
+
+describe("direct chat waiting on detached background work (shell.backgroundLiveness)", () => {
+  const shellWithLiveness = (
+    id: string,
+    minutesAgo: number,
+    backgroundLiveness: "working" | "monitoring" | null,
+  ) =>
+    ({ ...shell(id, minutesAgo, false), backgroundLiveness }) as unknown as EnvironmentThreadShell;
+
+  const buildDirect = (backgroundLiveness: "working" | "monitoring" | null) =>
+    buildBotSummaries({
+      bots: [idle, opuser],
+      links: [link("opuser", "direct-chat"), link("idle", "idle-chat")],
+      shells: [shellWithLiveness("direct-chat", 30, backgroundLiveness), shell("idle-chat", 1)],
+      providers: [
+        { instanceId: "codex", driver: "codex", enabled: true } as unknown as ServerProvider,
+      ],
+      nowMs: NOW,
+    });
+
+  it("shows Working in background and lifts the bot when shell.backgroundLiveness is working", () => {
+    const rows = buildDirect("working");
+    const row = opuserRow(rows);
+    expect(row.live).toBe(false);
+    expect(row.workingInBackground).toBe(true);
+    expect(botStatus(row, NOW)).toEqual({ label: WORKING_IN_BACKGROUND_LABEL, tone: "normal" });
+    expect(isBotWorking(row)).toBe(true);
+    expect(rows.map((r) => r.bot.botId)).toEqual(["opuser", "idle"]);
+  });
+
+  it("stays Ready for monitoring-only background tasks (daemons/monitors)", () => {
+    const rows = buildDirect("monitoring");
+    const row = opuserRow(rows);
+    expect(row.workingInBackground).toBe(false);
+    expect(botStatus(row, NOW).label).toBe("Ready");
+    expect(rows.map((r) => r.bot.botId)).toEqual(["idle", "opuser"]);
+  });
+
+  it("marks the chat chip working with background words only for working liveness", () => {
+    const workingShell = shellWithLiveness("direct-chat", 1, "working");
+    const monitoringShell = shellWithLiveness("direct-chat", 1, "monitoring");
+    expect(isThreadWorkingInBackground(workingShell)).toBe(true);
+    expect(isThreadWorkingInBackground(monitoringShell)).toBe(false);
+    expect(chatChipState({ shell: workingShell, waiting: false, unread: false })).toBe("working");
+    expect(stateWords("working", workingShell, null)).toBe("working in background");
+    expect(chatChipState({ shell: monitoringShell, waiting: false, unread: false })).toBe("idle");
   });
 });

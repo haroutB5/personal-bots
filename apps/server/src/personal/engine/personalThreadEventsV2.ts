@@ -24,6 +24,7 @@ import type {
   PersonalTurnFailure,
 } from "./PersonalEngine.ts";
 import {
+  backgroundLivenessOf,
   effectiveProviderRetry,
   EMPTY_SHELL_EXTRAS,
   personalStatusOf,
@@ -131,8 +132,10 @@ const readSession = (
   extras: PersonalShellExtras | null;
 }> =>
   Effect.gen(function* () {
+    // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- caller-supplied reader may fail with any engine error and is mapped to null.
     const shell = yield* context.readShell(threadId).pipe(Effect.orElseSucceed(() => null));
     if (shell === null) return { shell: null, extras: null };
+    // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- caller-supplied reader may fail with any engine error and is mapped to null.
     const extras = yield* context.readExtras(threadId).pipe(Effect.orElseSucceed(() => null));
     return { shell, extras };
   });
@@ -229,6 +232,8 @@ export const toPersonalEvents = (
             events.push({ _tag: "TurnStopRequested", threadId: event.threadId });
           }
           const outcome = outcomeOf(run);
+          const waitingOnBackground =
+            shell !== null && backgroundLivenessOf(shell.pendingBackgroundTasks) === "working";
           events.push({
             _tag: "TurnEnded",
             threadId: event.threadId,
@@ -237,6 +242,7 @@ export const toPersonalEvents = (
                 ? { _tag: "Failed", failure: failureOf(shell, extras) }
                 : { _tag: outcome },
             session: view,
+            ...(waitingOnBackground ? { waitingOnBackground: true } : {}),
           });
           return events;
         }),

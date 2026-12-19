@@ -15,6 +15,10 @@ import type {
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import { TurnId } from "@t3tools/contracts";
+import {
+  backgroundWorkHoldsCompletion,
+  backgroundWorkNeedsUserAction,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { classifyTurnFailure, isTransientTurnFailure } from "@t3tools/shared/turnFailure";
 import * as DateTime from "effect/DateTime";
 
@@ -100,11 +104,21 @@ const latestTurnStateOf = (
   }
 };
 
-const backgroundLivenessOf = (
+/**
+ * Background work liveness for a thread shell:
+ * - `"working"` when awaited / completion-holding background work is running and
+ *   will wake the bot on its own (and does not wait on user action).
+ * - `"monitoring"` when only passive monitors, unawaited daemons (e.g. a dev
+ *   server), or user-action waits remain.
+ * - `null` when no background tasks are attached.
+ */
+export const backgroundLivenessOf = (
   tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask> | undefined,
 ): "working" | "monitoring" | null => {
   if (tasks === undefined || tasks.length === 0) return null;
-  return tasks.every((task) => task.kind === "monitor") ? "monitoring" : "working";
+  return backgroundWorkHoldsCompletion(tasks) && !backgroundWorkNeedsUserAction(tasks)
+    ? "working"
+    : "monitoring";
 };
 
 const pendingApprovalOf = (shell: OrchestrationV2ThreadShell): boolean => {

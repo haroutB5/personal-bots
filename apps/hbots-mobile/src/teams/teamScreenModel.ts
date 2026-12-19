@@ -16,7 +16,10 @@ import {
 
 import type { EnvironmentThreadShell } from "@hbots/personal-client/bots/threadShell";
 
-import { isThreadLive } from "@hbots/personal-client/bots/botSummaries";
+import {
+  isThreadLive,
+  isThreadWorkingInBackground,
+} from "@hbots/personal-client/bots/botSummaries";
 import {
   buildTeamGroups,
   teamDropOutcome,
@@ -171,7 +174,9 @@ export function liveBotIds(
   shells: ReadonlyArray<EnvironmentThreadShell>,
 ): ReadonlySet<string> {
   const liveThreadIds = new Set(
-    shells.filter((shell) => isThreadLive(shell)).map((shell) => shell.id as string),
+    shells
+      .filter((shell) => isThreadLive(shell) || isThreadWorkingInBackground(shell))
+      .map((shell) => shell.id as string),
   );
   return new Set(
     threads.filter((thread) => liveThreadIds.has(thread.threadId)).map((thread) => thread.botId),

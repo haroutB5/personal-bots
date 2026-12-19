@@ -66,6 +66,36 @@ describe("chatHeaderModel", () => {
     expect(backgroundHeader(null, null, false).stateLabel).toBe("Idle");
   });
 
+  it("says Working in background for a direct chat whose shell has backgroundLiveness=working", () => {
+    const directHeader = (backgroundLiveness: "working" | "monitoring" | null) =>
+      chatHeaderModel({
+        bot: null,
+        shell: { id: "direct-1", backgroundLiveness } as never,
+        title: "Disk cleanup",
+        session: {
+          status: "ready",
+          activeTurnId: null,
+          updatedAt: "2026-12-19T00:41:46Z",
+        } as never,
+        latestTurn: {
+          turnId: "t1",
+          state: "completed",
+          assistantMessageId: "m1",
+          completedAt: "2026-12-19T00:41:46Z",
+        } as never,
+        activities: [],
+        providers: [],
+        contextUsage: null,
+        nowMs: Date.parse("2026-12-19T00:42:00Z"),
+        workingInBackground: false,
+      });
+    expect(directHeader("working").stateLabel).toBe("Working in background");
+    expect(directHeader("working").workingInBackground).toBe(true);
+    expect(directHeader("monitoring").stateLabel).toBe("Idle");
+    expect(directHeader("monitoring").workingInBackground).toBe(false);
+    expect(directHeader(null).stateLabel).toBe("Idle");
+  });
+
   it("says Working once the background job wakes the bot for a live turn", () => {
     const header = backgroundHeader(
       { status: "running", activeTurnId: "t2", updatedAt: "2026-11-23T12:00:00.000Z" },

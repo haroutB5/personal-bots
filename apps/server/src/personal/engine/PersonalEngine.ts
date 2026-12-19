@@ -183,6 +183,8 @@ export type PersonalThreadEvent =
       readonly threadId: ThreadId;
       readonly outcome: PersonalTurnOutcome;
       readonly session: PersonalSessionView;
+      /** True when the turn settled while awaited background work still runs and will wake the bot. */
+      readonly waitingOnBackground?: boolean;
     }
   | {
       readonly _tag: "StatusChanged";

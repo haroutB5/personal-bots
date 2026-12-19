@@ -146,7 +146,7 @@ export const transportLive = Layer.succeed(PersonalPushTransport, {
   send: (request) =>
     Effect.tryPromise({
       try: async () => {
-        // @effect-diagnostics-next-line globalFetchInEffect:off - one binary POST to an allowlisted push service; no redirects, bounded timeout.
+        // oxlint-disable-next-line effecttsgo/global-fetch-in-effect -- one binary POST to an allowlisted push service; no redirects, bounded timeout.
         const response = await fetch(request.url, {
           method: "POST",
           headers: request.headers,
@@ -665,6 +665,8 @@ export class PersonalPushService extends Context.Service<
       readonly threadId: ThreadId;
       /** The session stamp the turn ended on; also the per-turn dedupe key. */
       readonly turnEndedAt: string;
+      /** True when awaited background work is still running and will wake the bot. */
+      readonly waitingOnBackground?: boolean;
     }) => Effect.Effect<void>;
     /** Queues a group's one notification when its round ends (deduped per ending). */
     readonly notifyGroupRound: (round: PersonalGroupRound) => Effect.Effect<void>;
@@ -1805,6 +1807,26 @@ export const make = Effect.gen(function* () {
         });
         return;
       }
+      // Detached background work (e.g. an Antigravity command or awaited shell)
+      // will wake the bot again for its real final reply: do not buzz early.
+      const backgroundWorking =
+        input.waitingOnBackground === true ||
+        (Option.isSome(engine) &&
+          Option.match(
+            yield* engine.value
+              .getThread(input.threadId)
+              .pipe(Effect.orElseSucceed(() => Option.none())),
+            {
+              onNone: () => false,
+              onSome: (thread) => thread.backgroundLiveness === "working",
+            },
+          ));
+      if (backgroundWorking) {
+        yield* Effect.logDebug("personal notification held back: background work still running", {
+          threadId: input.threadId,
+        });
+        return;
+      }
       const preferences = yield* readPreferences;
       if (!preferences[PREFERENCE_FOR.chat_reply]) return;
       const bot = yield* botRepository.getBotById({ botId: link.value.botId });
@@ -2022,7 +2044,11 @@ export const make = Effect.gen(function* () {
       );
     }
     return outcome._tag === "Completed"
-      ? notifyChatReply({ threadId, turnEndedAt: session.updatedAt })
+      ? notifyChatReply({
+          threadId,
+          turnEndedAt: session.updatedAt,
+          ...(event.waitingOnBackground === true ? { waitingOnBackground: true } : {}),
+        })
       : Effect.void;
   };
 
