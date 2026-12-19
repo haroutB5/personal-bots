@@ -1,8 +1,5 @@
 import type { ChatAttachment } from "@t3tools/contracts";
-import {
-  assetUrlStateFromResult,
-  EMPTY_ASSET_URL_ATOM,
-} from "@t3tools/client-runtime/state/assets";
+import { assetUrlStateFromResult } from "@t3tools/client-runtime/state/assets";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { videoMimeType } from "@t3tools/shared/video";
 import { memo, useCallback, useMemo, useState } from "react";
@@ -16,6 +13,7 @@ import {
   VIDEO_PREVIEW_MAX_BYTES,
   VIDEO_TOO_LARGE_TEXT,
   filePreviewErrorText,
+  videoHlsUrlFromAssetUrl,
 } from "../sheets/filePreviewModel";
 import { SheetShell } from "../sheets/SheetShell";
 import { VideoPreview } from "../sheets/VideoPreview";
@@ -113,32 +111,23 @@ function AttachmentVideoBody({
     attachment.mimeType;
   const urlAtom = useMemo(
     () =>
-      tooLarge
-        ? EMPTY_ASSET_URL_ATOM
-        : chat.assets.createUrl({
-            environmentId: native.environmentId,
-            input: {
-              resource: {
-                _tag: "attachment",
-                attachmentId: attachment.id,
-                fileName: attachment.name,
-                mimeType,
-                disposition: "inline",
-              },
-            },
-          }),
-    [attachment.id, attachment.name, chat.assets, mimeType, native.environmentId, tooLarge],
+      chat.assets.createUrl({
+        environmentId: native.environmentId,
+        input: {
+          resource: {
+            _tag: "attachment",
+            attachmentId: attachment.id,
+            fileName: attachment.name,
+            mimeType,
+            disposition: "inline",
+          },
+        },
+      }),
+    [attachment.id, attachment.name, chat.assets, mimeType, native.environmentId],
   );
   const asset = assetUrlStateFromResult(useAtomValue(urlAtom), native.httpBaseUrl);
   const refresh = useAtomRefresh(urlAtom);
 
-  if (tooLarge) {
-    return (
-      <Text style={styles.notice} accessibilityRole="alert">
-        {VIDEO_TOO_LARGE_TEXT}
-      </Text>
-    );
-  }
   switch (asset._tag) {
     case "Loading":
       return (
@@ -146,18 +135,30 @@ function AttachmentVideoBody({
           <ActivityIndicator color={tokens.textSecondary} />
         </View>
       );
-    case "Success":
+    case "Success": {
+      const hlsUrl = tooLarge ? videoHlsUrlFromAssetUrl(asset.url) : null;
+      if (tooLarge && hlsUrl === null) {
+        return (
+          <Text style={styles.notice} accessibilityRole="alert">
+            {VIDEO_TOO_LARGE_TEXT}
+          </Text>
+        );
+      }
+      const playUrl = hlsUrl ?? asset.url;
       return (
         <View style={styles.body}>
           <VideoPreview
-            key={asset.url}
-            url={asset.url}
+            key={playUrl}
+            url={playUrl}
             name={attachment.name}
             maxHeight={VIDEO_MAX_HEIGHT}
+            hls={hlsUrl !== null}
+            sizeBytes={tooLarge ? attachment.sizeBytes : null}
             onRetry={refresh}
           />
         </View>
       );
+    }
     default:
       return (
         <View style={styles.center}>

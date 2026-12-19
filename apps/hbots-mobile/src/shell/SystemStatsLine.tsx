@@ -1,9 +1,9 @@
-import { systemStatParts } from "@hbots/personal-client/computer/systemStats";
 import { StyleSheet, Text, View } from "react-native";
 
 import type { NativePersonal } from "../personal/nativePersonalClient";
 import {
-  laptopSummary,
+  laptopAriaLabel,
+  laptopStatParts,
   serverAppsParts,
   serverAriaLabel,
   serverStatParts,
@@ -34,33 +34,25 @@ function PartsText({ parts }: { readonly parts: ReadonlyArray<ServerLinePart> })
 /**
  * The laptop line (16px from first paint so the list never jumps), then the
  * app server's stats and Coolify health lines, which take no room when the
- * server sends nothing. Busy figures are amber.
+ * server sends nothing. Both machine lines share the same format; busy figures
+ * are amber.
  */
 export function SystemStatsLine({ native }: { readonly native: NativePersonal }) {
   const summary = useSystemSummary(native);
-  const parts = summary === null ? [] : systemStatParts(laptopSummary(summary));
+  const parts = laptopStatParts(summary);
   const server = summary?.server ?? null;
   const apps = summary?.serverApps ?? null;
   const serverParts = serverStatParts(server);
   const appParts = serverAppsParts(apps);
   return (
     <>
-      <View style={styles.line}>
-        {parts.length > 0 ? (
-          <Text
-            style={styles.text}
-            numberOfLines={1}
-            maxFontSizeMultiplier={1.2}
-            ellipsizeMode="tail"
-          >
-            {parts.map((part, index) => (
-              <Text key={part.key} style={part.busy ? styles.busy : undefined}>
-                {index > 0 ? " · " : ""}
-                {part.text}
-              </Text>
-            ))}
-          </Text>
-        ) : null}
+      <View
+        style={styles.line}
+        accessible={parts.length > 0}
+        accessibilityRole="text"
+        accessibilityLabel={laptopAriaLabel(summary) ?? undefined}
+      >
+        {parts.length > 0 ? <PartsText parts={parts} /> : null}
       </View>
       {serverParts.length > 0 || appParts.length > 0 ? (
         <View

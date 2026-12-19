@@ -7,11 +7,13 @@ import {
   filePreviewErrorText,
   filePreviewRoute,
   filePreviewState,
+  formatVideoSize,
   imageSizeVerdict,
   isPlayableVideoAttachment,
   isVideoPath,
   textPreviewRows,
   videoErrorKind,
+  videoHlsUrlFromAssetUrl,
   VIDEO_PREVIEW_MAX_BYTES,
   VIDEO_TOO_LARGE_TEXT,
   type FilePreviewSource,
@@ -118,7 +120,7 @@ describe("filePreviewState", () => {
     expect(FILE_PREVIEW_TOO_LARGE_TEXT).toBe("This file is too large to preview on the phone.");
   });
 
-  it("plays a video once the URL is minted and its size is under the cap", () => {
+  it("plays a video directly once the URL is minted and its size is under the cap", () => {
     expect(state("clip.mp4", videoSource({ _tag: "Loading" }))).toEqual({ _tag: "Loading" });
     expect(state("clip.mp4", videoSource(success("https://x/c.mp4"), { _tag: "Pending" }))).toEqual(
       { _tag: "Loading" },
@@ -126,12 +128,27 @@ describe("filePreviewState", () => {
     expect(state("clip.mp4", videoSource(success("https://x/c.mp4")))).toEqual({
       _tag: "Video",
       url: "https://x/c.mp4",
+      streamMode: "direct",
     });
   });
 
-  it("refuses a video over the cap with its own message, and reports a failed check", () => {
+  it("streams a video over the cap via HLS when it is a signed asset URL, and falls back otherwise", () => {
     expect(VIDEO_PREVIEW_MAX_BYTES).toBe(500 * 1024 * 1024);
     expect(VIDEO_TOO_LARGE_TEXT).toContain("too large");
+    expect(
+      state(
+        "big.mp4",
+        videoSource(success("https://host.test/api/assets/tok123/big.mp4"), {
+          _tag: "TooLarge",
+          bytes: 9_591_209_168,
+        }),
+      ),
+    ).toEqual({
+      _tag: "Video",
+      url: "https://host.test/api/personal/video-hls/tok123/big.mp4/index.m3u8",
+      streamMode: "hls",
+      sizeBytes: 9_591_209_168,
+    });
     expect(
       state("clip.mp4", videoSource(success("https://x/c.mp4"), { _tag: "TooLarge" })),
     ).toEqual({ _tag: "VideoTooLarge" });
@@ -352,5 +369,31 @@ describe("videoErrorKind", () => {
     ]) {
       expect(videoErrorKind(message), message).toBe("load-failed");
     }
+  });
+});
+
+describe("videoHlsUrlFromAssetUrl", () => {
+  it("rewrites a signed asset URL to the personal HLS playlist URL", () => {
+    expect(videoHlsUrlFromAssetUrl("https://bots.example/api/assets/abc.sig/clip.mp4")).toBe(
+      "https://bots.example/api/personal/video-hls/abc.sig/clip.mp4/index.m3u8",
+    );
+    expect(
+      videoHlsUrlFromAssetUrl("https://bots.example/sub/api/assets/tok/my%20clip.mp4?v=1"),
+    ).toBe("https://bots.example/sub/api/personal/video-hls/tok/my%20clip.mp4/index.m3u8?v=1");
+  });
+
+  it("returns null for URLs that are not signed single-file asset URLs", () => {
+    expect(videoHlsUrlFromAssetUrl("https://bots.example/clip.mp4")).toBeNull();
+    expect(videoHlsUrlFromAssetUrl("https://bots.example/api/assets/only-token")).toBeNull();
+    expect(videoHlsUrlFromAssetUrl("https://bots.example/api/assets/tok/a/b.mp4")).toBeNull();
+    expect(videoHlsUrlFromAssetUrl("not a url")).toBeNull();
+  });
+});
+
+describe("formatVideoSize", () => {
+  it("formats gigabytes and megabytes concisely", () => {
+    expect(formatVideoSize(9_591_209_168)).toBe("9.6 GB");
+    expect(formatVideoSize(12_400_000_000)).toBe("12 GB");
+    expect(formatVideoSize(640_000_000)).toBe("640 MB");
   });
 });
