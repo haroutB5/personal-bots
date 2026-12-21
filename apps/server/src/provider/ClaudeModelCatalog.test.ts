@@ -1,7 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type ModelSelection, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 
-import { resolveProviderCatalog, type ModelManifestData } from "./ModelManifest.ts";
+import {
+  BUNDLED_MODEL_MANIFEST,
+  resolveProviderCatalog,
+  type ModelManifestData,
+} from "./ModelManifest.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   type ClaudeModelCatalog,
@@ -222,6 +226,11 @@ describe("Claude model catalog", () => {
     const listed = (version: string) =>
       resolveClaudeModelsForVersion(catalog, version).map((model) => model.slug);
     assert.includeMembers(listed("2.1.354"), ["claude-opus-5-6", "claude-sonnet-5-6"]);
+    // Opus 5.6 is the default chat model (Harout, 21 Dec 2026).
+    assert.strictEqual(
+      resolveProviderCatalog(BUNDLED_MODEL_MANIFEST, CLAUDE)?.defaultChatModel,
+      "claude-opus-5-6",
+    );
     assert.notIncludeMembers(listed("2.1.353"), ["claude-opus-5-6", "claude-sonnet-5-6"]);
   });
 

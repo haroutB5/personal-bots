@@ -41,6 +41,21 @@ describe("seedModelFor", () => {
     });
   });
 
+  it("seeds Opus 5.6 at medium effort when the provider lists it", () => {
+    const withOpus56 = provider([
+      model("claude-fable-5-2", { isDefault: true }),
+      model("claude-opus-5-6"),
+      model("claude-sonnet-5-6"),
+      model("claude-opus-5-5"),
+      model("claude-sonnet-5-5"),
+    ]);
+    expect(seedModelFor(withOpus56, undefined)).toEqual({
+      model: "claude-opus-5-6",
+      options: [{ id: "effort", value: "medium" }],
+    });
+    expect(seedModelFor(withOpus56, "claude-sonnet-5-5")?.model).toBe("claude-sonnet-5-5");
+  });
+
   it("takes PERSONAL_SEED_MODEL when the provider lists it, else ignores it", () => {
     expect(seedModelFor(claude, "claude-sonnet-5-5")).toEqual({
       model: "claude-sonnet-5-5",

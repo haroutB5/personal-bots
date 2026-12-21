@@ -149,6 +149,22 @@ describe("defaultModelFor", () => {
     ).toBe("claude-opus-5-5");
   });
 
+  it("defaults a new Claude bot to Opus 5.6, and to Opus 5.5 when Claude Code does not list 5.6", () => {
+    const claude = (slugs: ReadonlyArray<string>) =>
+      provider("claudeAgent", [
+        model({ slug: "claude-fable-5-2", isDefault: true }),
+        ...slugs.map((slug) => model({ slug })),
+      ]);
+    expect(
+      defaultModelFor(
+        claude(["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5"]),
+      ),
+    ).toBe("claude-opus-5-6");
+    expect(defaultModelFor(claude(["claude-opus-5-5", "claude-sonnet-5-5"]))).toBe(
+      "claude-opus-5-5",
+    );
+  });
+
   it("takes the first model after Codex's Astra default", () => {
     expect(
       defaultModelFor(
