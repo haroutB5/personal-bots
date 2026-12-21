@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-12T06:30:43Z",
+  "updatedAt": "2026-12-21T20:00:00Z",
   "compatibility": [
     {
       "driver": "codex",
@@ -131,7 +131,14 @@
       "gpt-daybreak-blue-latest",
       "gpt-daybreak-red-latest"
     ],
-    "claudeAgent": ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+    "claudeAgent": [
+      "claude-fable-5-2",
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5"
+    ],
     "antigravity": [
       "gemini-4-carbon",
       "gemini-4-argon",
@@ -294,6 +301,37 @@
                 "ultracode": "xhigh",
                 "ultrathink": null
               },
+              "fixedContextWindowTokens": 1000000
+            }
+          }
+        },
+        "opus-5-6": {
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": "effort",
+                "label": "Reasoning",
+                "type": "select",
+                "options": [
+                  { "id": "low", "label": "Low" },
+                  { "id": "medium", "label": "Medium", "isDefault": true },
+                  { "id": "high", "label": "High" },
+                  { "id": "xhigh", "label": "Extra High" },
+                  { "id": "max", "label": "Max" },
+                  {
+                    "id": "ultracode",
+                    "label": "Ultracode",
+                    "description": "xhigh effort plus multi-agent workflow orchestration"
+                  },
+                  { "id": "ultrathink", "label": "Ultrathink" }
+                ],
+                "promptInjectedValues": ["ultrathink"]
+              }
+            ]
+          },
+          "adapter": {
+            "claudeCode": {
+              "effortMap": { "ultracode": "xhigh", "ultrathink": null },
               "fixedContextWindowTokens": 1000000
             }
           }
@@ -656,6 +694,37 @@
             }
           }
         },
+        "sonnet-5-6": {
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": "effort",
+                "label": "Reasoning",
+                "type": "select",
+                "options": [
+                  { "id": "low", "label": "Low" },
+                  { "id": "medium", "label": "Medium", "isDefault": true },
+                  { "id": "high", "label": "High" },
+                  { "id": "xhigh", "label": "Extra High" },
+                  { "id": "max", "label": "Max" },
+                  {
+                    "id": "ultracode",
+                    "label": "Ultracode",
+                    "description": "xhigh effort plus multi-agent workflow orchestration"
+                  },
+                  { "id": "ultrathink", "label": "Ultrathink" }
+                ],
+                "promptInjectedValues": ["ultrathink"]
+              }
+            ]
+          },
+          "adapter": {
+            "claudeCode": {
+              "effortMap": { "ultrathink": null },
+              "fixedContextWindowTokens": 1000000
+            }
+          }
+        },
         "sonnet-5-5": {
           "capabilities": {
             "optionDescriptors": [
@@ -822,6 +891,24 @@
         }
       },
       "models": [
+        {
+          "slug": "claude-opus-5-6",
+          "name": "Claude Opus 5.6",
+          "aliases": ["opus-5.6", "claude-opus-5.6"],
+          "status": "current",
+          "releasedAt": "2026-12-21",
+          "profile": "opus-5-6",
+          "adapter": { "claudeCode": { "minVersion": "2.1.354" } }
+        },
+        {
+          "slug": "claude-sonnet-5-6",
+          "name": "Claude Sonnet 5.6",
+          "aliases": ["sonnet-5.6", "claude-sonnet-5.6"],
+          "status": "current",
+          "releasedAt": "2026-12-21",
+          "profile": "sonnet-5-6",
+          "adapter": { "claudeCode": { "minVersion": "2.1.354" } }
+        },
         {
           "slug": "claude-opus-5-5",
           "name": "Claude Opus 5.5",
