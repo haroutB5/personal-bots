@@ -4124,6 +4124,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const { thread, messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
       messageIds: [run.userMessageId],
     });
+    // hbots hold personal-titles: bot chats are the system's own threads and keep the title their
+    // first message or task gave them (personalThreadTitles.ts).
+    if (thread.createdBy === "system") return;
     const message = messages[0];
     if (
       message === undefined ||

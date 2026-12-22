@@ -275,9 +275,10 @@ describe("usage pricing", () => {
       const table = parseRateTable(Object.fromEntries(entries));
 
       expect(lookupRate(table, "claude-fable-5")?.cacheReadCostPerToken).toBe(1e-6);
-      expect(lookupRate(table, "deepinfra/anthropic/claude-fable-5")?.cacheReadCostPerToken).toBe(
-        1e-5,
-      );
+      // No cache rate of its own: cached tokens are billed at its input rate.
+      expect(
+        lookupRate(table, "deepinfra/anthropic/claude-fable-5")?.cacheReadCostPerToken,
+      ).toBeNull();
       expect(lookupRate(table, "other/claude-fable-5")).toBeNull();
     }
   });

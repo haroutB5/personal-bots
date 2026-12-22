@@ -897,7 +897,7 @@
         {
           "slug": "claude-opus-5-6",
           "name": "Claude Opus 5.6",
-          "aliases": ["opus", "opus-5.6", "claude-opus-5.6"],
+          "aliases": ["opus-5.6", "claude-opus-5.6"],
           "status": "current",
           "releasedAt": "2026-12-21",
           "profile": "opus-5-6",
@@ -906,7 +906,7 @@
         {
           "slug": "claude-sonnet-5-6",
           "name": "Claude Sonnet 5.6",
-          "aliases": ["sonnet", "sonnet-5.6", "claude-sonnet-5.6"],
+          "aliases": ["sonnet-5.6", "claude-sonnet-5.6"],
           "status": "current",
           "releasedAt": "2026-12-21",
           "profile": "sonnet-5-6",
@@ -915,7 +915,7 @@
         {
           "slug": "claude-opus-5-5",
           "name": "Claude Opus 5.5",
-          "aliases": ["opus-5.5", "claude-opus-5.5"],
+          "aliases": ["opus", "opus-5.5", "claude-opus-5.5"],
           "status": "current",
           "profile": "opus-5-5",
           "adapter": { "claudeCode": { "minVersion": "2.1.280" } }
@@ -923,7 +923,7 @@
         {
           "slug": "claude-sonnet-5-5",
           "name": "Claude Sonnet 5.5",
-          "aliases": ["sonnet-5.5", "claude-sonnet-5.5"],
+          "aliases": ["sonnet", "sonnet-5.5", "claude-sonnet-5.5"],
           "status": "current",
           "profile": "sonnet-5-5",
           "adapter": { "claudeCode": { "minVersion": "2.1.284" } }

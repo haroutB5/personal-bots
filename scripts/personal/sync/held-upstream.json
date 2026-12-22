@@ -103,6 +103,35 @@
       "revertCommit": null,
       "heldAt": "2026-12-16",
       "upstream": "05f5f232e6c"
+    },
+    {
+      "id": "git-actions-hidden-by-default",
+      "aliases": ["decision:git-actions-hidden-by-default"],
+      "shas": ["2becd985706"],
+      "area": "web app thread details card (apps/web components/chat/threadDetailsItems.ts)",
+      "whatChanged": "Upstream hides the Git actions row (commit, push, pull request) in a thread's details card unless it is turned on in Settings, Appearance, Thread details. The fork keeps the row shown by default and takes the rest of the change, including the Cancel button while a push runs.",
+      "options": ["Keep the Git actions row shown by default", "Hide it by default like upstream"],
+      "recommendation": "Keep it shown: it is today's behaviour, and anyone can hide it in the same settings page.",
+      "holdBy": "keep_ours",
+      "revertCommit": null,
+      "heldAt": "2026-12-22",
+      "upstream": "28f2c2db5c8"
+    },
+    {
+      "id": "voice-thread-retitle",
+      "aliases": ["decision:voice-thread-retitle"],
+      "shas": ["d7c40d5f663"],
+      "area": "chat titles (apps/server orchestration-v2/Orchestrator.ts retitleVoiceThread)",
+      "whatChanged": "After the first reply to a thread that opened with only a voice recording, upstream titles the thread again from the conversation. Bot chats are skipped, so they keep the title their first message or task gave them; other threads get the change.",
+      "options": [
+        "Keep bot chats out of it",
+        "Let a bot chat opened with a voice note be named once from its first reply"
+      ],
+      "recommendation": "Letting a voice-note chat take a real name after its first reply looks like an improvement, but it changes bot chat names, so it waits for the owner's answer.",
+      "holdBy": "keep_ours",
+      "revertCommit": null,
+      "heldAt": "2026-12-22",
+      "upstream": "28f2c2db5c8"
     }
   ],
   "$acceptedComment": "Decisions the owner has already answered. A key listed here is settled: ship that upstream change like any other improvement, never hold it and never ask again. The daily sync also matches a triage decision by `aliases` (other names it has been given) and by upstream `shas`. Remove an entry only if the owner changes his mind.",

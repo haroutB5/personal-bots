@@ -4031,6 +4031,92 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }),
   );
 
+  // hbots hold personal-titles: a bot chat (a thread the system made) keeps its own title rules.
+  it.effect("never titles a bot chat again after its first voice message", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
+      const finishVoiceTurn = (createdBy: "system" | "user") =>
+        Effect.gen(function* () {
+          const id = `runtime-layer-voice-title-by-${createdBy}`;
+          const threadId = ThreadId.make(id);
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy,
+            creationSource: createdBy === "system" ? "server" : "web",
+            commandId: CommandId.make(`${id}-create`),
+            threadId,
+            projectId: ProjectId.make(`${id}-project`),
+            title: "New chat",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: "/tmp/runtime-layer-voice-title",
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${id}-message`),
+            threadId,
+            messageId: MessageId.make(`${id}-message`),
+            titleSeed: "Voice",
+            text: "",
+            attachments: [
+              {
+                type: "file",
+                id: createAttachmentId(threadId)!,
+                name: "recording-1734300000000.wav",
+                mimeType: "audio/wav",
+                sizeBytes: 32_044,
+              },
+            ],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+          const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0];
+          if (run === undefined) return yield* Effect.die(new Error("Run missing."));
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            commandId: CommandId.make(`${id}-completed`),
+            events: [
+              {
+                id: EventId.make(`${id}-completed`),
+                type: "run.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+              },
+            ],
+          });
+          return { threadId, requestId: `command:voice-thread-title:${run.id}` };
+        });
+
+      const bot = yield* finishVoiceTurn("system");
+      const user = yield* finishVoiceTurn("user");
+      // Settled runs are handled in order, so the bot chat's turn is done once this one is retitled.
+      yield* orchestrator
+        .streamStoredEventsFrom({
+          threadId: user.threadId,
+          afterSequence: 0,
+          eventType: "thread.metadata-updated",
+        })
+        .pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "thread.metadata-updated" &&
+              stored.event.payload.titleRegeneration?.requestId === user.requestId,
+          ),
+          Stream.runHead,
+        );
+      const effect = yield* effectOutbox.get(`effect:${bot.requestId}:thread-title.generate`);
+      assert.isTrue(Option.isNone(effect));
+    }),
+  );
+
   // An unsettle on an already active thread keeps its unsettledAt, so only its event shows it.
   it.effect("archive keeps preparing and queued runs cancelled through disposal and replay", () =>
     Effect.gen(function* () {

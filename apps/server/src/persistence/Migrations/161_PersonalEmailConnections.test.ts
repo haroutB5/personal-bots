@@ -5,7 +5,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import { runMigrations } from "../Migrations.ts";
-import { UPSTREAM_MIGRATION_IDS } from "../upstreamMigrationIds.ts";
 
 const refuses = <A, E, R>(label: string, effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
@@ -55,9 +54,7 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("161_PersonalEmailCon
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
 
-        yield* runMigrations({
-          toMigrationInclusive: UPSTREAM_MIGRATION_IDS["161_TimelineHistoryReadIndexes"]! - 1,
-        });
+        yield* runMigrations({ toMigrationInclusive: 160 });
         yield* connection(sql, { connectionId: "kept-github", vendorId: "github" });
         yield* sql`
         UPDATE personal_connections

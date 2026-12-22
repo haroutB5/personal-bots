@@ -1968,7 +1968,7 @@ it.effect("command reads narrow records and prompts without compaction", () =>
       reads.map(([query, params]) => {
         const statement = copy.prepare(query);
         const rows = statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
-        return { rows: rows.length, steps: statement.stat("vmStep") };
+        return { rows: rows.length, steps: vmSteps(statement) };
       });
     const before = measure();
     copy.exec(`
@@ -2270,7 +2270,7 @@ it.effect("shows the running run past removed queue entries without walking olde
       statements.reduce((total, [query, params]) => {
         const statement = copy.prepare(query);
         statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
-        return total + statement.stat("vmStep");
+        return total + vmSteps(statement);
       }, 0);
     const withHistory = steps();
     copy.exec(
@@ -5159,7 +5159,7 @@ it.effect("a long turn a notification started keeps an earlier prompt out of its
     const promptSteps = () => {
       const statement = copy.prepare(promptRead![0]);
       statement.all(...(promptRead![1] as ReadonlyArray<NodeSqlite.SQLInputValue>));
-      return statement.stat("vmStep");
+      return vmSteps(statement);
     };
     const before = promptSteps();
     copy.exec(`
@@ -18339,7 +18339,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const countSteps = () => {
           const stmt = copy.prepare(nearTail.bucketCountQuery);
           stmt.all(...countParams);
-          return stmt.stat("vmStep");
+          return vmSteps(stmt);
         };
         const fullSteps = countSteps();
         copy
