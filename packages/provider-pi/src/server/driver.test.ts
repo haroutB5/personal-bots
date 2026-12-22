@@ -125,7 +125,11 @@ const create = (config: Partial<PiSettings> = {}, enabled = true) =>
     instanceId: ProviderInstanceId.make("pi-workspace-test"),
     displayName: "My Pi",
     accentColor: "#abcdef",
-    environment: [{ name: "PI_CODING_AGENT_DIR", value: "/isolated-pi", sensitive: false }],
+    environment: [
+      { name: "PI_CODING_AGENT_DIR", value: "/isolated-pi", sensitive: false },
+      // A real mise on this machine's PATH would be probed through the fake spawner, which never exits.
+      { name: "PATH", value: "/isolated-path", sensitive: false },
+    ],
     enabled,
     config: { ...PiDriver.defaultConfig(), binaryPath: "custom-pi", ...config },
   });

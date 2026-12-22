@@ -1623,7 +1623,8 @@ describe("assetResponseHeaders", () => {
     for (const name of ["page.html", "page.HTM", "page.shtml"]) {
       expect(assetResponseHeaders(`/workspace/${name}`)).toMatchObject({
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups allow-downloads",
+        "Content-Security-Policy":
+          "sandbox allow-scripts allow-forms allow-popups allow-downloads allow-modals",
       });
     }
     expect(assetResponseHeaders("/workspace/page.xhtml")).toMatchObject({

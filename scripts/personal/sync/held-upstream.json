@@ -132,6 +132,22 @@
       "revertCommit": null,
       "heldAt": "2026-12-22",
       "upstream": "28f2c2db5c8"
+    },
+    {
+      "id": "agent-feedback-on-by-default",
+      "aliases": ["decision:agent-feedback-on-by-default"],
+      "shas": ["e314f730428"],
+      "area": "agent feedback to T3 (packages/contracts settings.ts agentFeedback, apps/server feedback)",
+      "whatChanged": "Upstream turns agent feedback on by default in the When I ask mode, so every agent gets a tool that sends a report to the T3 Code team. The fork keeps the default off and takes the rest of the change.",
+      "options": [
+        "Keep agent feedback off unless turned on in Settings",
+        "Turn on When I ask by default like upstream"
+      ],
+      "recommendation": "Keep it off: it is today's behaviour, and hbots problems belong to this fork, not to the T3 Code team.",
+      "holdBy": "keep_ours",
+      "revertCommit": null,
+      "heldAt": "2026-12-22",
+      "upstream": "28f2c2db5c8"
     }
   ],
   "$acceptedComment": "Decisions the owner has already answered. A key listed here is settled: ship that upstream change like any other improvement, never hold it and never ask again. The daily sync also matches a triage decision by `aliases` (other names it has been given) and by upstream `shas`. Remove an entry only if the owner changes his mind.",
