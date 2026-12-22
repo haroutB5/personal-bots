@@ -36,7 +36,9 @@ up)
   : > "$LOGS/tunnel.log"
   systemd-run --user --unit="$unit" --collect bash -c "cloudflared tunnel --no-autoupdate --url http://127.0.0.1:$VERIFY_SERVER_PORT > $LOGS/tunnel.log 2>&1" >/dev/null || { echo "tunnel: systemd-run failed"; exit 2; }
   put TUNNEL_UNIT "$unit"
-  for _ in $(seq 40); do u=$(grep -o -E 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOGS/tunnel.log" | head -1); [[ -n "$u" ]] && break; sleep 1; done
+  # Two address forms since Dec 2026: words.trycloudflare.com and words.z1.trycloudflare.com. api.trycloudflare.com only shows up in
+  # cloudflared's own error lines and is never the tunnel.
+  for _ in $(seq 40); do u=$(grep -o -E 'https://([a-z0-9-]+\.)+trycloudflare\.com' "$LOGS/tunnel.log" | grep -v -F 'https://api.trycloudflare.com' | head -1); [[ -n "$u" ]] && break; sleep 1; done
   [[ -n "${u:-}" ]] || { echo "tunnel: no url in 40 s (tunnel.log)"; exit 2; }
   t0=$SECONDS; max=${VERIFY_TUNNEL_WAIT:-2400}
   wait_answer doh "$max" || { echo "tunnel: the url did not answer from outside in $max s, last http/curl-exit $code (tunnel-probe.log, tunnel.log)"; exit 2; }
