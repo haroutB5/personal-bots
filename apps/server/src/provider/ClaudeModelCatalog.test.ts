@@ -1,7 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type ModelSelection, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 
-import { resolveProviderCatalog, type ModelManifestData } from "./ModelManifest.ts";
+import {
+  BUNDLED_MODEL_MANIFEST,
+  resolveProviderCatalog,
+  type ModelManifestData,
+} from "./ModelManifest.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   type ClaudeModelCatalog,
@@ -169,6 +173,65 @@ describe("Claude model catalog", () => {
       ),
       "claude-fable-5-2",
     );
+  });
+
+  it("lists Claude Opus 5.6 and Sonnet 5.6 from Claude Code 2.1.354 with their 5.6 capabilities", () => {
+    const catalog = BUNDLED_CLAUDE_MODEL_CATALOG;
+    const entry = (slug: string) =>
+      catalog.models.find((candidate) => candidate.model.slug === slug);
+    const effortOf = (slug: string) => {
+      const effort = entry(slug)?.model.capabilities?.optionDescriptors?.find(
+        (descriptor) => descriptor.id === "effort",
+      );
+      assert.ok(effort && effort.type === "select", `${slug} has an effort picker`);
+      return {
+        ids: effort.options.map((option) => option.id),
+        defaultId: effort.options.find((option) => option.isDefault)?.id,
+      };
+    };
+    const optionIds = (slug: string) =>
+      entry(slug)?.model.capabilities?.optionDescriptors?.map((descriptor) => descriptor.id);
+    // The manifest's Ultracode effort level is served as its own toggle.
+    const efforts = ["low", "medium", "high", "xhigh", "max", "ultrathink"];
+    const selection = (model: string) => ({
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model,
+    });
+
+    assert.strictEqual(entry("claude-opus-5-6")?.model.name, "Claude Opus 5.6");
+    assert.strictEqual(entry("claude-sonnet-5-6")?.model.name, "Claude Sonnet 5.6");
+    for (const slug of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+      // Both default to medium effort; neither offers Fast Mode (only Opus 5.5 does).
+      assert.deepStrictEqual(effortOf(slug), { ids: efforts, defaultId: "medium" });
+      assert.deepStrictEqual(optionIds(slug), ["effort", "ultracode"]);
+      assert.strictEqual(
+        resolveClaudeCatalogContextWindowTokens(catalog, selection(slug)),
+        1_000_000,
+      );
+      assert.strictEqual(entry(slug)?.compatibility.minVersion, "2.1.354");
+    }
+    assert.deepStrictEqual(optionIds("claude-opus-5-5"), ["effort", "ultracode", "fastMode"]);
+    assert.strictEqual(effortOf("claude-sonnet-5-5").defaultId, "high");
+    assert.strictEqual(
+      normalizeClaudeCatalogEffort(catalog, "ultracode", "claude-opus-5-6"),
+      "xhigh",
+    );
+
+    // Versioned aliases resolve to 5.6; the bare family aliases stay on 5.5 while it is current.
+    assert.strictEqual(resolveClaudeModelSlug(catalog, "opus-5.6"), "claude-opus-5-6");
+    assert.strictEqual(resolveClaudeModelSlug(catalog, "claude-sonnet-5.6"), "claude-sonnet-5-6");
+    assert.strictEqual(resolveClaudeModelSlug(catalog, "opus"), "claude-opus-5-5");
+    assert.strictEqual(resolveClaudeModelSlug(catalog, "sonnet"), "claude-sonnet-5-5");
+
+    const listed = (version: string) =>
+      resolveClaudeModelsForVersion(catalog, version).map((model) => model.slug);
+    assert.includeMembers(listed("2.1.354"), ["claude-opus-5-6", "claude-sonnet-5-6"]);
+    // Opus 5.6 is the default chat model (Harout, 21 Dec 2026).
+    assert.strictEqual(
+      resolveProviderCatalog(BUNDLED_MODEL_MANIFEST, CLAUDE)?.defaultChatModel,
+      "claude-opus-5-6",
+    );
+    assert.notIncludeMembers(listed("2.1.353"), ["claude-opus-5-6", "claude-sonnet-5-6"]);
   });
 
   it("resolves aliases and declarative adapter mappings", () => {

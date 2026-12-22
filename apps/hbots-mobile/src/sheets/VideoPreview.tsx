@@ -10,6 +10,7 @@ import {
   VIDEO_LOAD_FAILED_TITLE,
   VIDEO_UNPLAYABLE_HINT,
   VIDEO_UNPLAYABLE_TITLE,
+  formatVideoSize,
   videoErrorKind,
 } from "./filePreviewModel";
 import { videoBoxHeight } from "./videoLayout";
@@ -24,15 +25,22 @@ export function VideoPreview({
   url,
   name,
   maxHeight,
+  hls = false,
+  sizeBytes = null,
   onRetry,
 }: {
   readonly url: string;
   readonly name: string;
   readonly maxHeight: number;
+  readonly hls?: boolean;
+  readonly sizeBytes?: number | null;
   readonly onRetry: () => void;
 }) {
   // No caching: a 1-hour signed URL changes on every mint, so a cache entry would never be reused.
-  const source = useMemo<VideoSource>(() => ({ uri: url, useCaching: false }), [url]);
+  const source = useMemo<VideoSource>(
+    () => ({ uri: url, useCaching: false, ...(hls ? { contentType: "hls" as const } : {}) }),
+    [hls, url],
+  );
   const player = useVideoPlayer(source, (created) => {
     created.loop = false;
     created.muted = false;
@@ -90,7 +98,14 @@ export function VideoPreview({
           </View>
         ) : null}
       </View>
-      <View style={styles.row}>
+      <View style={[styles.row, hls ? styles.rowSpread : null]}>
+        {hls ? (
+          <Text style={styles.streamBadge} numberOfLines={1}>
+            {sizeBytes !== null
+              ? `Streaming 720p · ${formatVideoSize(sizeBytes)}`
+              : "Streaming 720p"}
+          </Text>
+        ) : null}
         <Pressable
           onPress={() => {
             toggleMuted(player);
@@ -125,7 +140,9 @@ const styles = StyleSheet.create({
     backgroundColor: "#000",
   },
   loading: { alignItems: "center", justifyContent: "center" },
-  row: { flexDirection: "row", justifyContent: "flex-end", paddingTop: 8 },
+  row: { flexDirection: "row", justifyContent: "flex-end", alignItems: "center", paddingTop: 8 },
+  rowSpread: { justifyContent: "space-between" },
+  streamBadge: { color: tokens.textTertiary, fontSize: 12, flexShrink: 1, marginRight: 8 },
   mute: {
     minHeight: 44,
     paddingHorizontal: 14,

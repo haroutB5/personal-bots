@@ -16,7 +16,10 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { isChatArchived } from "@hbots/personal-client/bots/chatState";
-import { isThreadLive } from "@hbots/personal-client/bots/botSummaries";
+import {
+  isThreadLive,
+  isThreadWorkingInBackground,
+} from "@hbots/personal-client/bots/botSummaries";
 import { formatRelativeTime } from "@hbots/personal-client/bots/relativeTime";
 import { conversationChatTitle } from "@hbots/personal-client/feed/chatNames";
 import {
@@ -311,7 +314,7 @@ export function ChatsListScreen({
                 : item.link.newestMessage.text;
             const tagLine = chatRowTagLine(
               goalTags.get(item.link.threadId),
-              isThreadLive(item.shell),
+              isThreadLive(item.shell) || isThreadWorkingInBackground(item.shell),
               goalTagsComplete,
             );
             return (

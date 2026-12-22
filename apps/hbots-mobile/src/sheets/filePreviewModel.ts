@@ -8,7 +8,12 @@ export type FilePreviewState =
   | { readonly _tag: "Loading" }
   | { readonly _tag: "Text"; readonly text: string }
   | { readonly _tag: "Image"; readonly url: string }
-  | { readonly _tag: "Video"; readonly url: string }
+  | {
+      readonly _tag: "Video";
+      readonly url: string;
+      readonly streamMode?: "direct" | "hls";
+      readonly sizeBytes?: number | null;
+    }
   | { readonly _tag: "TooLarge" }
   | { readonly _tag: "VideoTooLarge" }
   | { readonly _tag: "Unsupported" }
@@ -42,7 +47,7 @@ export type FileTextRead =
 export type ImageSizeRead =
   | { readonly _tag: "Pending" }
   | { readonly _tag: "Ready" }
-  | { readonly _tag: "TooLarge" }
+  | { readonly _tag: "TooLarge"; readonly bytes?: number | null }
   | { readonly _tag: "Failed" };
 
 /** The one source a preview draws from, chosen from the path's route. */
@@ -66,9 +71,40 @@ export const FILE_PREVIEW_TOO_LARGE_TEXT = "This file is too large to preview on
 /** The largest image the phone decodes inline or in the preview sheet. */
 export const IMAGE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 
-/** The largest video the phone streams. Seeking reads by range, so memory is not the limit; a
- * file past this is a long download over mobile data, which the computer handles better. */
+/** The largest video the phone streams directly. Larger videos switch to on-demand 720p HLS. */
 export const VIDEO_PREVIEW_MAX_BYTES = 500 * 1024 * 1024;
+
+export const PERSONAL_VIDEO_HLS_ROUTE_PREFIX = "/api/personal/video-hls";
+
+/**
+ * Rewrites a signed asset URL (`.../api/assets/<token>/<name>`) to the server's
+ * on-demand HLS playlist URL (`.../api/personal/video-hls/<token>/<name>/index.m3u8`).
+ * Returns null if the URL does not match the signed asset route shape.
+ */
+export function videoHlsUrlFromAssetUrl(assetUrl: string): string | null {
+  try {
+    const parsed = new URL(assetUrl);
+    const marker = "/api/assets/";
+    const idx = parsed.pathname.indexOf(marker);
+    if (idx === -1) return null;
+    const prefix = parsed.pathname.slice(0, idx);
+    const tail = parsed.pathname.slice(idx + marker.length);
+    const parts = tail.split("/");
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+    parsed.pathname = `${prefix}${PERSONAL_VIDEO_HLS_ROUTE_PREFIX}/${parts[0]}/${parts[1]}/index.m3u8`;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** Human-readable file size for the streaming badge ("9.6 GB", "640 MB"). */
+export function formatVideoSize(bytes: number): string {
+  const gb = bytes / 1_000_000_000;
+  if (gb >= 1) return `${gb >= 10 ? Math.round(gb) : gb.toFixed(1)} GB`;
+  const mb = bytes / 1_000_000;
+  return `${Math.max(1, Math.round(mb))} MB`;
+}
 
 /** What the sheet says for a video past the cap. */
 export const VIDEO_TOO_LARGE_TEXT =
@@ -242,9 +278,19 @@ export function filePreviewState(input: FilePreviewInput): FilePreviewState {
         case "Pending":
           return { _tag: "Loading" };
         case "Ready":
-          return { _tag: "Video", url: input.source.asset.url };
-        case "TooLarge":
+          return { _tag: "Video", url: input.source.asset.url, streamMode: "direct" };
+        case "TooLarge": {
+          const hlsUrl = videoHlsUrlFromAssetUrl(input.source.asset.url);
+          if (hlsUrl !== null) {
+            return {
+              _tag: "Video",
+              url: hlsUrl,
+              streamMode: "hls",
+              sizeBytes: input.source.size.bytes ?? null,
+            };
+          }
           return { _tag: "VideoTooLarge" };
+        }
         case "Failed":
           return { _tag: "Error", reason: "read-failed" };
         default: {

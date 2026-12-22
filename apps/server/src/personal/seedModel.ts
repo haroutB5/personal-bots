@@ -42,7 +42,7 @@ function withMediumEffort(instance: ServerProvider, slug: string): SeedModel {
 /**
  * The model a seeded bot starts on: the `PERSONAL_SEED_MODEL` override when
  * the provider has it; else the shared safe default (`firstSafeBotModelSlug`
- * in contracts: Opus 5.5 first, the provider's own default next, skipping
+ * in contracts: Opus 5.6, else Opus 5.5, first; the provider's own default next, skipping
  * Fable, Mythos and Astra) at medium effort. Undefined: the provider lists
  * nothing else (never seed onto an expensive model).
  */

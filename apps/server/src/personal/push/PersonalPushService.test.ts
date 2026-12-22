@@ -1,4 +1,3 @@
-// @effect-diagnostics preferSchemaOverJson:off - asserts the stored payload JSON verbatim.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import * as NodeTimersPromises from "node:timers/promises";
@@ -563,21 +562,49 @@ const sessionSet = (
   at: string,
 ): ReadonlyArray<PersonalThreadEvent> => [statusChanged(threadId, status, at)];
 
-const turnCompleted = (threadId: ThreadId, at: string): PersonalThreadEvent => ({
+const turnCompleted = (
+  threadId: ThreadId,
+  at: string,
+  waitingOnBackground?: boolean,
+): PersonalThreadEvent => ({
   _tag: "TurnEnded",
   threadId,
   outcome: { _tag: "Completed" },
   session: sessionView(threadId, "ready", at),
+  ...(waitingOnBackground === true ? { waitingOnBackground: true } : {}),
 });
 
-const runTurn = (threadId: ThreadId, at: string) =>
+const runTurn = (threadId: ThreadId, at: string, waitingOnBackground?: boolean) =>
   Effect.gen(function* () {
     yield* feed(sessionSet(threadId, "running", at));
     yield* feed(sessionSet(threadId, "ready", at));
-    yield* feed(turnCompleted(threadId, at));
+    yield* feed(turnCompleted(threadId, at, waitingOnBackground));
     const push = yield* PersonalPushService.PersonalPushService;
     yield* push.drain;
   });
+
+it.effect(
+  "holds back chat-reply push while awaited background work is still running, then notifies on final reply",
+  () => {
+    const harness: Harness = { sent: [], status: 201 };
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-09-18T09:00:00Z"));
+      yield* seedBot;
+      yield* linkThread(CHAT);
+      yield* subscribeWeb(subscription("https://web.push.apple.com/device-1"));
+
+      // Intermediate turn that settled with detached background commands still running.
+      yield* runTurn(CHAT, "2026-09-18T09:00:00.000Z", true);
+      expect(yield* outbox).toEqual([]);
+
+      // Follow-up wake turn finishes with no remaining working background tasks -> notifies once.
+      yield* runTurn(CHAT, "2026-09-18T09:05:00.000Z", false);
+      const rows = yield* outbox;
+      expect(rows.length).toBe(1);
+      expect(rows[0]!.eventId).toBe(`chat-reply:${CHAT}:2026-09-18T09:05:00.000Z`);
+    }).pipe(Effect.provide(makeLayer(harness)));
+  },
+);
 
 it.effect("a bot ending its turn in a chat notifies once while the user is away", () => {
   const harness: Harness = { sent: [], status: 201 };
@@ -2689,8 +2716,9 @@ it.effect(
       expect(keyLines[0]).toContain('"slot":"shared"');
       expect(lines.join("\n")).not.toContain("BEGIN PRIVATE KEY");
     }).pipe(
-      Effect.provide(phoneLayer(calls)),
-      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+      Effect.provide(
+        Layer.mergeAll(phoneLayer(calls), Logger.layer([logger], { mergeWithExisting: false })),
+      ),
     );
   },
 );
@@ -2768,6 +2796,7 @@ it.effect("a real FCM request on the wire carries ids only, never the notificati
   Effect.gen(function* () {
     const stub = yield* startFcmStub;
     const viaStub: FcmSender.FcmFetch = (url, init) =>
+      // oxlint-disable-next-line effecttsgo/global-fetch -- test harness redirects FCM HTTP calls to local loopback stub.
       fetch(`${stub.origin}${new URL(url).pathname}`, init);
     const layer = makeLayer({ sent: [], status: 201 }, undefined, FcmSender.fcmHttpWith(viaStub));
     yield* Effect.gen(function* () {

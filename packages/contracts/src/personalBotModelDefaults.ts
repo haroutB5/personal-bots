@@ -14,8 +14,13 @@ import type { ServerProvider, ServerProviderModel } from "./server.ts";
  */
 export const isExpensiveDefaultModel = (slug: string): boolean => /fable|mythos|astra/i.test(slug);
 
-/** The default a new bot gets on Claude, at medium effort, when the provider lists it. */
-export const PREFERRED_BOT_MODEL = "claude-opus-5-5";
+/**
+ * The defaults a new bot gets on Claude, at medium effort, in order: the first
+ * one the provider lists. Opus 5.5 stays second for a Claude Code older than
+ * 2.1.354, which does not list Opus 5.6.
+ */
+export const PREFERRED_BOT_MODELS: ReadonlyArray<string> = ["claude-opus-5-6", "claude-opus-5-5"];
+export const PREFERRED_BOT_MODEL = PREFERRED_BOT_MODELS[0]!;
 
 /** The catalogue minus the auto-pick set, in the provider's own order. */
 const affordableModels = (
@@ -32,8 +37,8 @@ const firstAffordable = (
 };
 
 /**
- * The model a bot starts on when nobody picked one: Opus 5.5 when the
- * provider has it; else the provider's own default when that is not Fable,
+ * The model a bot starts on when nobody picked one: Opus 5.6 (else Opus 5.5)
+ * when the provider has it; else the provider's own default when that is not Fable,
  * Mythos or Astra; else - the provider recommends one we never auto-pick,
  * like Codex's Astra - its first current model. "" when the provider names no
  * default at all (OpenCode lists hundreds of models from many sub-providers,
@@ -44,7 +49,10 @@ export function safeDefaultBotModelSlug(
   instance: Pick<ServerProvider, "models"> | undefined,
 ): string {
   const models = instance?.models ?? [];
-  if (models.some((model) => model.slug === PREFERRED_BOT_MODEL)) return PREFERRED_BOT_MODEL;
+  const preferred = PREFERRED_BOT_MODELS.find((slug) =>
+    models.some((model) => model.slug === slug),
+  );
+  if (preferred !== undefined) return preferred;
   const named = models.find((model) => model.isDefault === true);
   if (named === undefined) return "";
   if (!isExpensiveDefaultModel(named.slug)) return named.slug;

@@ -132,7 +132,7 @@ function useFileText(url: string | null): FileTextRead {
 
 type ImageSizeState =
   | { readonly url: string; readonly status: "ready" }
-  | { readonly url: string; readonly status: "too-large" }
+  | { readonly url: string; readonly status: "too-large"; readonly bytes: number | null }
   | { readonly url: string; readonly status: "failed" };
 
 /**
@@ -156,12 +156,25 @@ function useDeclaredSize(
     fetch(url, { method: "HEAD", signal: controller.signal, cache: "no-store" })
       .then((response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const verdict = imageSizeVerdict(response.headers.get("content-length"), maxBytes);
-        if (verdict !== "unknown") return verdict;
+        const contentLength = response.headers.get("content-length");
+        const verdict = imageSizeVerdict(contentLength, maxBytes);
+        if (verdict === "too-large") {
+          const parsed = contentLength === null ? Number.NaN : Number(contentLength);
+          return {
+            status: "too-large" as const,
+            bytes: Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null,
+          };
+        }
+        if (verdict === "ready") return { status: "ready" as const };
         throw new Error("No declared size");
       })
-      .then((status) => {
-        if (active) setState({ url, status });
+      .then((result) => {
+        if (!active) return;
+        setState(
+          result.status === "too-large"
+            ? { url, status: "too-large", bytes: result.bytes }
+            : { url, status: result.status },
+        );
       })
       .catch(() => {
         if (active) setState({ url, status: mode === "lenient" ? "ready" : "failed" });
@@ -179,7 +192,7 @@ function useDeclaredSize(
     case "ready":
       return { _tag: "Ready" };
     case "too-large":
-      return { _tag: "TooLarge" };
+      return { _tag: "TooLarge", bytes: state.bytes };
     case "failed":
       return { _tag: "Failed" };
   }
@@ -283,6 +296,8 @@ export function FilePreviewSheet({
             url={preview.url}
             name={name}
             maxHeight={boxHeight}
+            hls={preview.streamMode === "hls"}
+            sizeBytes={preview.sizeBytes ?? null}
             onRetry={retry}
           />
         );

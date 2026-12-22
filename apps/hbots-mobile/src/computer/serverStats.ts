@@ -209,6 +209,64 @@ export interface ServerLinePart {
   readonly busy: boolean;
 }
 
+const clampPct = (value: number) => Math.min(100, Math.max(0, Math.round(value)));
+
+/**
+ * "Laptop · CPU 2% · RAM 6/31 GB · Disk 223 GB free": matches `serverStatParts`
+ * so both machine lines read identically. Falls back to `RAM N%` only if an
+ * older server omits the GB figures.
+ */
+export function laptopStatParts(summary: PhoneSystemSummary | null): ReadonlyArray<ServerLinePart> {
+  if (summary === null) return [];
+  const metrics: ServerLinePart[] = [];
+  if (summary.cpuPct !== null) {
+    const pct = clampPct(summary.cpuPct);
+    metrics.push({ key: "cpu", text: `CPU ${pct}%`, busy: pct >= BUSY_PERCENT });
+  }
+  if (summary.memUsedGB !== null && summary.memTotalGB !== null && summary.memTotalGB > 0) {
+    const pct =
+      summary.memUsedPct !== null
+        ? clampPct(summary.memUsedPct)
+        : clampPct((summary.memUsedGB / summary.memTotalGB) * 100);
+    metrics.push({
+      key: "ram",
+      text: `RAM ${Math.round(summary.memUsedGB)}/${Math.round(summary.memTotalGB)} GB`,
+      busy: pct >= BUSY_PERCENT,
+    });
+  } else if (summary.memUsedPct !== null) {
+    const pct = clampPct(summary.memUsedPct);
+    metrics.push({ key: "ram", text: `RAM ${pct}%`, busy: pct >= BUSY_PERCENT });
+  }
+  if (summary.diskFreeGB !== null) {
+    const label = summary.diskLabel ?? "Disk";
+    const low =
+      summary.diskTotalGB !== null &&
+      summary.diskTotalGB > 0 &&
+      summary.diskFreeGB / summary.diskTotalGB < LOW_DISK_SHARE;
+    metrics.push({ key: "disk", text: `${label} ${formatGB(summary.diskFreeGB)} free`, busy: low });
+  }
+  if (metrics.length === 0) return [];
+  return [{ key: "label", text: "Laptop", busy: false }, ...metrics];
+}
+
+/** The laptop line in words, for screen readers. Null when the line is empty. */
+export function laptopAriaLabel(summary: PhoneSystemSummary | null): string | null {
+  if (summary === null) return null;
+  const stats: string[] = [];
+  if (summary.cpuPct !== null) stats.push(`CPU ${clampPct(summary.cpuPct)} percent`);
+  if (summary.memUsedGB !== null && summary.memTotalGB !== null && summary.memTotalGB > 0) {
+    stats.push(
+      `memory ${Math.round(summary.memUsedGB)} of ${Math.round(summary.memTotalGB)} GB used`,
+    );
+  } else if (summary.memUsedPct !== null) {
+    stats.push(`memory ${clampPct(summary.memUsedPct)} percent used`);
+  }
+  if (summary.diskFreeGB !== null) {
+    stats.push(`${summary.diskLabel ?? "disk"} ${formatGB(summary.diskFreeGB)} free`);
+  }
+  return stats.length === 0 ? null : `Laptop: ${stats.join(", ")}.`;
+}
+
 /**
  * "Server · CPU 12% · RAM 5/15 GB · Disk 238 GB free". Nothing while the link
  * is starting or the server is not reporting. A disk `df` could not read is left out.

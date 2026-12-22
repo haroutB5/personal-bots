@@ -17,7 +17,10 @@ import {
   botActiveModelShortLabel,
   fallbackNoteLabel,
 } from "@hbots/personal-client/bots/botModelLabel";
-import { isThreadLive } from "@hbots/personal-client/bots/botSummaries";
+import {
+  isThreadLive,
+  isThreadWorkingInBackground,
+} from "@hbots/personal-client/bots/botSummaries";
 import { bulkResultNotice, type ChatSection } from "@hbots/personal-client/bots/chatSelection";
 import { isChatArchived, isChatPinned } from "@hbots/personal-client/bots/chatState";
 import type { BulkChatOptions } from "@hbots/personal-client/bots/bulkChatActions";
@@ -204,7 +207,7 @@ export function BotThreadsScreen({
     const outcome = await actions.deleteChat(
       row.link.threadId,
       row.shell.title,
-      isThreadLive(row.shell),
+      isThreadLive(row.shell) || isThreadWorkingInBackground(row.shell),
     );
     if (outcome.status === "failed") setActionError(outcome.message);
     else if (outcome.status === "done") setActionError(null);

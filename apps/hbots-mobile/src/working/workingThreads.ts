@@ -1,4 +1,8 @@
-import { isThreadLive, threadNeedsAttention } from "@hbots/personal-client/bots/botSummaries";
+import {
+  isThreadLive,
+  isThreadWorkingInBackground,
+  threadNeedsAttention,
+} from "@hbots/personal-client/bots/botSummaries";
 import type { EnvironmentThreadShell } from "@hbots/personal-client/bots/threadShell";
 
 export interface WorkingBotRecord {
@@ -45,7 +49,13 @@ export function workingThreads(input: {
   for (const link of input.links) {
     const botName = nameByBot.get(link.botId);
     const shell = shellById.get(link.threadId);
-    if (botName === undefined || shell === undefined || !isThreadLive(shell)) continue;
+    if (
+      botName === undefined ||
+      shell === undefined ||
+      (!isThreadLive(shell) && !isThreadWorkingInBackground(shell))
+    ) {
+      continue;
+    }
     found.push({
       threadId: link.threadId,
       botId: link.botId,

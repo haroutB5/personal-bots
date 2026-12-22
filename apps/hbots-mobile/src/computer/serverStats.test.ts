@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   NO_MACHINE_EXTRAS,
+  laptopAriaLabel,
+  laptopStatParts,
   laptopSummary,
   parseMachineExtras,
   parsePhoneSystemSummary,
@@ -37,6 +39,47 @@ const ALL_UP = {
 
 const text = (parts: ReadonlyArray<{ text: string }>) => parts.map((p) => p.text).join(" · ");
 const line = (apps: ServerApps | null) => text(serverAppsParts(apps));
+
+describe("the laptop line", () => {
+  it("matches the server line format with RAM in GB", () => {
+    const summary = parsePhoneSystemSummary({
+      cpuPct: 2,
+      memUsedGB: 5.7,
+      memTotalGB: 31.2,
+      memUsedPct: 18,
+      diskFreeGB: 223,
+      diskTotalGB: 475,
+    });
+    expect(text(laptopStatParts(summary))).toBe("Laptop · CPU 2% · RAM 6/31 GB · Disk 223 GB free");
+    expect(laptopAriaLabel(summary)).toBe(
+      "Laptop: CPU 2 percent, memory 6 of 31 GB used, disk 223 GB free.",
+    );
+  });
+
+  it("inks busy CPU, RAM and low disk amber", () => {
+    const summary = parsePhoneSystemSummary({
+      cpuPct: 92,
+      memUsedGB: 29,
+      memTotalGB: 31,
+      memUsedPct: 94,
+      diskFreeGB: 10,
+      diskTotalGB: 475,
+    });
+    expect(
+      laptopStatParts(summary)
+        .filter((p) => p.busy)
+        .map((p) => p.key),
+    ).toEqual(["cpu", "ram", "disk"]);
+  });
+
+  it("falls back to RAM percentage if GB fields are missing and hides when empty", () => {
+    const older = parsePhoneSystemSummary({ cpuPct: 4, memUsedPct: 40 });
+    expect(text(laptopStatParts(older))).toBe("Laptop · CPU 4% · RAM 40%");
+    expect(laptopAriaLabel(older)).toBe("Laptop: CPU 4 percent, memory 40 percent used.");
+    expect(laptopStatParts(null)).toEqual([]);
+    expect(laptopAriaLabel(null)).toBeNull();
+  });
+});
 
 describe("the server line", () => {
   it("reads 'Server · CPU 12% · RAM 5/15 GB · Disk 238 GB free'", () => {

@@ -24,6 +24,7 @@ import {
   personalRoutineHookRouteLayer,
 } from "../routines/hookRoutes.ts";
 import { personalExternalMcpProxyRouteLayer } from "../externalMcp/proxyRoute.ts";
+import { personalVideoHlsRouteLayer } from "../videoHls/videoHlsRoute.ts";
 
 /**
  * Every HTTP route the personal layer owns, in one registration. The shared
@@ -67,5 +68,7 @@ export const personalHttpRoutesLayer = Layer.mergeAll(
   personalRoutineHookMethodRouteLayer,
   // Sensitive-site-guarded and secret-redacting Streamable HTTP proxy for external MCP servers.
   personalExternalMcpProxyRouteLayer,
+  // Signed-asset-token-gated on-demand 720p HLS streaming for large videos (> 500 MB).
+  personalVideoHlsRouteLayer,
   PersonalBrowserHost.layer,
 );

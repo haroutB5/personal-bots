@@ -109,4 +109,27 @@ describe("workingThreads", () => {
       "ask:waiting",
     ]);
   });
+
+  it("includes an idle-session chat with backgroundLiveness=working and ignores monitoring", () => {
+    const found = workingThreads({
+      bots,
+      links: [
+        { botId: "b1", threadId: "bg-work" },
+        { botId: "b2", threadId: "bg-mon" },
+      ],
+      shells: [
+        { ...shell("bg-work", "idle", "Disk cleanup"), backgroundLiveness: "working" },
+        { ...shell("bg-mon", "idle", "Dev server"), backgroundLiveness: "monitoring" },
+      ],
+    });
+    expect(found).toEqual([
+      {
+        threadId: "bg-work",
+        botId: "b1",
+        botName: "Juno",
+        title: "Disk cleanup",
+        state: "working",
+      },
+    ]);
+  });
 });

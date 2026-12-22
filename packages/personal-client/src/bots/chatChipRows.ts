@@ -2,7 +2,12 @@ import type { EnvironmentThreadShell } from "./threadShell.ts";
 import { PERSONAL_TASK_TERMINAL_STATUSES } from "@t3tools/contracts";
 import type { PersonalBotThread, PersonalTask } from "@t3tools/contracts";
 
-import { isThreadLive, isThreadRateLimited, threadNeedsAttention } from "./botSummaries.ts";
+import {
+  isThreadLive,
+  isThreadRateLimited,
+  isThreadWorkingInBackground,
+  threadNeedsAttention,
+} from "./botSummaries.ts";
 import { botThreadRows, type BotThreadRow } from "../feed/botThreadRows.ts";
 import { isChatPinned } from "./chatState.ts";
 import { conversationChatTitle } from "../feed/chatNames.ts";
@@ -90,7 +95,7 @@ export function chatChipState(input: {
 }): ChatChipState {
   if (threadNeedsAttention(input.shell)) return "needs_you";
   if (isThreadRateLimited(input.shell)) return "rate_limited";
-  if (isThreadLive(input.shell)) return "working";
+  if (isThreadLive(input.shell) || isThreadWorkingInBackground(input.shell)) return "working";
   if (input.waiting) return "waiting";
   if (input.unread) return "unread";
   return "idle";
@@ -107,7 +112,11 @@ export function stateWords(
     case "rate_limited":
       return "rate limited";
     case "working":
-      return isTurnThinking(shell) ? "thinking" : "working";
+      return !isThreadLive(shell) && isThreadWorkingInBackground(shell)
+        ? "working in background"
+        : isTurnThinking(shell)
+          ? "thinking"
+          : "working";
     case "waiting": {
       const text = waitingLabel ?? "Waiting on a task";
       return text.charAt(0).toLowerCase() + text.slice(1);

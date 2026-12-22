@@ -227,12 +227,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           executablePath,
           cliVersion,
           cachePath: modelDiscoveryCachePath,
+          env: claudeEnvironment,
         });
         yield* Ref.set(discoveredModelSlugs, slugs);
         return yield* modelCatalog;
       },
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
     // The SDK's user source is the host's home, not a custom one; same rule as the adapter.
     const customHome =
