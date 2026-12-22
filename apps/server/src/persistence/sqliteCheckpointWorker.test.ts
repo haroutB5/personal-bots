@@ -1,6 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off
-// @effect-diagnostics globalTimers:off -- plain worker-thread tests, no Effect runtime involved
-// @effect-diagnostics globalDate:off -- the same: these tests drive real threads and a real clock
+// oxlint-disable effecttsgo/node-builtin-import -- plain worker-thread tests that drive real files and child processes, no Effect runtime involved
+// oxlint-disable effecttsgo/global-timers -- plain worker-thread tests, no Effect runtime involved
+// oxlint-disable effecttsgo/global-date -- the same: these tests drive real threads and a real clock
 import * as NodeSqlite from "node:sqlite";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -241,8 +241,10 @@ it("survives a second process opening the database while it writes and checkpoin
     let readWrite = 0;
     // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- a 60 s real-process sampling window, not an elapsed-time assertion
     const deadline = Date.now() + 60_000;
+    // A busy PC starts fewer children in 60 s, so the window also stays open until
+    // the run has seen as many opens and samples as the assertions below ask for.
     // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- the loop stops on the same 60 s window
-    for (let i = 1; Date.now() < deadline; i++) {
+    for (let i = 1; Date.now() < deadline || children <= 100 || samples.length <= 400; i++) {
       put.run();
       if (i % 20 === 0) {
         const writes = children % 2 === 0;
