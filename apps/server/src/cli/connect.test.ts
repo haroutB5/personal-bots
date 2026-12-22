@@ -29,6 +29,7 @@ import {
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
 import { acquireRelayClientForLink, type CloudCliStatus, formatCloudStatus } from "./connect.ts";
+import { resolveHostCliCommand } from "./invocation.ts";
 
 const managedExecutable = {
   status: "available",
@@ -174,6 +175,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         );
 
         return {
+          baseDir,
           requests,
           warnings,
           logs,
@@ -243,11 +245,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
 
     it.effect("asks a running server to stop its tunnel", () =>
       Effect.gen(function* () {
-        const { requests, printed, warnings } = yield* runConnect(process.pid);
+        const { baseDir, requests, printed, warnings } = yield* runConnect(process.pid);
 
         assert.deepEqual(requests, ["POST /api/connect/unlink"]);
         assert.include(printed, "T3 Connect is disabled locally.");
         assert.notInclude(warnings.join("\n"), "cloudflared process");
+        const { command } = yield* resolveHostCliCommand("connect login", ["--base-dir", baseDir]);
+        assert.include(warnings.join("\n"), command);
       }),
     );
   },

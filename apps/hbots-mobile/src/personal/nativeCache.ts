@@ -163,27 +163,46 @@ export async function readCachedThread(
 export async function writeCachedThread(
   environmentId: string,
   snapshot: ThreadSnapshot,
-): Promise<void> {
-  if (sealed) return;
+  options?: { readonly keepOlderCopy?: boolean },
+): Promise<boolean> {
+  if (sealed) return false;
   const file = threadFile(environmentId, snapshot.projection.thread.id);
   const startedAt = performance.now();
   const text = JSON.stringify(compactSnapshotForCache(snapshot));
   const bytes = utf8Bytes(text, MAX_CACHED_THREAD_BYTES);
   if (bytes > MAX_CACHED_THREAD_BYTES) {
     // Too big to read back safely: drop the older copy too, so no stale one is shown later.
-    if (file.exists) file.delete();
-    return;
+    if (file.exists && options?.keepOlderCopy !== true) file.delete();
+    return false;
   }
   const handedOffAt = performance.now();
   await writeEncryptedText(file.uri, text);
   // A sign-out that ran while the native side was writing already deleted the folder.
   if (sealed) {
     removeCacheRoot();
-    return;
+    return false;
   }
   console.info(
     noteCacheWrite({ ms: performance.now() - startedAt, jsMs: handedOffAt - startedAt, bytes }),
   );
+  return true;
+}
+
+/** Saves a thread nobody has open. Never replaces a copy at the same or a later sequence. */
+export async function writeCachedThreadIfNewer(
+  environmentId: string,
+  snapshot: ThreadSnapshot,
+  wanted: () => boolean,
+): Promise<boolean> {
+  if (!wanted()) return false;
+  const stored = await readCachedThread(environmentId, snapshot.projection.thread.id);
+  if (
+    !wanted() ||
+    (Option.isSome(stored) && stored.value.snapshotSequence >= snapshot.snapshotSequence)
+  ) {
+    return false;
+  }
+  return writeCachedThread(environmentId, snapshot, { keepOlderCopy: true });
 }
 
 /**
@@ -206,6 +225,11 @@ export function createNativeEnvironmentCache(
     saveThread: (environmentId, snapshot) =>
       Effect.tryPromise({
         try: () => writeCachedThread(environmentId, snapshot),
+        catch: (cause) => persistenceError("save-thread", cause),
+      }).pipe(Effect.asVoid),
+    saveThreadIfNewer: (environmentId, snapshot, wanted) =>
+      Effect.tryPromise({
+        try: () => writeCachedThreadIfNewer(environmentId, snapshot, wanted),
         catch: (cause) => persistenceError("save-thread", cause),
       }),
     removeThread: (environmentId, threadId) =>

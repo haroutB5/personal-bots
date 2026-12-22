@@ -8,12 +8,15 @@
  * schema is always up to date before the application starts.
  */
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Migrator from "effect/sql/Migrator";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as Option from "effect/Option";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 import {
@@ -719,6 +722,104 @@ const migrationEntries = [
     "HomeWidgetInlineWorkOutput",
     () => import("./Migrations/149_HomeWidgetInlineWorkOutput.ts"),
   ],
+  // Upstream 150_ActiveThreadGroupIndex, renumbered (see upstreamMigrationIds.ts).
+  [226, "ActiveThreadGroupIndex", () => import("./Migrations/150_ActiveThreadGroupIndex.ts")],
+  // Upstream 151_WebhookTaskDueIndex, renumbered (see upstreamMigrationIds.ts).
+  [227, "WebhookTaskDueIndex", () => import("./Migrations/151_WebhookTaskDueIndex.ts")],
+  // Upstream 152_GuestShareLookupIndex, renumbered (see upstreamMigrationIds.ts).
+  [228, "GuestShareLookupIndex", () => import("./Migrations/152_GuestShareLookupIndex.ts")],
+  // Upstream 153_RunUpdatedEventIndex, renumbered (see upstreamMigrationIds.ts).
+  [229, "RunUpdatedEventIndex", () => import("./Migrations/153_RunUpdatedEventIndex.ts")],
+  // Upstream 154_WorkflowRunsByWorkflowIndex, renumbered (see upstreamMigrationIds.ts).
+  [
+    230,
+    "WorkflowRunsByWorkflowIndex",
+    () => import("./Migrations/154_WorkflowRunsByWorkflowIndex.ts"),
+  ],
+  // Upstream 155_WorkflowExpiryIndexes, renumbered (see upstreamMigrationIds.ts).
+  [231, "WorkflowExpiryIndexes", () => import("./Migrations/155_WorkflowExpiryIndexes.ts")],
+  // Upstream 156_WorkflowRunningStepIndex, renumbered (see upstreamMigrationIds.ts).
+  [232, "WorkflowRunningStepIndex", () => import("./Migrations/156_WorkflowRunningStepIndex.ts")],
+  // Upstream 157_FreshContextRunIndex, renumbered (see upstreamMigrationIds.ts).
+  [233, "FreshContextRunIndex", () => import("./Migrations/157_FreshContextRunIndex.ts")],
+  // Upstream 158_WorkflowRunsParentWaitIndex, renumbered (see upstreamMigrationIds.ts).
+  [
+    234,
+    "WorkflowRunsParentWaitIndex",
+    () => import("./Migrations/158_WorkflowRunsParentWaitIndex.ts"),
+  ],
+  // Upstream 159_LiveRunForkIndex, renumbered (see upstreamMigrationIds.ts).
+  [235, "LiveRunForkIndex", () => import("./Migrations/159_LiveRunForkIndex.ts")],
+  // Upstream 160_ProjectSettledThreadsIndex, renumbered (see upstreamMigrationIds.ts).
+  [
+    236,
+    "ProjectSettledThreadsIndex",
+    () => import("./Migrations/160_ProjectSettledThreadsIndex.ts"),
+  ],
+  // Upstream 161_TimelineHistoryReadIndexes, renumbered (see upstreamMigrationIds.ts).
+  [
+    237,
+    "TimelineHistoryReadIndexes",
+    () => import("./Migrations/161_TimelineHistoryReadIndexes.ts"),
+  ],
+  // Upstream 162_LegacyCommandReceiptsIndex, renumbered (see upstreamMigrationIds.ts).
+  [
+    238,
+    "LegacyCommandReceiptsIndex",
+    () => import("./Migrations/162_LegacyCommandReceiptsIndex.ts"),
+  ],
+  // Upstream 163_ThreadMessageCjkSearch, renumbered (see upstreamMigrationIds.ts).
+  [239, "ThreadMessageCjkSearch", () => import("./Migrations/163_ThreadMessageCjkSearch.ts")],
+  // Upstream 164_ProviderThreadNativeIdIndex, renumbered (see upstreamMigrationIds.ts).
+  [
+    240,
+    "ProviderThreadNativeIdIndex",
+    () => import("./Migrations/164_ProviderThreadNativeIdIndex.ts"),
+  ],
+  // Upstream 165_ProviderTurnUsageIndex, renumbered (see upstreamMigrationIds.ts).
+  [241, "ProviderTurnUsageIndex", () => import("./Migrations/165_ProviderTurnUsageIndex.ts")],
+  // Upstream 166_PendingMergeBackTransferIndex, renumbered (see upstreamMigrationIds.ts).
+  [
+    242,
+    "PendingMergeBackTransferIndex",
+    () => import("./Migrations/166_PendingMergeBackTransferIndex.ts"),
+  ],
+  // Upstream 167_RemoteDelegatedTaskIndex, renumbered (see upstreamMigrationIds.ts).
+  [243, "RemoteDelegatedTaskIndex", () => import("./Migrations/167_RemoteDelegatedTaskIndex.ts")],
+  // Upstream 168_TurnPlanningIndexes, renumbered (see upstreamMigrationIds.ts).
+  [244, "TurnPlanningIndexes", () => import("./Migrations/168_TurnPlanningIndexes.ts")],
+  // Upstream 169_LiveWindowReadIndexes, renumbered (see upstreamMigrationIds.ts).
+  [245, "LiveWindowReadIndexes", () => import("./Migrations/169_LiveWindowReadIndexes.ts")],
+  // Upstream 170_TaskFolderBaseBranch, renumbered (see upstreamMigrationIds.ts).
+  [246, "TaskFolderBaseBranch", () => import("./Migrations/170_TaskFolderBaseBranch.ts")],
+  // Upstream 171_DeletedThreadWorktreeIndex, renumbered (see upstreamMigrationIds.ts).
+  [
+    247,
+    "DeletedThreadWorktreeIndex",
+    () => import("./Migrations/171_DeletedThreadWorktreeIndex.ts"),
+  ],
+  // Upstream 172_PullRequestWatchCandidateIndex, renumbered (see upstreamMigrationIds.ts).
+  [
+    248,
+    "PullRequestWatchCandidateIndex",
+    () => import("./Migrations/172_PullRequestWatchCandidateIndex.ts"),
+  ],
+  // Upstream 173_RemoteResultIndex, renumbered (see upstreamMigrationIds.ts).
+  [249, "RemoteResultIndex", () => import("./Migrations/173_RemoteResultIndex.ts")],
+  // Upstream 174_DeletedThreadIndex, renumbered (see upstreamMigrationIds.ts).
+  [250, "DeletedThreadIndex", () => import("./Migrations/174_DeletedThreadIndex.ts")],
+  // Upstream 175_RunProviderInstanceIndex, renumbered (see upstreamMigrationIds.ts).
+  [251, "RunProviderInstanceIndex", () => import("./Migrations/175_RunProviderInstanceIndex.ts")],
+  // Upstream 176_WorkflowStepThreadIndexes, renumbered (see upstreamMigrationIds.ts).
+  [252, "WorkflowStepThreadIndexes", () => import("./Migrations/176_WorkflowStepThreadIndexes.ts")],
+  // Upstream 177_ProviderAutoUpdateReleases, renumbered (see upstreamMigrationIds.ts).
+  [
+    253,
+    "ProviderAutoUpdateReleases",
+    () => import("./Migrations/177_ProviderAutoUpdateReleases.ts"),
+  ],
+  // Upstream 178_ScheduledTaskCreatedFrom, renumbered (see upstreamMigrationIds.ts).
+  [254, "ScheduledTaskCreatedFrom", () => import("./Migrations/178_ScheduledTaskCreatedFrom.ts")],
   // Ids are contiguous. The migrator runs only ids above the latest applied
   // one, so every new migration (ours or upstream's) takes the next free id;
   // never deploy a gap. Upstream migrations keep their file name and are
@@ -727,14 +828,75 @@ const migrationEntries = [
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
 
-// Each of these scans or rewrites every turn item, event, or message: 139 took 38s on a 10 GB
-// database while the rest took milliseconds. Startup screens warn before these, so tag new ones.
+// Startup screens warn before steps that scan or rewrite every turn item, event, or message.
 // hbots ids: upstream's list (60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99,
-// 130, 133, 134, 139, 149) mapped through UPSTREAM_MIGRATION_IDS.
+// 130, 133, 134, 139, 149, 153, 161, 163, 165, 168) mapped through UPSTREAM_MIGRATION_IDS.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   120, 122, 123, 125, 127, 128, 131, 132, 149, 150, 153, 154, 156, 167, 171, 174, 175, 178, 208,
-  210, 215, 225,
+  210, 215, 225, 229, 237, 239, 241, 244,
 ]);
+
+// The newest migration that can outlast the fixed 30-minute deadline of older service launchers on
+// a large database. Under one, a remote update refuses a large database with it pending. Move this
+// to a newer migration that rebuilds indexes over every turn item, event, or message.
+// hbots id of upstream 139_TurnItemFoldPlanningIndexes.
+export const LATEST_DEADLINE_BREAKING_MIGRATION_ID = 215;
+
+// Node accounts for the process's cgroup limit. Leave room for the WAL and other allocations.
+export const migrationPrefetchBytes = (availableBytes: number) => Math.floor(availableBytes * 0.75);
+
+// SQLite skips overflow pages during index builds, defeating filesystem read-ahead.
+// Closing another descriptor here would drop SQLite's POSIX locks. Only a child opens the file.
+const migrationPrefetch = Effect.fn("migrationPrefetch")(
+  function* () {
+    const platform = yield* HostProcess.Platform;
+    if (platform !== "darwin" && platform !== "linux") return;
+    const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+    if (Option.isNone(spawner)) return;
+    const sql = yield* SqlClient.SqlClient;
+    const [db] = yield* sql<{ file: string; bytes: number }>`
+      SELECT file, page_count * page_size AS bytes
+      FROM pragma_database_list, pragma_page_count, pragma_page_size
+      WHERE name = 'main'
+    `;
+    const MiB = 1024 * 1024;
+    if (!db?.file || db.bytes < 128 * MiB) return;
+    const readCommand = (skip: number, count: number) =>
+      ChildProcess.make(
+        "/bin/dd",
+        [`if=${db.file}`, "of=/dev/null", `bs=${MiB}`, `skip=${skip}`, `count=${count}`],
+        {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+          ...(platform === "linux" ? { forceKillAfter: "2 seconds" } : {}),
+        },
+      );
+
+    if (platform === "darwin") {
+      const totalMemory = yield* HostProcess.TotalMemoryBytes;
+      yield* spawner.value.spawn(readCommand(0, Math.floor(totalMemory() / 2 / MiB)));
+      return;
+    }
+
+    const available = yield* HostProcess.AvailableMemoryBytes;
+    const count = Math.min(
+      Math.ceil(db.bytes / (4 * MiB)),
+      Math.floor(migrationPrefetchBytes(available()) / (4 * MiB)),
+    );
+    if (count < 1) return;
+    // exitCode scopes each child to its read so a failure stops the other readers before migrations run.
+    const read = Effect.fn("Migrations.readRange")(function* (skip: number) {
+      const code = yield* spawner.value.exitCode(readCommand(skip, count));
+      if (code !== 0) return yield* Effect.fail(code);
+    });
+    return Effect.forEach([0, count, 2 * count, 3 * count], read, {
+      concurrency: "unbounded",
+      discard: true,
+    }).pipe(Effect.ignore);
+  },
+  Effect.catch(() => Effect.undefined),
+);
 
 const makeMigrationLoader = (throughId?: number): Migrator.Loader<never> =>
   Effect.succeed(
@@ -881,11 +1043,15 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
   yield* Effect.gen(function* () {
+    const prefetch =
+      latestRecordedId > 0 && pending.some(([id]) => id === 215 || id === 225 || id === 229) // upstream 139, 149, 153
+        ? yield* migrationPrefetch()
+        : undefined;
     for (const [index, [id, name]] of pending.entries()) {
       const step = {
         current: index + 1,
         total: pending.length,
-        ...(LONG_MIGRATION_IDS.has(id) ? { long: true } : {}),
+        ...(LONG_MIGRATION_IDS.has(id) || (index === 0 && prefetch) ? { long: true } : {}),
       };
       if (Option.isSome(progress)) {
         yield* Ref.set(progress.value.current, step);
@@ -898,9 +1064,11 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
           }),
         );
       }
+      if (index === 0 && prefetch) yield* prefetch;
       executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
     }
   }).pipe(
+    Effect.scoped,
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);

@@ -65,12 +65,19 @@ const PAGE_SIZE = 50;
 // each delete to a handful of rows and yield, so no statement stalls the loop.
 const DELETE_BATCH_SIZE = 5;
 const REFERENCE_SCAN_WINDOW = 1000;
+const HEAD_SCAN_STREAMS = 500;
 // A pass records the last page it finished, so a restart resumes there instead of
 // rescanning the event store. The rows are cleared when a pass drains.
+// Events are walked newest first, so their cursor only holds for the boundary it started from.
+const COMPACTION_EVENTS_BEFORE = "event-log-compaction-events-before";
+const COMPACTION_EVENTS_THROUGH = "event-log-compaction-events-through";
+// The oldest-first cursor releases up to 1.68.11 wrote. Never read, only cleared.
 const COMPACTION_EVENTS_CURSOR = "event-log-compaction-events-cursor";
 const COMPACTION_LEGACY_EVENTS_CURSOR = "event-log-compaction-legacy-events-cursor";
 const COMPACTION_RECEIPTS_CURSOR = "event-log-compaction-receipts-cursor";
 const COMPACTION_CURSORS = [
+  COMPACTION_EVENTS_BEFORE,
+  COMPACTION_EVENTS_THROUGH,
   COMPACTION_EVENTS_CURSOR,
   COMPACTION_LEGACY_EVENTS_CURSOR,
   COMPACTION_RECEIPTS_CURSOR,
@@ -160,7 +167,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       const read = (name: string) =>
         rows.find((row) => row.projection_name === name)?.last_sequence ?? 0;
       return {
-        events: read(COMPACTION_EVENTS_CURSOR),
+        eventsBefore: read(COMPACTION_EVENTS_BEFORE),
+        eventsThrough: read(COMPACTION_EVENTS_THROUGH),
         legacyEvents: read(COMPACTION_LEGACY_EVENTS_CURSOR),
         receipts: read(COMPACTION_RECEIPTS_CURSOR),
       };
@@ -198,29 +206,82 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
     const pruneEvents = Effect.fnUntraced(function* (
       throughSequence: number,
       head: number,
-      fromSequence: number,
+      resumeBefore: number | undefined,
       betweenPages: Effect.Effect<void>,
       now: DateTime.Utc,
     ) {
       const referenced = yield* readPromptReferences(throughSequence, head, betweenPages);
       // Stream heads at or below the boundary are kept, so the anchors they borrow must stay too.
-      const keptHeadReferences = yield* sql<{ readonly prompt_sequence: number }>`
-        SELECT json_extract(event.payload_json, '$.promptSequence') AS prompt_sequence
-        FROM (
-          SELECT MAX(sequence) AS sequence FROM orchestration_events
-          GROUP BY aggregate_kind, stream_id
-        ) AS heads
-        JOIN orchestration_events AS event ON event.sequence = heads.sequence
-        WHERE heads.sequence <= ${throughSequence}
-          AND event.event_type IN ('subagent.updated', 'turn-item.updated')
-          AND json_type(event.payload_json, '$.promptSequence') = 'integer'
-      `.pipe(NodeSqliteClient.readOnly);
-      for (const row of keptHeadReferences) referenced.add(row.prompt_sequence);
-      yield* betweenPages;
+      // Walks streams in descending key order, one index seek per stream landing on its head, so
+      // each page stays bounded however long or many the streams are. A later page's seed row is
+      // only the cursor: its NULL sequence joins no event.
+      let below: { readonly kind: string; readonly stream: string } | undefined;
+      while (true) {
+        const start = below
+          ? sql`SELECT ${below.kind}, ${below.stream}, NULL, 0`
+          : sql`
+              SELECT aggregate_kind, stream_id, sequence, 1 FROM (
+                SELECT aggregate_kind, stream_id, sequence FROM orchestration_events
+                ORDER BY aggregate_kind DESC, stream_id DESC, sequence DESC
+                LIMIT 1
+              )
+            `;
+        const heads = yield* sql<{
+          readonly aggregate_kind: string;
+          readonly stream_id: string;
+          readonly prompt_sequence: number | null;
+        }>`
+          WITH RECURSIVE heads(aggregate_kind, stream_id, sequence, n) AS (
+            ${start}
+            UNION ALL
+            SELECT event.aggregate_kind, event.stream_id, event.sequence, heads.n + 1
+            FROM heads
+            JOIN orchestration_events AS event ON event.sequence = coalesce(
+              (
+                SELECT sequence FROM orchestration_events
+                WHERE aggregate_kind = heads.aggregate_kind AND stream_id < heads.stream_id
+                ORDER BY stream_id DESC, sequence DESC
+                LIMIT 1
+              ),
+              (
+                SELECT sequence FROM orchestration_events
+                WHERE aggregate_kind < heads.aggregate_kind
+                ORDER BY aggregate_kind DESC, stream_id DESC, sequence DESC
+                LIMIT 1
+              )
+            )
+            WHERE heads.n < ${HEAD_SCAN_STREAMS}
+          )
+          SELECT
+            event.aggregate_kind,
+            event.stream_id,
+            CASE
+              WHEN event.sequence <= ${throughSequence}
+                AND event.event_type IN ('subagent.updated', 'turn-item.updated')
+                AND json_type(event.payload_json, '$.promptSequence') = 'integer'
+              THEN json_extract(event.payload_json, '$.promptSequence')
+            END AS prompt_sequence
+          FROM heads
+          JOIN orchestration_events AS event ON event.sequence = heads.sequence
+          ORDER BY heads.n
+        `.pipe(NodeSqliteClient.readOnly);
+        for (const row of heads) {
+          if (row.prompt_sequence !== null) referenced.add(row.prompt_sequence);
+        }
+        yield* betweenPages;
+        const last = heads.at(-1);
+        if (last === undefined || heads.length < HEAD_SCAN_STREAMS) break;
+        below = { kind: last.aggregate_kind, stream: last.stream_id };
+      }
       let referencesThrough = head;
       let deleted = 0;
-      let cursor = fromSequence;
-      while (cursor < throughSequence) {
+      let cursor = resumeBefore ?? throughSequence + 1;
+      if (resumeBefore === undefined) {
+        // Cursor first: a crash between the two writes must never pair an old cursor with this boundary.
+        yield* writeMetadata(COMPACTION_EVENTS_BEFORE, cursor, now);
+        yield* writeMetadata(COMPACTION_EVENTS_THROUGH, throughSequence, now);
+      }
+      while (cursor > 1) {
         const rows = yield* sql<{ readonly sequence: number; readonly prunable: number }>`
           SELECT
             event.sequence,
@@ -240,9 +301,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               ELSE 1
             END AS prunable
           FROM orchestration_events AS event
-          WHERE event.sequence > ${cursor}
-            AND event.sequence <= ${throughSequence}
-          ORDER BY event.sequence ASC
+          WHERE event.sequence < ${cursor}
+          -- Newest first: a row borrowing its prompt goes before the anchor it borrows from.
+          ORDER BY event.sequence DESC
           LIMIT ${PAGE_SIZE}
         `.pipe(NodeSqliteClient.readOnly);
         const candidates = rows.filter((row) => row.prunable === 1).map((row) => row.sequence);
@@ -281,14 +342,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             .pipe(retryLockTimeout);
           yield* Effect.yieldNow;
         }
-        const pageEnd = rows.length < PAGE_SIZE ? throughSequence : rows.at(-1)!.sequence;
-        yield* writeMetadata(COMPACTION_EVENTS_CURSOR, pageEnd, now);
+        const pageEnd = rows.length < PAGE_SIZE ? 1 : rows.at(-1)!.sequence;
+        yield* writeMetadata(COMPACTION_EVENTS_BEFORE, pageEnd, now);
         // Rest after every page, including the last, so the next loop starts a fresh slice.
         yield* betweenPages;
         cursor = pageEnd;
         if (rows.length < PAGE_SIZE) break;
       }
-      return { deleted, cursor };
+      return { deleted, drained: cursor <= 1 };
     });
 
     const readChanges = Effect.fnUntraced(function* () {
@@ -413,26 +474,27 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         const rows = yield* sql<{
           readonly row_id: number;
           readonly command_id: string;
-          readonly legacy: number;
           readonly imported: number;
         }>`
           SELECT
             receipt.rowid AS row_id,
             receipt.command_id,
-            receipt.command_type = 'legacy' AND receipt.aggregate_kind = 'thread' AS legacy,
-            receipt.command_type = 'legacy' AND receipt.aggregate_kind = 'thread' AND EXISTS (
+            EXISTS (
               SELECT 1 FROM orchestration_v2_legacy_imports AS legacy_import
               WHERE legacy_import.thread_id = receipt.aggregate_id
                 AND legacy_import.transcript_imported_at IS NOT NULL
             ) AS imported
           FROM orchestration_command_receipts AS receipt
-          WHERE receipt.rowid > ${cursor} AND receipt.rowid <= ${throughReceiptRowId}
+          WHERE receipt.command_type = 'legacy'
+            AND receipt.aggregate_kind = 'thread'
+            AND receipt.rowid > ${cursor}
+            AND receipt.rowid <= ${throughReceiptRowId}
           ORDER BY receipt.rowid ASC
           LIMIT ${PAGE_SIZE}
         `.pipe(NodeSqliteClient.readOnly);
         const obsolete = rows.filter((row) => row.imported === 1).map((row) => row.command_id);
         for (const row of rows) {
-          if (row.legacy === 1 && row.imported === 0) legacyReceiptsThrough = row.row_id;
+          if (row.imported === 0) legacyReceiptsThrough = row.row_id;
         }
         yield* Effect.yieldNow;
         for (let offset = 0; offset < obsolete.length; offset += DELETE_BATCH_SIZE) {
@@ -521,7 +583,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         readonly thread_id: string;
       }>`
       WITH RECURSIVE shown(thread_id) AS (
-        SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
+        -- Only deleted threads are candidates, so seed from what live run forks show.
+        SELECT CASE WHEN json_valid(payload_json)
+          THEN json_extract(payload_json, '$.forkedFrom.threadId') END
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL
+          AND (CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.forkedFrom.type') END) = 'run'
         UNION
         SELECT transfer.source_thread_id
         FROM orchestration_v2_projection_context_transfers AS transfer
@@ -889,7 +957,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           mark !== undefined && markIsDue
             ? Math.max(Math.min(mark.last_sequence, projected), prunedThrough)
             : 0;
-        let eventsCursor = progress.events;
+        let eventsDrained = true;
         if (mark !== undefined && markIsDue) {
           if (eventsBoundary > prunedThrough) {
             // Publish the boundary first so resuming clients take a snapshot, never a partial replay.
@@ -897,17 +965,18 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           }
           if (offline) {
             deletedEventCount += yield* pruneEventsOffline(eventsBoundary, head);
-            eventsCursor = eventsBoundary;
           } else {
             const pruned = yield* pruneEvents(
               eventsBoundary,
               head,
-              progress.events,
+              progress.eventsBefore > 0 && progress.eventsThrough === eventsBoundary
+                ? progress.eventsBefore
+                : undefined,
               betweenPages,
               now,
             );
             deletedEventCount += pruned.deleted;
-            eventsCursor = pruned.cursor;
+            eventsDrained = pruned.drained;
           }
         }
         if (mark === undefined || markIsDue) yield* writeMetadata(EVENT_LOG_PRUNE_MARK, head, now);
@@ -948,9 +1017,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
         // A pass that stopped early keeps its cursors; the next boot resumes from them.
         const drained =
-          eventsCursor >= eventsBoundary &&
-          legacy.eventsCursor >= head &&
-          legacy.receiptsCursor >= receiptBound;
+          eventsDrained && legacy.eventsCursor >= head && legacy.receiptsCursor >= receiptBound;
         if (drained) yield* clearProgress;
 
         return {

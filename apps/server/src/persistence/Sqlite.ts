@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -109,6 +110,14 @@ const readEnv = (name: string) =>
     Effect.orElseSucceed(() => undefined),
   );
 
+/**
+ * The last database setup in this process: file check, open, pragmas and migrations. Full
+ * telemetry reports it with the startup event.
+ */
+export const lastSetup: { durationMs?: number; migrated?: boolean } = {};
+// Set when a database file starts to open, so the setup time includes the file check and the open.
+let openStartedAtMs: number | undefined;
+
 const layerSetup = <E = never, R = never>(
   dbPath?: string,
   migrate?: Effect.Effect<unknown, E, R>,
@@ -116,6 +125,8 @@ const layerSetup = <E = never, R = never>(
   Layer.effectDiscard(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      const startedAtMs = openStartedAtMs ?? (yield* Clock.currentTimeMillis);
+      openStartedAtMs = undefined;
       // CLI and server write from separate processes; wait rather than fail with SQLITE_BUSY.
       yield* sql`PRAGMA busy_timeout = 5000;`;
       const { latest } = yield* checkMigrations();
@@ -132,9 +143,6 @@ const layerSetup = <E = never, R = never>(
       yield* sql.unsafe(`PRAGMA synchronous = ${sqliteSynchronousFromEnv(synchronousEnv)};`);
       // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
       yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
-      // Keep statement journals and sort spills off the disk.
-      // Large statements and open savepoints can increase peak memory use.
-      yield* sql`PRAGMA temp_store = MEMORY;`;
       const cacheMb = sqliteCacheMbFromEnv(yield* readEnv("T3CODE_SQLITE_CACHE_MB"));
       if (cacheMb !== null) {
         // Negative = KiB, so the size does not depend on the page size.
@@ -144,7 +152,12 @@ const layerSetup = <E = never, R = never>(
       yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
       // Upstream 335a33ed708: skip the migrator when the database is already at or past this
       // build (hbots keeps unknown later ids as a warning, see Migrations.ts).
-      if (latest < BUILD_MIGRATION_HEAD) yield* migrate ?? runMigrations();
+      if (latest < BUILD_MIGRATION_HEAD) {
+        // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
+        yield* sql`PRAGMA temp_store = FILE;`;
+        yield* migrate ?? runMigrations();
+      }
+      yield* sql`PRAGMA temp_store = MEMORY;`;
       if (
         dbPath !== undefined &&
         sqliteCheckpointWorkerEnabled(yield* readEnv("T3CODE_SQLITE_CHECKPOINT_WORKER"))
@@ -192,6 +205,8 @@ const layerSetup = <E = never, R = never>(
         yield* sql`DELETE FROM sqlite_stat1;`;
         yield* sql`ANALYZE sqlite_schema;`;
       }
+      lastSetup.durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAtMs);
+      lastSetup.migrated = latest < BUILD_MIGRATION_HEAD;
     }).pipe(Effect.withSpan("Sqlite.setup")),
   );
 
@@ -200,6 +215,7 @@ const makeLayerFromPath = <E = never, R = never>(migrate?: Effect.Effect<unknown
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const sqliteClientLayer = yield* SqliteClientLayer;
+    openStartedAtMs = yield* Clock.currentTimeMillis;
     yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
     // Read once at startup: one serialized worker owns the writer unless the
     // kill switch is set, and `off` restores the in-thread bridge exactly.

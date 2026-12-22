@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- hbots RPC suite from 1.67.x; the full RPC layer has no Story harness yet.
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind an isolated WebSocket negotiation fixture.
@@ -50,6 +51,7 @@ import {
   applyServerSettingsWirePatch,
   expandCompactServerConfig,
   expandProviderModelCapabilities,
+  serverConfigSnapshotDigest,
   type AuthAccessStreamEvent,
   type OrchestrationV2AppThread,
   type OrchestrationV2Checkpoint,
@@ -75,13 +77,13 @@ import {
   KEYBINDINGS_DEFAULTS_DIGEST,
   mergeWithDefaultKeybindings,
 } from "@t3tools/shared/keybindings";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -192,7 +194,9 @@ import {
 } from "../../../packages/client-runtime/src/state/shellReducer.ts";
 import * as Statement from "effect/sql/Statement";
 
-import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
+import { layerTestAnalytics, makeTestAnalytics } from "../testkit/AnalyticsFixtures.ts";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { AnalyticsService } from "./telemetry/AnalyticsService.ts";
 import {
   applyThreadStreamItem,
   initialThreadStreamState,
@@ -228,7 +232,6 @@ import * as EventSink from "./orchestration-v2/EventSink.ts";
 import { projectIdentitiesDigest } from "./orchestration-v2/ShellStream.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
-import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import { makeMcpTestBaseLayer } from "../testkit/McpToolkitSupport.ts";
@@ -596,8 +599,9 @@ const makeLayerConfigSources = () => {
 
 const layerConfigSources = makeLayerConfigSources();
 
-const layerServerConfigRpcServices = (id: string) =>
+const layerServerConfigRpcServices = (id: string, analytics = makeTestAnalytics()) =>
   Layer.mergeAll(
+    Layer.succeed(AnalyticsService, analytics),
     Layer.succeed(
       ServerEnvironment.ServerEnvironment,
       ServerEnvironment.ServerEnvironment.of({
@@ -1783,16 +1787,8 @@ it.live.each([
         markDisconnected: () => Effect.void,
         awaitInvalidation: () => Effect.never,
       }),
-      AnalyticsService.layer.pipe(
-        Layer.provide(
-          ManagedPolicy.layerTest({
-            schemaVersion: 1,
-            organization: "Test",
-            limits: { telemetry: false },
-          }),
-        ),
-        Layer.provide(FetchHttpClient.layer),
-      ),
+      layerTestAnalytics,
+      SecureRandom.layerWebCrypto,
     ).pipe(Layer.provide(Layer.fresh(layerConfigSources)));
     const route = Ws.makeWsRoute(() => RpcServer.make(RpcGroup.make(), WS_RPC_SERVER_OPTIONS));
     const context = yield* Layer.build(
@@ -2128,8 +2124,12 @@ it.effect(
         { kind: "tailnet" as const, httpBaseUrl: "https://test.ts.net/" },
       ];
       const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
+      const off = { configuredTier: "off", effectiveTier: "off" } as const;
       const configRpcServices = Layer.mergeAll(
-        layerServerConfigRpcServices("config-delta-test"),
+        layerServerConfigRpcServices("config-delta-test", {
+          ...makeTestAnalytics(),
+          statusChanges: Stream.make(off),
+        }),
         overrideService(ExternalLauncher.ExternalLauncher, {
           resolveAvailableEditors: () =>
             Deferred.await(finishEditors).pipe(Effect.as(["file-manager"] as const)),
@@ -2193,6 +2193,11 @@ it.effect(
       const snapshotBytes = JSON.stringify(snapshot).length;
       yield* acknowledge;
 
+      const change = yield* Queue.take(responses);
+      if (change.type !== "settingsUpdated") return yield* Effect.die("Expected a settings update");
+      assert.deepEqual(change.payload.telemetry, off);
+      yield* acknowledge;
+
       yield* Deferred.succeed(finishRemote, undefined);
       const remoteEvent = yield* Queue.take(responses);
       assert.deepEqual(remoteEvent, {
@@ -2231,6 +2236,8 @@ it.effect(
       const recovered = yield* Queue.take(responses);
       if (recovered.type !== "snapshot") return yield* Effect.die("Expected a config snapshot");
       assert.equal(recovered.config.scratchWorkspaceRoot, "/t3/scratch");
+      assert.deepEqual(recovered.config.observability.telemetry, off);
+      assert.isFalse(recovered.config.observability.relayTracingAllowed);
       yield* acknowledge;
 
       yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
@@ -3015,6 +3022,29 @@ it.effect("a git action that fails partway still refreshes the repository status
   }),
 );
 
+it.effect("stopping a Git stream interrupts the push and refreshes after cleanup", () =>
+  Effect.gen(function* () {
+    const pushing = yield* Deferred.make<void>();
+    const events: string[] = [];
+    const push = Deferred.succeed(pushing, undefined).pipe(
+      Effect.andThen(Effect.never),
+      Effect.onInterrupt(() => Effect.sync(() => events.push("interrupted"))),
+    );
+    const fiber = yield* Ws.runGitStackedActionStream(
+      { actionId: "action", cwd: "/repo", action: "commit_push" },
+      {
+        gitWorkflow: { runStackedAction: () => push },
+        refreshStatus: (cwd) => Effect.sync(() => void events.push(cwd)),
+        beforeCheckout: Effect.void,
+        onSuccess: () => Effect.sync(() => void events.push("success")),
+      },
+    ).pipe(Stream.runDrain, Effect.forkChild);
+    yield* Deferred.await(pushing);
+    yield* Fiber.interrupt(fiber);
+    assert.deepEqual(events, ["interrupted", "/repo"]);
+  }),
+);
+
 // Build the production RPC layer; unrelated capabilities fail if a test calls them.
 // Build the production RPC layer; unrelated capabilities fail if this test calls them.
 const layerUnusedWsRpcServices = Layer.mergeAll(
@@ -3034,7 +3064,7 @@ const layerUnusedWsRpcServices = Layer.mergeAll(
   Layer.mock(AcpRegistrySessions.AcpRegistrySessions)({}),
   Layer.mock(AgentSessionImporter.AgentSessionImporter)({}),
   Layer.mock(AgentSessionScanner.AgentSessionScanner)({}),
-  Layer.mock(AnalyticsService.AnalyticsService)({}),
+  Layer.mock(AnalyticsService)({}),
   Layer.mock(AntigravityInstallation.AntigravityInstallation)({
     managedDirectory: "/unused",
     supported: true,
@@ -3079,7 +3109,7 @@ const layerUnusedWsRpcServices = Layer.mergeAll(
   Layer.mock(ProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
   Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
   Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-  Layer.mock(PullRequestService.PullRequestService)({}),
+  Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
   Layer.mock(IssueService.IssueService)({}),
   Layer.mock(ThreadIssueService.ThreadIssueService)({}),
   Layer.mock(IssueTrackerConnections.IssueTrackerConnections)({}),
@@ -5217,6 +5247,114 @@ it.effect(
         requestId: mismatchedRequestId,
         interruptors: [],
       });
+    }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
+);
+
+it.effect(
+  "subscribeServerConfig replies with snapshotUnchanged when knownConfigDigest matches, continues streaming settingsPatched, and resends full snapshot when settings change",
+  () =>
+    Effect.gen(function* () {
+      const scopes = [AuthOrchestrationReadScope, AuthSettingsWriteScope];
+      const services = Layer.mergeAll(
+        layerServerConfigRpcServices("known-config-digest-test"),
+        overrideService(ProviderRegistry.ProviderRegistry, {
+          getProviders: Effect.succeed([]),
+          streamChanges: Stream.never,
+        }),
+      );
+      const coldId = RpcMessage.RequestId("config-cold");
+      const unchangedId = RpcMessage.RequestId("config-unchanged");
+      const changedId = RpcMessage.RequestId("config-changed");
+      const makeEvents = () => Queue.unbounded<ServerConfigStreamEvent, CompactConfigRpcError>();
+      const [coldEvents, unchangedEvents, changedEvents] = yield* Effect.all([
+        makeEvents(),
+        makeEvents(),
+        makeEvents(),
+      ]);
+      const unaryReplies = yield* Queue.unbounded<
+        readonly [string, CompactConfigRpcSuccess],
+        CompactConfigRpcError
+      >();
+      const streamQueues = new Map([
+        [coldId, coldEvents],
+        [unchangedId, unchangedEvents],
+        [changedId, changedEvents],
+      ]);
+      const server = yield* RpcServer.makeNoSerialization(compactConfigRpcs, {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: makeCompactConfigResponseHandler(streamQueues, unaryReplies),
+      }).pipe(
+        Effect.provide(
+          makeServerConfigRpcLayer("known-config-digest", scopes).pipe(
+            Layer.provide(services),
+            Layer.merge(RpcAuthorization.layer(scopes)),
+          ),
+        ),
+      );
+      const compactOptions = {
+        keybindingsOverridesOnly: true,
+        keybindingsDefaultsDigest: KEYBINDINGS_DEFAULTS_DIGEST,
+        modelCapabilityProfiles: true,
+        sparseSettings: true,
+        settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
+        providerStatusDeltas: true,
+        checkStampDeltas: true,
+        discoveryDeltas: true,
+      };
+      const subscribe = (id: RpcMessage.RequestId, knownConfigDigest?: string) =>
+        server.write(0, {
+          _tag: "Request",
+          id,
+          tag: WS_METHODS.subscribeServerConfig,
+          payload: knownConfigDigest ? { ...compactOptions, knownConfigDigest } : compactOptions,
+          headers: Headers.empty,
+        });
+
+      yield* subscribe(coldId);
+      const coldBootstrap = yield* Queue.take(coldEvents);
+      assert.equal(coldBootstrap.type, "compactSnapshot");
+      if (coldBootstrap.type !== "compactSnapshot") return;
+      const heldConfig = {
+        ...expandCompactServerConfig(coldBootstrap.config),
+        keybindings: mergeWithDefaultKeybindings(coldBootstrap.config.keybindings),
+      };
+      yield* server.write(0, { _tag: "Interrupt", requestId: coldId, interruptors: [] });
+
+      const digest = serverConfigSnapshotDigest(heldConfig);
+      yield* subscribe(unchangedId, digest);
+      const unchangedBootstrap = yield* Queue.take(unchangedEvents);
+      assert.equal(unchangedBootstrap.type, "snapshotUnchanged");
+      if (unchangedBootstrap.type !== "snapshotUnchanged") return;
+      yield* server.write(0, { _tag: "Ack", requestId: unchangedId });
+
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("update-after-unchanged"),
+        tag: WS_METHODS.serverUpdateSettings,
+        payload: {
+          patch: { defaultAutoPull: true },
+          sparseResult: true,
+          settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
+        },
+        headers: Headers.empty,
+      });
+      yield* takeSettingsUpdateReply(unaryReplies);
+      const liveSettingsEvent = yield* Queue.take(unchangedEvents);
+      assert.equal(liveSettingsEvent.type, "settingsPatched");
+      if (liveSettingsEvent.type === "settingsPatched") {
+        assert.isTrue(
+          applyServerSettingsWirePatch(heldConfig.settings, liveSettingsEvent.payload)
+            .defaultAutoPull,
+        );
+      }
+      yield* server.write(0, { _tag: "Interrupt", requestId: unchangedId, interruptors: [] });
+
+      yield* subscribe(changedId, digest);
+      const changedBootstrap = yield* Queue.take(changedEvents);
+      assert.equal(changedBootstrap.type, "compactSnapshot");
+      if (changedBootstrap.type !== "compactSnapshot") return;
+      assert.isTrue(expandCompactServerConfig(changedBootstrap.config).settings.defaultAutoPull);
+      yield* server.write(0, { _tag: "Interrupt", requestId: changedId, interruptors: [] });
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
 );
 
