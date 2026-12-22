@@ -491,7 +491,7 @@
         "apps/server/src/usage/cliproxyApi.ts",
         "packages/provider-core/src/server/maintenanceResolver.ts",
         "scripts/personal/parity/parity.json",
-        "scripts/personal/sync/known-test-failures.txt"
+        "scripts/personal/sync/held-upstream.json"
       ],
       "mustRun": [
         "apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts",
@@ -2731,8 +2731,8 @@
     {
       "id": "r6-sync-script",
       "note": "fork sync tool with its own test",
-      "changedPaths": ["scripts/personal/sync/golden-check.mjs"],
-      "mustRun": ["scripts/personal/sync/golden-check.test.mjs"],
+      "changedPaths": ["scripts/personal/sync/resolve-migrations.ts"],
+      "mustRun": ["scripts/personal/sync/resolve-migrations.test.mjs"],
       "expect": "miss",
       "missClass": "no-gate-runs-the-test",
       "plan": {
@@ -2912,9 +2912,9 @@
     },
     {
       "id": "p6f-sync",
-      "note": "sync folder has 5 test files",
-      "changedPaths": ["scripts/personal/sync/known-test-failures.txt"],
-      "mustRun": ["scripts/personal/sync/golden-check.test.mjs"],
+      "note": "a sync folder file its one test does not name",
+      "changedPaths": ["scripts/personal/sync/held-upstream.json"],
+      "mustRun": ["scripts/personal/sync/resolve-migrations.test.mjs"],
       "expect": "miss",
       "missClass": "no-gate-runs-the-test",
       "plan": {
