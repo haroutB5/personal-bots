@@ -1,0 +1,10 @@
+[Unit]
+Description=Notice for an hbots daily upstream sync that failed without a report
+
+[Service]
+Type=oneshot
+WorkingDirectory=@HOME@
+Environment=HOME=@HOME@
+UnsetEnvironment=NODE_ENV
+ExecStart=@NODE@ @HOME@/.personal-bots/run/hbots-upstream-sync/failed-start.mjs
+TimeoutStartSec=2min

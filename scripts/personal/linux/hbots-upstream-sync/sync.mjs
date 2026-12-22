@@ -69,6 +69,8 @@ import {
 } from "./lib/conflicts.mjs";
 import { readDecisionLog, sortDecisions } from "./lib/decisions.mjs";
 import { carriedEvidence } from "./lib/notes.mjs";
+import { markFinished, queueNotice } from "./lib/notice.mjs";
+import { ensureWorktree } from "./lib/worktree.mjs";
 import { emulatorVerdict, failedGates, failureExcerpt, hookErrors } from "./lib/gateFailures.mjs";
 
 const HERE = NodePath.dirname(new URL(import.meta.url).pathname);
@@ -300,6 +302,22 @@ function freeGb(dir) {
 }
 
 function preflight() {
+  // A resumed or candidate run continues work that lives in the worktree, so only a fresh run may
+  // make a new one.
+  if (MODE === "run" || MODE === "preflight") {
+    const made = ensureWorktree({
+      worktree: WT,
+      liveCheckout: C.liveCheckout,
+      baseRef: opt.base ?? C.baseRef,
+    });
+    if (made) {
+      report.worktreeRecreated = true;
+      log(`the sync worktree ${WT} was missing; made it again`);
+    }
+  } else if (!NodeFS.existsSync(WT)) {
+    throw new Stop("error", `the sync worktree ${WT} is missing, so there is nothing to ${MODE}`);
+  }
+  process.chdir(WT);
   const real = NodeFS.realpathSync(process.cwd());
   if (real !== NodeFS.realpathSync(WT))
     throw new Stop("error", `run from the sync worktree ${WT} (cwd is ${real})`);
@@ -1772,7 +1790,9 @@ function notify() {
     return;
   const r = report;
   const st = readState();
-  const key = `${r.nightly?.tag}|${r.baseSha}|${r.outcome}|${(r.holds ?? []).map((h) => h.id).join(",")}`;
+  // An error can come before a nightly is picked, so its reason is part of what "the same" means.
+  const why = r.outcome === "error" ? (r.stopReason ?? "").slice(0, 200) : "";
+  const key = `${r.nightly?.tag}|${r.baseSha}|${r.outcome}|${(r.holds ?? []).map((h) => h.id).join(",")}${why ? `|${why}` : ""}`;
   // Same nightly, same base, same stop: say it once.
   if (r.outcome !== "ready" && st.lastNotified?.key === key) {
     log("same stop as the last notice; not notified again");
@@ -1802,14 +1822,7 @@ function notify() {
     r.notified = false;
     return;
   }
-  const inbox = NodePath.join(C.noticeBase, "personal", "release-notices");
-  NodeFS.mkdirSync(inbox, { recursive: true });
-  const name = `${Date.now()}-upstream-sync-${notice.nightly.replace(/[^0-9.]/g, "")}-${notice.outcome}.json`;
-  const tmp = NodePath.join(inbox, `.${name}.tmp`);
-  // Write then rename: the server only picks up *.json, so it never reads half a file.
-  NodeFS.writeFileSync(tmp, JSON.stringify(notice));
-  NodeFS.renameSync(tmp, NodePath.join(inbox, name));
-  log(`notice: queued ${NodePath.join(inbox, name)}`);
+  log(`notice: queued ${queueNotice(C.noticeBase, notice)}`);
   r.notified = true;
   saveState({ lastNotified: { key, at: new Date().toISOString() } });
 }
@@ -1818,7 +1831,6 @@ function notify() {
 
 async function main() {
   NodeFS.mkdirSync(C.stateDir, { recursive: true });
-  process.chdir(WT);
   try {
     takeLock();
   } catch (error) {
@@ -1937,4 +1949,5 @@ async function main() {
 }
 
 await main();
+markFinished(C.stateDir, process.env.INVOCATION_ID, report.outcome);
 process.exitCode = report.outcome === "error" || report.outcome === "busy" ? 1 : 0;

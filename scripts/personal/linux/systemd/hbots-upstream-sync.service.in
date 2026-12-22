@@ -1,13 +1,17 @@
 [Unit]
 Description=hbots daily upstream sync (nightly tag -> sync branch, gates, rehearsal; never ships)
-Documentation=file://@AI@/_wt/hbots-sync/scripts/personal/linux/hbots-upstream-sync/README.md
+Documentation=file://@HOME@/.personal-bots/run/hbots-upstream-sync/README.md
+# A run that dies before its own report (bad start, crash, timeout) still sends a notice.
+OnFailure=hbots-upstream-sync-failed.service
 
 [Service]
 Type=oneshot
-# Its own worktree, never the live checkout or a feature worktree. The job runs
-# from its installed copy (scripts/personal/linux/hbots-upstream-sync/install.sh),
-# so the branches it switches in this worktree never swap out its own code.
-WorkingDirectory=@AI@/_wt/hbots-sync
+# The job works in its own worktree (@AI@/_wt/hbots-sync) and makes it again when it
+# is missing, so the unit starts in a folder that always exists: a missing one would
+# stop it before any of its code runs. It runs from its installed copy
+# (scripts/personal/linux/hbots-upstream-sync/install.sh), so the branches it
+# switches in that worktree never swap out its own code.
+WorkingDirectory=@HOME@
 Environment=HOME=@HOME@
 UnsetEnvironment=NODE_ENV
 ExecStart=@NODE@ @HOME@/.personal-bots/run/hbots-upstream-sync/sync.mjs --run

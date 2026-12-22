@@ -25,7 +25,6 @@ Everything for a run is in `~/.personal-bots/upstream-sync-linux/runs/<stamp>/` 
 ## Commands
 
 ```bash
-cd /home/harout/Claude/AI/_wt/hbots-sync
 N=/home/harout/.local/share/mise/installs/node/24.22.3/bin/node
 J=~/.personal-bots/run/hbots-upstream-sync/sync.mjs
 $N $J                 # preflight and analysis only: no branch, no notice
@@ -35,7 +34,11 @@ $N $J --resume        # after a human or bot resolved and committed a sync merge
 
 Options: `--nightly TAG`, `--base REF`, `--no-agent`, `--no-triage`, `--no-notify`, `--push`, `--skip-emulator`, `--max-agent-files N`.
 
-Install or update the job (copies to `~/.personal-bots/run/hbots-upstream-sync`, renders the unit, never enables the timer):
+The job works in `_wt/hbots-sync`. A fresh run makes that worktree again (detached, on the base) when it is missing; `--resume` and `--candidate` need the existing one. The unit itself starts in the home folder, so a removed worktree can no longer stop it before its own code runs.
+
+`hbots-upstream-sync-failed.service` (`OnFailure=` of the unit) runs `failed-start.mjs`. It sends one `upstream_sync` notice when a run died without its own report: a bad start, a crash, a kill or a timeout. A run that reached its own report marks itself in `last-finished.json` and gets no second notice.
+
+Install or update the job (copies to `~/.personal-bots/run/hbots-upstream-sync`, renders the units, never enables the timer):
 
 ```bash
 bash scripts/personal/linux/hbots-upstream-sync/install.sh

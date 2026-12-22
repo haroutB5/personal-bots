@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the daily upstream sync: copies the job to ~/.personal-bots/run/hbots-upstream-sync,
-# renders hbots-upstream-sync.service and copies the timer into ~/.config/systemd/user, then
-# daemon-reloads. It NEVER enables or starts the timer: that needs Harout's OK
+# renders hbots-upstream-sync.service and its failure unit, copies the timer into
+# ~/.config/systemd/user, then daemon-reloads. It NEVER enables or starts the timer: that needs Harout's OK
 # (`systemctl --user enable --now hbots-upstream-sync.timer`). If the timer is enabled when
 # this runs, it says so and leaves it as it is.
 #
@@ -28,7 +28,7 @@ run() { if [ "$DRY" = 1 ]; then echo "would: $*"; else "$@"; fi; }
 echo "repo $REPO"
 echo "dest $DEST"
 run mkdir -p "$DEST/lib"
-for f in sync.mjs rehearse.mjs phone-compat-policy.json README.md; do run install -m 0644 "$HERE/$f" "$DEST/$f"; done
+for f in sync.mjs failed-start.mjs rehearse.mjs phone-compat-policy.json README.md; do run install -m 0644 "$HERE/$f" "$DEST/$f"; done
 for f in "$HERE"/lib/*.mjs; do run install -m 0644 "$f" "$DEST/lib/$(basename "$f")"; done
 for f in runbook-triage.md runbook-resolve.md verdict.schema.json; do run install -m 0644 "$REPO/scripts/personal/sync/$f" "$DEST/$f"; done
 if [ "$DRY" = 0 ]; then
@@ -36,15 +36,12 @@ if [ "$DRY" = 0 ]; then
   echo "installed from $(cat "$DEST/INSTALLED_FROM")"
 fi
 
-rendered=$(sed -e "s|@AI@|$AI_DIR|g" -e "s|@NODE@|$NODE_BIN|g" -e "s|@HOME@|$HOME|g" "$SYSTEMD/hbots-upstream-sync.service.in")
-if [ "$DRY" = 1 ]; then
-  echo "would write $UNITS/hbots-upstream-sync.service:"; echo "$rendered"
-  echo "would write $UNITS/hbots-upstream-sync.timer"
-else
-  mkdir -p "$UNITS"
-  printf '%s\n' "$rendered" > "$UNITS/hbots-upstream-sync.service"
-  cp "$SYSTEMD/hbots-upstream-sync.timer" "$UNITS/hbots-upstream-sync.timer"
-  systemctl --user daemon-reload
-fi
+render() { sed -e "s|@AI@|$AI_DIR|g" -e "s|@NODE@|$NODE_BIN|g" -e "s|@HOME@|$HOME|g" "$SYSTEMD/$1.in"; }
+[ "$DRY" = 1 ] || mkdir -p "$UNITS"
+for u in hbots-upstream-sync.service hbots-upstream-sync-failed.service; do
+  if [ "$DRY" = 1 ]; then echo "would write $UNITS/$u:"; render "$u"; else render "$u" > "$UNITS/$u"; fi
+done
+run install -m 0644 "$SYSTEMD/hbots-upstream-sync.timer" "$UNITS/hbots-upstream-sync.timer"
+run systemctl --user daemon-reload
 state=$(systemctl --user is-enabled hbots-upstream-sync.timer 2>/dev/null || true)
 echo "hbots-upstream-sync.timer: ${state:-unknown} (this script never enables it)"

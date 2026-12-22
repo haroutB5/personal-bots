@@ -315,7 +315,7 @@ NodeTest.test(
       NodePath.join(systemd, "hbots-upstream-sync.service.in"),
       "utf8",
     );
-    NodeAssert.match(service, /^WorkingDirectory=@AI@\/_wt\/hbots-sync$/m);
+    NodeAssert.match(service, /^WorkingDirectory=@HOME@$/m);
     NodeAssert.match(
       service,
       /^ExecStart=@NODE@ @HOME@\/\.personal-bots\/run\/hbots-upstream-sync\/sync\.mjs --run$/m,
