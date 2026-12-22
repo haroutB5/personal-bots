@@ -3,6 +3,9 @@
 # Runs as a systemd user unit named pstack-hbots-verify-tunnel-<run id>. The unit name and the URL go to the run's state file
 # (TUNNEL_UNIT, TUNNEL_URL). The URL is never printed. down stops only the unit this run recorded.
 # up reports "up" only after the public URL answers the server's environment route from outside, through the Cloudflare edge.
+# Since 15 Dec 2026 Cloudflare publishes a new quick tunnel's name minutes late (measured here: 7 and 15 min; others report up to 22;
+# github.com/cloudflare/cloudflared/issues/1835). A new tunnel starts that wait again, so up keeps ONE tunnel and waits up to
+# VERIFY_TUNNEL_WAIT seconds (default 2400) for it.
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 touch "$STATE"
@@ -22,7 +25,7 @@ wait_answer() {
     systemctl --user is-active --quiet "$unit" || { echo "tunnel: cloudflared exited before the url answered (tunnel.log)"; exit 2; }
     code=$(probe "$u" "$mode"); echo "$(date -u +%T) $mode +$((SECONDS - t0))s http/curl-exit $code" >> "$LOGS/tunnel-probe.log"
     [[ "$code" == 200/0 ]] && return 0
-    sleep 2
+    if [[ $((SECONDS - t0)) -lt 90 ]]; then sleep 2; else sleep 10; fi
   done
   return 1
 }
@@ -35,8 +38,8 @@ up)
   put TUNNEL_UNIT "$unit"
   for _ in $(seq 40); do u=$(grep -o -E 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOGS/tunnel.log" | head -1); [[ -n "$u" ]] && break; sleep 1; done
   [[ -n "${u:-}" ]] || { echo "tunnel: no url in 40 s (tunnel.log)"; exit 2; }
-  t0=$SECONDS
-  wait_answer doh 90 || { echo "tunnel: the url did not answer from outside in 90 s, last http/curl-exit $code (tunnel-probe.log, tunnel.log)"; exit 2; }
+  t0=$SECONDS; max=${VERIFY_TUNNEL_WAIT:-2400}
+  wait_answer doh "$max" || { echo "tunnel: the url did not answer from outside in $max s, last http/curl-exit $code (tunnel-probe.log, tunnel.log)"; exit 2; }
   wait_answer local 60 || { echo "tunnel: the url answers from outside but not through this machine's resolver in 60 s, last http/curl-exit $code (tunnel-probe.log)"; exit 2; }
   put TUNNEL_URL "$u"; echo "tunnel: up, answered http 200 from outside after $((SECONDS - t0)) s"
   ;;
