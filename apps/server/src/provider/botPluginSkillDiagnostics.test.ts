@@ -1,4 +1,3 @@
-// @effect-diagnostics preferSchemaOverJson:off
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -58,7 +57,7 @@ it.layer(NodeServices.layer)("botPluginSkillDiagnostics", (it) => {
       yield* writeSkill(root, "crlf/SKILL.md", GOOD_SKILL.replace(/\n/g, "\r\n"));
       yield* writeSkill(root, "bom/SKILL.md", BOM_SKILL);
       yield* writeSkill(root, "no-frontmatter/SKILL.md", "# Just a heading\n");
-      yield* writeSkill(root, "malformed/SKILL.md", "---\nname: [unclosed\n---\n\nBody.\n");
+      yield* writeSkill(root, "malformed/SKILL.md", "---\nnot a list of settings\n---\n\nBody.\n");
       // A folder without a SKILL.md is not a skill; dot-folders are skipped.
       yield* writeSkill(root, "no-skill/README.md", "not a skill");
       yield* writeSkill(root, ".hidden/SKILL.md", BOM_SKILL);

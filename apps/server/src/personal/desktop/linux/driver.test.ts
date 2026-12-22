@@ -1,6 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - the fixture writes shell scripts and inspects temp files.
-// @effect-diagnostics globalTimers:off - a hold is a real millisecond wait in this fixture test.
-// @effect-diagnostics globalDate:off - the layout refresh poll is bounded by wall-clock time.
+// oxlint-disable effecttsgo/global-timers -- a hold is a real millisecond wait in this fixture test.
+// oxlint-disable effecttsgo/global-date -- the layout refresh poll is bounded by wall-clock time.
 import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
@@ -188,6 +187,17 @@ describe("LinuxDesktopDriver", () => {
     expect(banners.length).toBe(2);
     expect(banners[0]).not.toContain("-r");
     expect(banners[1]).toContain("-r 42");
+    // dispose() sends the last dismiss without waiting; let it land so it never counts as the
+    // next test's.
+    await expect
+      .poll(
+        () =>
+          NodeFS.readFileSync(world.notifyLog, "utf8")
+            .split("\n")
+            .filter((line) => line.startsWith("dismiss ")).length,
+        { timeout: 5_000 },
+      )
+      .toBe(3);
   });
 
   it("takes the banner off the screen for each screenshot and off for good at the end", async () => {

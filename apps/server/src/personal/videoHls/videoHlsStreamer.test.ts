@@ -175,7 +175,9 @@ describe("createVideoHlsStreamer", () => {
       await streamer.getSegment({ filePath: "/v/a.mp4", fileRevision: "rev-a", index: 99 }),
     ).toBeNull();
 
-    // Idle sweep evicts the session directory after idleMs.
+    // Idle sweep evicts the session directory after idleMs. A real worker is dead once killed; the
+    // fake one keeps writing, so let it finish first.
+    await expect.poll(() => spawned[1]?.exited).toBe(true);
     now += 15_000;
     await streamer.sweep();
     const afterSweep = await NodeFSP.readdir(cacheRoot);
