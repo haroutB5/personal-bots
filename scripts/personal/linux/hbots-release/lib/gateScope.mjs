@@ -139,6 +139,8 @@ export const NO_CHECK = [
   ".cursor/",
   ".devcontainer/",
   ".macroscope/",
+  // Lint config of the i18n:untranslated counter only.
+  "vite.i18n-audit.config.ts",
 ];
 
 export const E2E_CORE_JOURNEYS = [

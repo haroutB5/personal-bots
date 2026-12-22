@@ -12,7 +12,10 @@ const isEmptyOrMissing = (dir) => !NodeFS.existsSync(dir) || NodeFS.readdirSync(
  */
 export function ensureWorktree({ worktree, liveCheckout, baseRef }) {
   if (!isEmptyOrMissing(worktree)) {
-    if (NodeFS.existsSync(NodePath.join(worktree, ".git"))) return false;
+    if (NodeFS.existsSync(NodePath.join(worktree, ".git"))) {
+      copyBuildEnv(liveCheckout, worktree);
+      return false;
+    }
     throw new Error(`${worktree} exists but is not a git worktree; move it away by hand`);
   }
   const base = revParse(liveCheckout, baseRef);
@@ -21,5 +24,13 @@ export function ensureWorktree({ worktree, liveCheckout, baseRef }) {
   // --force only re-uses the registration a removed folder leaves behind; a folder with files in it
   // is still refused.
   git(liveCheckout, ["worktree", "add", "--quiet", "--force", "--detach", worktree, base]);
+  copyBuildEnv(liveCheckout, worktree);
   return true;
+}
+
+/** `.env` is untracked and holds the public ids a build bakes in, so a new worktree starts without it. */
+function copyBuildEnv(liveCheckout, worktree) {
+  const from = NodePath.join(liveCheckout, ".env");
+  const to = NodePath.join(worktree, ".env");
+  if (NodeFS.existsSync(from) && !NodeFS.existsSync(to)) NodeFS.copyFileSync(from, to);
 }

@@ -35,8 +35,10 @@ NodeTest.test(
     const liveCheckout = checkout(dir);
     const worktree = NodePath.join(dir, "_wt", "hbots-sync");
     const input = { worktree, liveCheckout, baseRef: "main" };
+    NodeFS.writeFileSync(NodePath.join(liveCheckout, ".env"), "PUBLIC_ID=1\n");
 
     NodeAssert.equal(ensureWorktree(input), true);
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(worktree, ".env"), "utf8"), "PUBLIC_ID=1\n");
     NodeAssert.equal(
       gitText(worktree, ["rev-parse", "HEAD"]),
       gitText(liveCheckout, ["rev-parse", "main"]),
