@@ -1124,7 +1124,8 @@ NodeTest.test(
   "live database is never opened: dbcheck refuses live roots and non-backup folders",
   () => {
     const dbcheck = NodePath.join(ROOT, "lib", "dbcheck.mjs");
-    const live = "/home/harout/.personal-bots/dev/userdata/state.sqlite";
+    // Any file there will do; the old state.sqlite is gone and the live database is not worth the risk.
+    const live = "/home/harout/.personal-bots/dev/userdata/settings.json";
     const r = sh(process.execPath, [dbcheck, live]);
     NodeAssert.equal(r.status, 1);
     NodeAssert.match(r.stderr, /refusing to open|under a live data root/);
