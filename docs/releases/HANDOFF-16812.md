@@ -1,6 +1,6 @@
-# 1.68.12: candidate of sync/catchup-6627 (no new upstream)
+# 1.68.12: catch-up with T3 Code nightly 6627 (22 Dec) on top of 1.68.11
 
-Branch `sync/catchup-6627` from `79568a52676` (personal-bots/main). Built by the daily upstream sync (`scripts/personal/linux/hbots-upstream-sync/sync.mjs`, run 20261222T182623Z), which never restarts or arms hbots.
+Branch `sync/catchup-6627` from `79568a52676` (personal-bots/main). Merged by hand on 22 Dec, then built with the daily sync job's candidate mode (`scripts/personal/linux/hbots-upstream-sync/sync.mjs`, run 20261222T182623Z), which never restarts or arms hbots.
 
 - Release `679152e0ecdd`, rollback `f11604a414af` (live).
 
@@ -9,11 +9,46 @@ Branch `sync/catchup-6627` from `79568a52676` (personal-bots/main). Built by the
 
 ## What changes for Harout
 
-(no triage summary)
+This release brings hbots from upstream nightly 6303 (the one inside live 1.68.11) to nightly 6627 of 22 Dec: 2,663 upstream commits, mostly fixes and speed work. The web app and upstream's own mobile apps are parked here, so what reaches him is the server:
+
+- Sending to a chat, opening the chat list and handing context to another bot do less database work.
+- Claude's MCP tools and the provider runtimes start when first used, and an idle Codex helper stops.
+- Fixes for reading Word, Excel, EPUB, ODT and RTF attachments, for queued messages after a question card, and for scheduled tasks interrupted by a restart.
+- The Codex model list follows upstream: gpt-6.2-sol and gpt-6.1-terra are current, gpt-6-astra and gpt-6.1-sol moved to the older models and can still be picked.
+- Our own usage page: a limit window that has already reset now counts as 0% in the pooled view.
+
+Claude Opus 5.6 stays the default for new Claude bots, and everything from 1.68.7 to 1.68.11 is still in.
+
+## Kept as it is today (decisions open)
+
+| Upstream change                                      | What we do                                     | Recommendation                     |
+| ---------------------------------------------------- | ---------------------------------------------- | ---------------------------------- |
+| Hides the Git row in the web thread card             | Row stays shown (`hold git-actions-default`)   | Keep it shown                      |
+| Titles a thread again after a first voice note       | Bot chats are skipped (`hold personal-titles`) | Consider allowing it once per chat |
+| Gives every agent a tool that reports to the T3 team | Stays off (`hold agent-feedback-off`)          | Keep it off                        |
+
+All three are in `scripts/personal/sync/held-upstream.json`. Earlier holds are unchanged: the unknown-migration warning, going back to an older provider version, new upstream bot instructions off, terminal pages off in the chat browser.
+
+Upstream also renamed its anonymous usage statistics into levels (off, minimal, full). They were already on in live hbots; the merged default is `minimal`, and nobody is moved to `full`.
+
+## Daily upstream sync
+
+It had not started since 19 Dec: the unit used `_wt/hbots-sync` as its working folder, and that folder was gone, so systemd stopped it before any code ran (`200/CHDIR`). Now the unit starts in the home folder, the job remakes the worktree (with the build `.env`), and `hbots-upstream-sync-failed.service` puts one notice in the chat when a run ends without its own report. `verdict.schema.json`, removed by the 1.68.10 clean-up, is back: the job and its installer read it. The fixed copy is already installed; this did not touch live hbots.
+
+Until this release ships, the daily job still compares with 1.68.11. It will find the same large batch, stop on the conflict count and say so once. After the ship it only sees newer nightlies.
+
+The emulator check that the daily sync and releases use now waits up to 40 minutes for its temporary Cloudflare address. Since 15 Dec Cloudflare publishes new ones late (7 and 15 minutes measured here, cloudflared issue 1835), and the old limit of 90 seconds stopped every run at setup.
+
+## Known and not fixed
+
+- `apps/web/src/browser/BrowserDeviceToolbar.browser.test.tsx` "applies a typed size when Enter is pressed" fails here every time: the width field loses focus after Enter. The test and the code are upstream's own, unchanged by us (#59760). Web only, and not part of any release check.
+- The emulator check rejects one of the two kinds of address Cloudflare now gives out (`words.z1.trycloudflare.com`): the pattern in `verify-hbots-android/scripts/tunnel.sh` line 39 allows no dot. It then stops with "no url in 40 s". Next release: use `[a-z0-9.-]+` there. Until then the daily sync can stop at its phone check; it says so and changes nothing. For 1.68.12 the phone checks ran from a throwaway copy of that script at the same commit.
 
 ## Held and risks
 
-- No phone-compat drift.
+- Phone compatibility against the live app: 0 holds, 4 safe, 3 to review (`changed_on_disk`, `desktopRendererGone`, `snapshotUnchanged`). The server sends those three only to web, desktop or clients that ask for them. The previous phone app (1.68.4) passed flows 1, 9 and 12 against this release.
+- Going back to 1.68.11 works: it opens and writes the migrated copy. The changes only add tables, columns and indexes.
+- Release tool: the installed copy (`~/.personal-bots/run/hbots-release-linux`) does not know `vite.i18n-audit.config.ts`, a lint-only file from upstream, and refuses to seal ("unmapped paths"). `lib/gateScope.mjs` in this branch has the rule. Install only that file and rewrite `PINS.json`, as on 15 Dec for 1.68.0. Do NOT run the full `install.sh`: the team's `heavy-job.sh` and `gate-evidence.mjs` are newer than the repo copies, and it would put back a `heavy-job.sh` without the 17 Dec deadlock fix.
 
 ## Verification
 
@@ -23,7 +58,7 @@ Branch `sync/catchup-6627` from `79568a52676` (personal-bots/main). Built by the
 
 ## Ship (needs Harout's OK)
 
-Ship folder `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.12/ship`: `prep-runner.sh` has run (prepare, guards, dry run); `arm.sh` arms the release waiter and `finish-launch.sh` starts the finisher. Nothing is armed.
+Ship folder `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.12/ship`: `prep-runner.sh` runs prepare, guards and dry run (results in `*.log` there); `arm.sh` arms the release waiter and `finish-launch.sh` starts the finisher. Nothing is armed.
 
 ## Gate evidence
 
