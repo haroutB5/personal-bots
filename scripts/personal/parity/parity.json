@@ -988,7 +988,7 @@
       "id": "screen:routes/welcome.tsx#welcome",
       "kind": "screen",
       "title": "/welcome",
-      "web": "routes/welcome.tsx:20",
+      "web": "routes/welcome.tsx:27",
       "route": "/welcome",
       "component": "WelcomeRouteView",
       "layout": false,
