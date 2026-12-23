@@ -153,6 +153,26 @@ export async function checksA(cfg, a, ctx, result, note) {
 const MIGRATION_TROUBLE =
   /MigrationError|Migrations? failed|SqlError|no such column|no such table|SQLITE_ERROR|SQLITE_CORRUPT|Defect in|FATAL|Upgrading database|migration history diverges/i;
 
+/**
+ * Line numbers of T3 Connect "NOT reachable" errors that the same log later reports as reachable again. The server
+ * logs one such error for a single unanswered probe of its own public address, which happens right after a restart.
+ * An error with no recovery after it still counts, and smoke checks the public address on its own.
+ */
+export function recoveredTunnelErrors(lines) {
+  const lastReachable = lines.findLastIndex((l) =>
+    /^\[[\d:.]+\] INFO \(#\d+\): T3 Connect is reachable from other devices\./.test(l),
+  );
+  const found = new Set();
+  for (let i = 0; i < lastReachable; i++) {
+    if (
+      /^\[[\d:.]+\] ERROR \(#\d+\):\s*$/.test(lines[i]) &&
+      lines[i + 1]?.startsWith("✕ T3 Connect is NOT reachable from other devices")
+    )
+      found.add(i);
+  }
+  return found;
+}
+
 /** B: needs the finished window: the startup log since the restart. */
 export function checksB(cfg, a, ctx, result, note, { skipStartupMarker = false } = {}) {
   const lines = readLogFrom(ctx.serverLog, ctx.logByte);
@@ -168,8 +188,9 @@ export function checksB(cfg, a, ctx, result, note, { skipStartupMarker = false }
       "Server started with T3CODE_PERSONAL_SCHEDULERS=off (Personal schedulers are OFF WARN after restart); the live server must never run with it.",
     );
   if (!skipStartupMarker) {
-    if (!/stall recorder on[\s\S]{0,200}profiler:\s*'continuous'/.test(text))
-      throw new Error("Stall recorder continuous-profiler startup marker absent.");
+    // 'detect' is the live setting since 22 Dec 2026 (T3CODE_STALL_PROFILER); 'off' still fails.
+    if (!/stall recorder on[\s\S]{0,200}profiler:\s*'(?:continuous|detect)'/.test(text))
+      throw new Error("Stall recorder profiler startup marker absent (continuous or detect).");
     result.stallRecorderOn = true;
     if (!text.includes("claude sdk warning filter installed"))
       throw new Error("Claude SDK warning filter startup marker absent.");
@@ -184,7 +205,14 @@ export function checksB(cfg, a, ctx, result, note, { skipStartupMarker = false }
   result.sqliteBusyLines = lines.filter((l) => /SQLITE_BUSY|database is locked/.test(l)).length;
   result.shadowedLines = lines.filter((l) => /CLAUDE_SDK_CAN_USE_TOOL_SHADOWED/.test(l)).length;
   result.relayLines = lines.filter((l) => /relay|tunnel/i.test(l)).length;
+  const recovered = recoveredTunnelErrors(lines);
+  result.recoveredTunnelErrors = recovered.size;
+  if (recovered.size)
+    note(
+      `T3 Connect was briefly unreachable ${recovered.size} time(s) after the start and recovered.`,
+    );
   const errors = lines
+    .filter((_, i) => !recovered.has(i))
     .filter((l) => !/^\s*'sql \d+ ms /.test(l))
     .filter((l) => /\bERROR\b|\bFATAL\b|MigrationError|SqlError|SQLITE_ERROR|Defect in/.test(l));
   result.logErrors = errors.length;
