@@ -17,6 +17,7 @@ import * as Statement from "effect/sql/Statement";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import * as DatabaseStorage from "./DatabaseStorage.ts";
 import * as Sqlite from "./Sqlite.ts";
@@ -34,6 +35,7 @@ const testConfig = ServerConfig.layerTest(process.cwd(), { prefix: "database-sto
 const storageLayer = (file: boolean) =>
   DatabaseStorage.layer.pipe(
     Layer.provide(ProjectionMaintenance.layer),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provideMerge(file ? Sqlite.layerConfig : Sqlite.layerMemory),
     Layer.provideMerge(testConfig),
     Layer.provide(NodeServices.layer),
@@ -89,8 +91,11 @@ const compactionLayer = (
       Layer.succeed(ProjectionMaintenance.ProjectionMaintenanceV2, {
         pruneEventStore,
         purgeDeletedThread: () => Effect.succeed(0),
+        pruneSteps: () =>
+          Effect.succeed({ deletedStepCount: 0, expiredOutputCount: 0, deletedNodeCount: 0 }),
       }),
     ),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(Sqlite.layerMemory),
   );
 
@@ -153,6 +158,7 @@ const fileStorageLayer = Layer.unwrap(
     const config = yield* ServerConfig.ServerConfig;
     return DatabaseStorage.layer.pipe(
       Layer.provideMerge(ProjectionMaintenance.layer),
+      Layer.provide(ServerSettings.layerTest()),
       Layer.provideMerge(Sqlite.layerFromPath(config.dbPath)),
     );
   }),
@@ -286,6 +292,7 @@ const reclaimLayer = (
 ) =>
   DatabaseStorage.layer.pipe(
     Layer.provide(ProjectionMaintenance.layer),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(Layer.succeed(DatabaseStorage.ServerRestart, restart)),
     Layer.provide(
       Layer.effectDiscard(

@@ -14,7 +14,7 @@ import { HttpServer } from "effect/http";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { layerMakeServer } from "../server.ts";
+import { layerServer } from "../serverStartup.ts";
 import { SERVER_PERF_OFF_ENV } from "./perfFlags.ts";
 import { inflateSocketFrame } from "@t3tools/shared/socketFrameDeflate";
 import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
@@ -42,7 +42,7 @@ const configWith = (keybindings?: string) =>
   );
 
 const serverWith = (keybindings?: string) =>
-  layerMakeServer.pipe(
+  layerServer.pipe(
     Layer.provide(configWith(keybindings)),
     Layer.provide(ManagedPolicy.layerTest()),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

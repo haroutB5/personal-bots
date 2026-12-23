@@ -1,5 +1,5 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts";
-import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
+import type { V2AdditionalContextEntry } from "effect-codex-app-server/schema";
 import {
   buildRuntimeInstructions,
   withBotInstructions,
@@ -87,7 +87,7 @@ function splitCodexContextValue(text: string): ReadonlyArray<string> {
  */
 function botContextEntries(
   botInstructions: string | undefined,
-): Record<string, V2TurnStartParams__AdditionalContextEntry> {
+): Record<string, V2AdditionalContextEntry> {
   const bot = withBotInstructions("", botInstructions).trim();
   if (!bot) return {};
   const pieces = splitCodexContextValue(bot);
@@ -106,7 +106,7 @@ export function buildCodexAdditionalContext(
   runtime: CodexRuntimeInfo,
   toolsAvailable: boolean | T3CodeToolAvailability = true,
   botInstructions?: string,
-): Record<string, V2TurnStartParams__AdditionalContextEntry> {
+): Record<string, V2AdditionalContextEntry> {
   const availability = normalizeAvailability(toolsAvailable);
   const tools = toolInstructions(availability);
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.

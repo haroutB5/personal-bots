@@ -148,6 +148,42 @@
       "revertCommit": null,
       "heldAt": "2026-12-22",
       "upstream": "28f2c2db5c8"
+    },
+    {
+      "id": "file-links-open-in-dialog",
+      "aliases": ["decision:file-links-open-in-dialog"],
+      "shas": ["aeaa359ab8f"],
+      "area": "web coding chat (packages/contracts settings.ts fileLinkOpenTarget, apps/web FilePreviewDialog.tsx, ChatMarkdown.tsx)",
+      "whatChanged": "Upstream opens a file link in the web coding chat in a dialog over the chat instead of the side panel, with a new setting (Settings, Chat, Open file links in). The fork takes the dialog and the setting but keeps the side panel as the default.",
+      "options": [
+        "Keep the side panel as the default and leave the dialog as a choice in Settings",
+        "Open file links in the dialog by default like upstream"
+      ],
+      "recommendation": "Keep the side panel: it is today's behaviour, and the dialog stays one setting away.",
+      "holdBy": "keep_ours",
+      "revertCommit": null,
+      "heldAt": "2026-12-23",
+      "decidedOn": "2026-12-23",
+      "decision": "Hold the default. Keep the feature and the setting; file links open in the side panel unless the setting says otherwise.",
+      "upstream": "513119bf6dd"
+    },
+    {
+      "id": "tool-output-storage-cap",
+      "aliases": ["decision:tool-output-storage-cap"],
+      "shas": ["82b9c81219c"],
+      "area": "saved chat history (apps/server orchestration-v2 ProviderEventIngestor.ts capToolItemForStorage)",
+      "whatChanged": "Upstream cuts the middle out of any single text over 128 * 1024 characters in a tool call's input or output when the call is saved, permanently and even with its new Delete old tool calls setting off. The fork leaves out that call and takes the rest of the commit, with the setting off by default.",
+      "options": [
+        "Keep saving long tool text whole",
+        "Take the cap, so very long outputs take less database space"
+      ],
+      "recommendation": "Take it after a check that large rendered pages and long bot outputs still open correctly. Until then keep today's behaviour, because the cut is permanent.",
+      "holdBy": "keep_ours",
+      "revertCommit": null,
+      "heldAt": "2026-12-23",
+      "decidedOn": "2026-12-23",
+      "decision": "Hold. Leave out the capToolItemForStorage call and ship the rest of the commit, with Delete old tool calls off.",
+      "upstream": "513119bf6dd"
     }
   ],
   "$acceptedComment": "Decisions the owner has already answered. A key listed here is settled: ship that upstream change like any other improvement, never hold it and never ask again. The daily sync also matches a triage decision by `aliases` (other names it has been given) and by upstream `shas`. Remove an entry only if the owner changes his mind.",
@@ -175,6 +211,20 @@
       "shas": ["8a6dda0df6c"],
       "decidedOn": "2026-12-15",
       "decision": "Take upstream 8a6dda0df6c: revert the per-account usage page to pooled usage. Keep the fork's reset credit flow (held item claude-reset-credit-options stays held)."
+    },
+    {
+      "key": "claude-delegate-artifact-tools",
+      "aliases": ["decision:claude-delegate-artifact-tools"],
+      "shas": ["7a0d1478eab"],
+      "decidedOn": "2026-12-23",
+      "decision": "Take upstream 7a0d1478eab: Claude tasks delegated from another thread start without Claude's Artifact tools, unless CLAUDE_CODE_ARTIFACT is set. Main chats keep them."
+    },
+    {
+      "key": "bot-background-move-note",
+      "aliases": ["decision:bot-background-move-note"],
+      "shas": ["0633beaea7e"],
+      "decidedOn": "2026-12-23",
+      "decision": "Take upstream 0633beaea7e: bots get the one line saying that Manually backgrounded by user means T3 Code moved the command. Other new upstream guidance stays off for bots."
     }
   ],
   "$mergeRulesComment": "Exact-path merge rules for the daily upstream sync (lib/conflicts.mjs, tier rule), read at the base like the rest of this file. take-upstream takes upstream's file, keep-our-delete and accept-upstream-delete resolve a delete; followUp names a follow-up script under scripts/personal/sync/ run after pnpm install. Never a glob.",

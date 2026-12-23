@@ -824,6 +824,8 @@ export const layer: Layer.Layer<
                 yield* makeDomainEvent(input, {
                   type: "turn-item.updated",
                   threadId: input.event.turnItem.threadId,
+                  // hbots hold tool-output-storage-cap: upstream wraps this in capToolItemForStorage,
+                  // which permanently cuts any tool text over 128 KiB. Ours is saved whole.
                   payload: boundFileChangeForStorage(
                     stripUnservedToolOutputImageBytes(input.event.turnItem),
                   ),

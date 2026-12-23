@@ -161,6 +161,62 @@ it("masks a saved secret in an ingested event payload", () => {
   }
 });
 
+describe("ProviderEventIngestor tool text", () => {
+  // hbots hold tool-output-storage-cap: fails if upstream's 128 KiB cut comes back on save.
+  it.effect("saves a very long tool input and output whole", () =>
+    Effect.gen(function* () {
+      yield* createThread;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const driver = ProviderDriverKind.make("acp");
+      const at = DateTime.makeUnsafe("2026-03-01T10:00:00Z");
+      const long = `start${"x".repeat(200 * 1024)}end`;
+      const common = {
+        threadId,
+        runId: null,
+        nodeId: NodeId.make("node:ingest-long"),
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: { driver, nativeId: "call-long", strength: "strong" as const },
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed" as const,
+        title: null,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+      };
+      const items: ReadonlyArray<OrchestrationV2TurnItem> = [
+        {
+          ...common,
+          type: "command_execution",
+          id: TurnItemId.make("item:ingest-long-command"),
+          input: long,
+          output: long,
+          exitCode: 0,
+        },
+        {
+          ...common,
+          type: "dynamic_tool",
+          id: TurnItemId.make("item:ingest-long-tool"),
+          toolName: "mcp__t3-code__html_render",
+          input: { html: long },
+          output: { text: long },
+        },
+      ];
+      for (const turnItem of items) {
+        const [event] = yield* ingestor.normalize({
+          providerSessionId: ProviderSessionId.make("provider-session:ingest-long"),
+          providerInstanceId: instanceId,
+          threadId,
+          event: { type: "turn_item.updated", driver, turnItem },
+        });
+        assert(event?.type === "turn-item.updated");
+        assert.deepEqual(event.payload, turnItem);
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
 describe("ProviderEventIngestor progress writes", () => {
   it.effect(
     "stores tool nodes, command items and messages exactly as the JSON event codec encodes them",

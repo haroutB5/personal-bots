@@ -4,6 +4,7 @@ import * as NodeWS from "@effect/platform-node/NodeWS";
 import * as NetService from "@t3tools/shared/Net";
 import { AuthStandardClientScopes, ORCHESTRATION_PROTOCOL_QUERY_PARAM } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -19,7 +20,7 @@ import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as ServerConfig from "../../config.ts";
 import * as PersonalDevices from "../devices/PersonalDevices.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
-import { layerMakeServer } from "../../server.ts";
+import { layerServer } from "../../serverStartup.ts";
 
 const testConfig = Layer.effect(
   ServerConfig.ServerConfig,
@@ -35,7 +36,7 @@ const testConfig = Layer.effect(
   }),
 ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-c11-integration-" })));
 
-const layerTestServer = layerMakeServer.pipe(
+const layerTestServer = layerServer.pipe(
   Layer.provide(testConfig),
   Layer.provide(ManagedPolicy.layerTest()),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -151,17 +152,14 @@ it.live("17 revoke cases: /ws close, renewed-first, isolation, expiry, HTTP and 
     }
 
     // 3. Renewal answers NotDue, then Renewed on the same session id.
-    const renewed = yield* Effect.gen(function* () {
-      const phone = yield* issuePhone("phone-renewed", Duration.seconds(2));
-      const notDue = yield* sessions.renew(phone.token);
-      expect(notDue._tag).toBe("NotDue");
-      yield* Effect.sleep("1200 millis");
-      const outcome = yield* sessions.renew(phone.token);
-      expect(outcome._tag).toBe("Renewed");
-      if (outcome._tag !== "Renewed") return yield* Effect.die("renewal expected");
-      cases.push("renewal slides the same session");
-      return { phone, token: outcome.token };
-    });
+    const renewedPhone = yield* issuePhone("phone-renewed", Duration.seconds(2));
+    expect((yield* sessions.renew(renewedPhone.token))._tag).toBe("NotDue");
+    yield* Effect.sleep("1200 millis");
+    const outcome = yield* sessions.renew(renewedPhone.token);
+    expect(outcome._tag).toBe("Renewed");
+    if (outcome._tag !== "Renewed") return yield* Effect.die("renewal expected");
+    cases.push("renewal slides the same session");
+    const renewed = { phone: renewedPhone, token: outcome.token };
 
     // 4. A socket keeps closing after a same-row renewal (the stale-expiry bug).
     {
@@ -347,6 +345,7 @@ const nextMessage = (socket: Socket.WebSocketLike, withinMs: number) =>
   Effect.promise(
     () =>
       new Promise<string | null>((resolve) => {
+        // oxlint-disable-next-line effecttsgo/global-timers -- a plain socket listener, outside any Effect
         const timer = setTimeout(() => resolve(null), withinMs);
         socket.addEventListener(
           "message",
@@ -404,11 +403,11 @@ it.live(
       const keptSocket = yield* connect(kept.sessionId);
 
       const closing = yield* watchClose(revokedSocket);
-      const revokedAtMs = Date.now();
+      const revokedAtMs = yield* Clock.currentTimeMillis;
       yield* repository.revoke({ sessionId: revoked.sessionId, revokedAt: yield* DateTime.now });
       const close = yield* closing.pipe(Effect.timeout(Duration.seconds(6)));
-      const closeAfterMs = Date.now() - revokedAtMs;
-      console.log(`row-only revoke closed the socket after ${String(closeAfterMs)} ms`);
+      const closeAfterMs = (yield* Clock.currentTimeMillis) - revokedAtMs;
+      yield* Effect.log(`row-only revoke closed the socket after ${String(closeAfterMs)} ms`);
 
       expect(close.code).toBe(4401);
       expect(close.reason).toBe("session_revoked");

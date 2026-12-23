@@ -17,6 +17,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { resolveHostCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import { forkParked } from "../serverActivation.ts";
 
@@ -24,6 +25,9 @@ import { forkParked } from "../serverActivation.ts";
 const RECLAIM_PAGES_PER_PASS = 1024;
 const RECLAIM_BATCH_SIZE = 4;
 const COMPACTION_INTERVAL = Duration.hours(6);
+// Below this, old steps cost too little to delete.
+const MIN_BYTES_TO_PRUNE_STEPS = 1024 ** 3;
+const NO_STEPS_PRUNED = { deletedStepCount: 0, expiredOutputCount: 0, deletedNodeCount: 0 };
 
 export class DatabaseStorage extends Context.Service<
   DatabaseStorage,
@@ -41,13 +45,16 @@ export class DatabaseStorage extends Context.Service<
  * Runs one compaction pass. Completion is recorded only when the pass drained
  * its fixed backlog; a pass that stopped early keeps its cursors for the next run.
  */
-export const runCompaction = Effect.fn("DatabaseStorage.runCompaction")(function* (
+export const runCompaction = Effect.fn("DatabaseStorage.runCompaction")(function* <E = never>(
   maintenance: ProjectionMaintenance.ProjectionMaintenanceV2["Service"],
   compactedAtPath: string,
   betweenPages: Effect.Effect<void>,
+  /** The opt-in "Delete old tool calls" pass. It runs after every event pass, drained or not. */
+  pruneOldSteps: Effect.Effect<typeof NO_STEPS_PRUNED, E> = Effect.succeed(NO_STEPS_PRUNED),
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const result = yield* maintenance.pruneEventStore(betweenPages);
+  const events = yield* maintenance.pruneEventStore(betweenPages);
+  const result = { ...events, ...(yield* pruneOldSteps) };
   if (!result.drained) {
     yield* Effect.logWarning("Orchestration history compaction left a backlog", result);
     return result;
@@ -57,7 +64,10 @@ export const runCompaction = Effect.fn("DatabaseStorage.runCompaction")(function
   if (
     result.deletedEventCount > 0 ||
     result.deletedReceiptCount > 0 ||
-    result.purgedRowCount > 0
+    result.purgedRowCount > 0 ||
+    result.deletedStepCount > 0 ||
+    result.expiredOutputCount > 0 ||
+    result.deletedNodeCount > 0
   ) {
     yield* Effect.logInfo("Compacted orchestration history", result);
   }
@@ -74,6 +84,7 @@ const formatGiB = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+  const settings = yield* ServerSettings.ServerSettingsService;
   const config = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -196,7 +207,28 @@ const make = Effect.gen(function* () {
       yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
       sliceStarted = yield* Clock.monotonicTimeNanos;
     });
-    yield* runCompaction(maintenance, compactedAtPath, betweenPages);
+    const pruneOldSteps = Effect.scoped(
+      Effect.gen(function* () {
+        const { databaseBytes, reclaimableBytes } = yield* readPages;
+        // Subscribed before the read, so a change between the two is not missed.
+        const changes = yield* settings.subscribeChanges;
+        const { deleteOldToolCalls } = yield* settings.getSettings;
+        if (!deleteOldToolCalls || databaseBytes - reclaimableBytes < MIN_BYTES_TO_PRUNE_STEPS)
+          return NO_STEPS_PRUNED;
+        // A pass can take hours at this pace, so turning the setting off ends it.
+        return yield* maintenance.pruneSteps({ betweenPages }).pipe(
+          Effect.raceFirst(
+            changes.pipe(
+              Stream.filter((next) => !next.deleteOldToolCalls),
+              Stream.concat(Stream.never),
+              Stream.runHead,
+              Effect.as(NO_STEPS_PRUNED),
+            ),
+          ),
+        );
+      }),
+    );
+    yield* runCompaction(maintenance, compactedAtPath, betweenPages, pruneOldSteps);
   }).pipe(
     Effect.catch((cause) =>
       Effect.logWarning("Orchestration history compaction failed", { cause }),

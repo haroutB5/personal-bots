@@ -485,6 +485,14 @@ const config = defineConfig({
           trailingComma: "none",
         },
       },
+      {
+        // Short messages on one line. Collapsing also undoes the indentation `gt generate` writes.
+        files: ["apps/*/src/i18n/translations/*.json"],
+        options: {
+          printWidth: 320,
+          objectWrap: "collapse",
+        },
+      },
     ],
   },
   lint: {
@@ -852,6 +860,26 @@ const config = defineConfig({
         },
       },
       {
+        // The Worker evaluates everything it imports at startup, under Cloudflare's CPU limit.
+        files: ["infra/relay/src/**"],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            {
+              paths: [
+                ...RESTRICTED_IMPORT_PATHS,
+                RESTRICTED_PULL_REQUEST_GLYPH_IMPORTS,
+                {
+                  name: "@t3tools/contracts",
+                  message:
+                    "The full contracts package slows Worker startup; import a subpath such as @t3tools/contracts/relay.",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
         files: ["apps/server/src/**", "packages/source-control-*/src/server/**"],
         rules: {
           "eslint/no-restricted-imports": [
@@ -1075,32 +1103,13 @@ const config = defineConfig({
           "t3code/no-mobile-uniwind-theme-escape-hatches": ["error", { allowUniwindTheme: true }],
         },
       },
-      // Legacy manual Effect runners tracked as debt: no net-new occurrences.
-      // Lower a ceiling when you migrate a file, and delete its entry at zero.
-      ...Object.entries({
-        "apps/server/src/orchestration/Layers/CheckpointReactor.test.ts": 42,
-        "apps/server/src/orchestration/Layers/OrchestrationEngine.test.ts": 5,
-        "apps/server/src/orchestration/Layers/OrchestrationReactor.test.ts": 4,
-        "apps/server/src/orchestration/Layers/ProviderCommandReactor.test.ts": 66,
-        "apps/server/src/orchestration/Layers/ProviderRuntimeIngestion.test.ts": 29,
-        "apps/server/src/orchestration/Layers/ThreadDeletionReactor.test.ts": 2,
-        "apps/server/src/orchestration/commandInvariants.test.ts": 5,
-        "apps/server/src/orchestration/projector.test.ts": 20,
-        "apps/server/src/provider/Layers/CodexAdapter.test.ts": 1,
-        "apps/server/src/provider/Layers/CodexSessionRuntime.test.ts": 5,
-        "apps/server/src/provider/Layers/CursorAdapter.test.ts": 1,
-        "apps/server/src/provider/Layers/CursorProvider.test.ts": 1,
-        "apps/server/src/provider/Layers/ProviderService.test.ts": 2,
-        "apps/server/src/provider/Layers/ProviderSessionReaper.test.ts": 12,
-        "apps/server/src/provider/acp/CursorAcpSupport.test.ts": 1,
-      }).map(([file, maxOccurrences]) => {
-        const rule: ["error", { maxOccurrences: number }] = ["error", { maxOccurrences }];
-        return { files: [file], rules: { "t3code/no-manual-effect-runtime-in-tests": rule } };
-      }),
       {
         // personal-bots fork: our own tests stay off upstream's mock-soup allowlist file
         // (it conflicted on every ratchet); the personal tree predates the rule.
-        files: ["apps/server/src/personal/**/*.{test,story}.ts"],
+        files: [
+          "apps/server/src/personal/**/*.{test,story}.ts",
+          "apps/server/src/usage/UsageService.sessionUsage.test.ts",
+        ],
         rules: { "t3code/no-mock-soup-in-tests": "off" },
       },
       {

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Drives the real /ws upgrade on loopback.
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -16,7 +15,7 @@ import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
-import { layerMakeServer } from "../../server.ts";
+import { layerServer } from "../../serverStartup.ts";
 
 vi.mock("../../../../../apps/hbots-mobile/src/dpop.ts", () => ({
   createDpopProof: async () => ({ proof: "test-proof", thumbprint: "test-thumbprint" }),
@@ -43,7 +42,7 @@ const testConfig = Layer.effect(
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-orchestration-protocol-" })),
 );
 
-const layerTestServer = layerMakeServer.pipe(
+const layerTestServer = layerServer.pipe(
   Layer.provide(testConfig),
   Layer.provide(ManagedPolicy.layerTest()),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

@@ -382,6 +382,12 @@ describe("server model preferences", () => {
   });
 });
 
+// hbots hold file-links-open-in-dialog: upstream's default is the dialog.
+it("opens chat file links in the side panel unless the dialog is chosen", () => {
+  expect(decodeClientSettings({}).fileLinkOpenTarget).toBe("panel");
+  expect(decodeClientSettings({ fileLinkOpenTarget: "dialog" }).fileLinkOpenTarget).toBe("dialog");
+});
+
 it.each(["chatgpt", "openai"])(
   "disables retired %s read aloud without resetting other preferences",
   (provider) => {

@@ -2124,6 +2124,22 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         arguments: { url: 123 },
       });
       expect(badArgs.result?.isError).toBe(true);
+      const withToolSummary = yield* proxying.call("tool_call", {
+        name: "delegate_task",
+        arguments: {},
+        toolSummary: "Delegate a child task",
+      });
+      expect(withToolSummary.result?.structuredContent).toMatchObject({
+        tool: "delegate_task",
+        isError: false,
+        structuredContent: { ok: true },
+      });
+      const unknownToolCallArg = yield* proxying.call("tool_call", {
+        name: "schedule_task",
+        args: {},
+      });
+      expect(JSON.stringify(unknownToolCallArg)).toContain('Unknown argument \\"args\\"');
+      expect(JSON.stringify(unknownToolCallArg)).toContain("Accepted arguments: name, arguments.");
       expect(yield* other.listed).toEqual([
         "delegate_task",
         "device_close",

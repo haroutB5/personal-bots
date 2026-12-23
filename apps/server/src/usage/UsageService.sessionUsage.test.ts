@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the suite writes real transcript trees on disk,
+// oxlint-disable effecttsgo/node-builtin-import -- the suite writes real transcript trees on disk,
 // outside the service's Effect FileSystem.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -148,7 +148,9 @@ const layers = (
   counters: { http: number; urls?: string[] },
   document: unknown = {},
 ) =>
-  CursorUsageAccounts.layer.pipe(Layer.fresh, Layer.provide(CursorAccountReader.layer)).pipe(
+  CursorUsageAccounts.layer.pipe(
+    Layer.fresh,
+    Layer.provide(CursorAccountReader.layer),
     Layer.provideMerge(AntigravityUsage.layer),
     Layer.provideMerge(MuseUsageHome.layer),
     Layer.provideMerge(ProviderHostLive.layer),
@@ -173,6 +175,10 @@ const layers = (
           [ProviderInstanceId.make("codex")]: {
             driver: ProviderDriverKind.make("codex"),
             config: { homePath: NodePath.join(home, "codex") },
+          },
+          [ProviderInstanceId.make("antigravity")]: {
+            driver: ProviderDriverKind.make("antigravity"),
+            enabled: true,
           },
         },
       }),

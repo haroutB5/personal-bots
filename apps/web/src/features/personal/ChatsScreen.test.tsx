@@ -94,10 +94,14 @@ function stubWindow() {
 
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => [] }));
 vi.mock("./useBotShells", () => ({ useBotShells: () => state.shells }));
-vi.mock("~/state/server", () => ({
-  primaryServerProvidersAtom: {},
-  serverEnvironment: { refreshProviders: { label: "refreshProviders" } },
-}));
+vi.mock("~/state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    primaryServerProvidersAtom: {},
+    providersByEnvironmentIgnoringCheckedAtAtom: Atom.make(new Map()),
+    serverEnvironment: { refreshProviders: { label: "refreshProviders" } },
+  };
+});
 vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => async () => undefined }));
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,

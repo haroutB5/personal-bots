@@ -4,7 +4,7 @@ import { UsageBotAggregator } from "./botUsage.ts";
 import {
   createOverrideRateTable,
   parseRateTable,
-  priceUsage,
+  priceUsageWithCacheSavings,
   priceUsageCost,
 } from "./usagePricing.ts";
 import type { UsageRecord } from "@t3tools/provider-core/server/usage";
@@ -190,7 +190,7 @@ describe("UsageBotAggregator cost", () => {
     expect(agg.finish()[0]?.costUsd).toBeCloseTo(0.0013875, 10);
   });
 
-  it("matches priceUsage costUsd identically in allocation-free priceUsageCost", () => {
+  it("matches priceUsageWithCacheSavings costUsd identically in allocation-free priceUsageCost", () => {
     const tiered = parseRateTable({
       "claude-opus-5-5": {
         input_cost_per_token: 3e-6,
@@ -226,7 +226,7 @@ describe("UsageBotAggregator cost", () => {
       record({ provider: "antigravity", model: "gemini-4-argon-high" }),
     ];
     for (const sample of samples) {
-      const full = priceUsage(tiered, sample, overrides);
+      const full = priceUsageWithCacheSavings(tiered, sample, overrides);
       const fast = priceUsageCost(tiered, sample, overrides);
       if (full.costSource === "unpriced") {
         expect(fast).toBeNull();

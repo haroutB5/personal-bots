@@ -594,14 +594,11 @@ function recordRate(table: RateTable, record: PricedRecord): ModelRate | null {
   return rate ?? lookupRate(table, record.model);
 }
 
-export interface PricedUsage {
+export interface PricedUsageWithSavings {
   readonly costUsd: number;
   readonly costSource: UsageCostSource;
   readonly categoryCostUsd: UsageCategoryCost | null;
   readonly speedPremiumUsd: number;
-}
-
-export interface PricedUsageWithSavings extends PricedUsage {
   readonly cacheSavingsUsd: number | null;
 }
 
@@ -634,7 +631,7 @@ function baseRate(table: RateTable, record: PricedRecord): ModelRate | null {
 
 /**
  * Allocation-free cost lookup for callers that only need total USD (not per-category splits).
- * Returns `null` when the record is unpriced; matches `priceUsage(...).costUsd` identically.
+ * Returns `null` when the record is unpriced; matches `priceUsageWithCacheSavings(...).costUsd` identically.
  */
 export function priceUsageCost(
   table: RateTable,
@@ -671,7 +668,10 @@ function recordCacheSavingsUsd(record: PricedRecord, rates: TokenRates): number 
     : record.totals.cachedInputTokens * (rates.inputCostPerToken - rates.cacheReadCostPerToken);
 }
 
-/** Single-pass pricing and cache-savings calculation to avoid repeating rate resolution per record. */
+/**
+ * Single-pass pricing and cache-savings calculation to avoid repeating rate resolution per record.
+ * Reasoning tokens are already included in outputTokens; do not charge twice.
+ */
 export function priceUsageWithCacheSavings(
   table: RateTable,
   record: PricedRecord,
@@ -728,31 +728,4 @@ export function priceUsageWithCacheSavings(
     speedPremiumUsd: premiumUsd * scale,
     cacheSavingsUsd: savings,
   };
-}
-
-/** Reasoning tokens are already included in outputTokens; do not charge twice. */
-export function priceUsage(
-  table: RateTable,
-  record: PricedRecord,
-  overrides?: RateTable,
-): PricedUsage {
-  const { cacheSavingsUsd: _savings, ...priced } = priceUsageWithCacheSavings(
-    table,
-    record,
-    overrides,
-  );
-  return priced;
-}
-
-export function cacheSavingsUsd(
-  table: RateTable,
-  record: PricedRecord,
-  overrides?: RateTable,
-): number {
-  const rate = overrides?.get(record.model.trim()) ?? recordRate(table, record);
-  if (rate === null) return 0;
-  return (
-    recordCacheSavingsUsd(record, ratesAt(rate, record.speed, record.totals, record.modelCalls)) ??
-    0
-  );
 }

@@ -33,6 +33,7 @@ vi.mock("~/state/server", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
     primaryServerProvidersAtom: {},
+    providersByEnvironmentIgnoringCheckedAtAtom: Atom.make(new Map()),
     primaryServerEnvironmentThemesAtom: Atom.make([]),
     themeServerEnvironmentThemesAtom: Atom.make([]),
     serverEnvironment: { updateProvider: {} },

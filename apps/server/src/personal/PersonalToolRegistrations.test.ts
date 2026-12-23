@@ -339,6 +339,12 @@ describe("personal tool registrations", () => {
     expect(problems).toEqual([]);
   });
 
+  // Owner decision bot-background-move-note (23 Dec 2026), accepted.
+  it("tells a Claude bot who moved a command to the background", () => {
+    const prompt = promptsFor({ ...KINDS[0]!, hasDevice: false, hasPreview: false }).claudeAgent;
+    expect(prompt).toContain('"Manually backgrounded by user" means T3 Code moved it');
+  });
+
   it("names no disallowed built-in in any tool the server lists", () => {
     const toolkits = toolkitsRegisteredBy(McpHttpServer.layerRegistrations);
     const tools = toolkits.flatMap((toolkit) => Object.values(toolkit.tools));

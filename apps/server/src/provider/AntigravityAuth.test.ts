@@ -107,11 +107,9 @@ const phase = (auth: AntigravityAuth, value: ProviderAuthState["phase"], session
 const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
   options: {
     readonly interactive?: boolean;
-    readonly authorizationUrls?: ReadonlyArray<string>;
-    readonly supportsLogout?: boolean;
-    readonly beforeInitialize?: Effect.Effect<void>;
     readonly forwardCallback?: Effect.Effect<void, ProviderSetupError>;
     readonly instanceId?: ProviderInstanceId;
+    readonly authorizationUrl?: string;
     readonly login?: FakeLogin | null;
     readonly codeLogin?: boolean;
   } = {},
@@ -123,16 +121,12 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
   const closed = yield* Deferred.make<void>();
   const authenticateCalled = yield* Deferred.make<void>();
   const events: string[] = [];
-  let receiveAuthorizationUrl:
-    | ((url: string) => Effect.Effect<void, AcpErrors.AcpError>)
-    | undefined;
   let forwarded = 0;
   let catalog = ["previous-account-model"];
   const auth = yield* makeAntigravityAuth({
     instanceId: options.instanceId ?? instanceId,
     makeRuntime: (input) =>
       Effect.gen(function* () {
-        receiveAuthorizationUrl = input.onAuthorizationUrl;
         events.push("process-open");
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
@@ -142,12 +136,9 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
         );
         // Like AcpSessionRuntime, `start` reuses one memoized initialize handshake.
         const initialize = yield* Effect.cached(
-          Effect.gen(function* () {
+          Effect.sync(() => {
             events.push("initialize");
-            yield* options.beforeInitialize ?? Effect.void;
-            return options.supportsLogout === false
-              ? { ...initialized, agentCapabilities: {} }
-              : initialized;
+            return initialized;
           }),
         );
         return {
@@ -158,9 +149,7 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
               events.push("authenticate");
               yield* Deferred.succeed(authenticateCalled, undefined);
               if (options.interactive !== false && input.onAuthorizationUrl) {
-                for (const url of options.authorizationUrls ?? [authorizationUrl]) {
-                  yield* input.onAuthorizationUrl(url);
-                }
+                yield* input.onAuthorizationUrl(options.authorizationUrl ?? authorizationUrl);
               }
               yield* Deferred.await(authenticated);
               events.push("session-new");
@@ -225,12 +214,6 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
     catalog: () => catalog,
     forwarded: () => forwarded,
     loginCodes,
-    receiveAuthorizationUrl: (url: string) =>
-      Effect.suspend(() =>
-        receiveAuthorizationUrl
-          ? receiveAuthorizationUrl(url)
-          : Effect.die("Authorization URL receiver is not ready."),
-      ),
   };
 });
 
@@ -494,7 +477,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
       const first = yield* makeHarness();
       const second = yield* makeHarness({
         instanceId: ProviderInstanceId.make("antigravity-gemini-work-ab12"),
-        authorizationUrls: [secondUrl],
+        authorizationUrl: secondUrl,
       });
       const firstState = yield* first.auth.controller.start(owner);
       const secondState = yield* second.auth.controller.start(owner);

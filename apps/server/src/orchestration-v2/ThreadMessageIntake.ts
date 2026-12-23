@@ -360,21 +360,22 @@ const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(function* (
         threadModelSelection: undefined,
       })
     : undefined;
-  const claimed = yield* AttachmentClaims.claimPendingAttachments(input);
-  return yield* threads
-    .sendToThread({
-      ...input,
-      ...(modelSelection === undefined ? {} : { modelSelection }),
-      attachments: claimed.attachments,
-    })
-    .pipe(
-      Effect.tap((result) => releaseUnusedClaims(claimed.claimedPaths, result.message.attachments)),
-      Effect.tapError((error) =>
-        dispatchWasNotAccepted(error)
-          ? AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths)
-          : Effect.void,
-      ),
-    );
+  const send = { ...input, ...(modelSelection === undefined ? {} : { modelSelection }) };
+  const claim = yield* AttachmentClaims.claimPendingAttachments(input).pipe(Effect.result);
+  if (claim._tag === "Failure") {
+    // A rejected send's retry replays its rejection even after the upload is gone.
+    if (yield* threads.hasReceipt(input.commandId)) return yield* threads.sendToThread(send);
+    return yield* claim.failure;
+  }
+  const claimed = claim.success;
+  return yield* threads.sendToThread({ ...send, attachments: claimed.attachments }).pipe(
+    Effect.tap((result) => releaseUnusedClaims(claimed.claimedPaths, result.message.attachments)),
+    Effect.tapError((error) =>
+      dispatchWasNotAccepted(error)
+        ? AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths)
+        : Effect.void,
+    ),
+  );
 });
 
 export const makeAttachmentSender = Effect.gen(function* () {
