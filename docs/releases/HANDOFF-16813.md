@@ -1,29 +1,61 @@
-# 1.68.13: candidate of sync/nightly-6656 (no new upstream)
+# 1.68.13: catch-up with T3 Code nightly 6656 (23 Dec) on top of 1.68.12
 
-Branch `sync/nightly-6656` from `b7d9d2156e9` (personal-bots/main). Built by the daily upstream sync (`scripts/personal/linux/hbots-upstream-sync/sync.mjs`, run 20261223T071116Z), which never restarts or arms hbots.
+Branch `sync/nightly-6656` from `b7d9d2156e9` (personal-bots/main). Merged by hand on 23 Dec (merge commit `eddf3e7e9df`, second parent `513119bf6dd`, tag `v0.1.18-nightly.20261223.6656`), then built with the daily sync job's candidate mode (`scripts/personal/linux/hbots-upstream-sync/sync.mjs`, run 20261223T071116Z), which never restarts or arms hbots.
 
 - Release `86bd3c9a2064`, rollback `679152e0ecdd` (live).
 
-- Schema migration 254 -> 254: rehearsed on the 2.33 GB snapshot in 0.6 s (WAL peak 0 MB), integrity ok, row counts unchanged; the live release opens the migrated copy (exit 0).
+- Schema migration 254 -> 254 (none in this release): rehearsed on the 2.33 GB snapshot, integrity ok, row counts unchanged; the live release opens the same copy afterwards (exit 0).
 - Track: full (new APK).
 
 ## What changes for Harout
 
-(no triage summary)
+190 upstream commits, mostly fixes and speed work. The phone app's own code is unchanged apart from the version number, and the web app is parked here, so what reaches him is the server:
+
+- After a restart, a chat finishes the turn that was cut off before it takes a delegated result, and a follow-up waits for the command the restart cut.
+- Claude: reports sent with its SendUserMessage tool stay in the chat, and held or expired messages from another session are shown.
+- Antigravity: a message sent while a subagent works stays above its reply, and its error texts are clearer.
+- Less database work when opening saved chats, loading earlier messages, searching messages and committing. Not measured on hbots.
+- The Cloudflare tunnel behind T3 Connect retries sooner after Cloudflare rejects it.
+
+Claude Opus 5.6 stays the default for new Claude bots, and everything from 1.68.7 to 1.68.12 is still in.
+
+## Decisions (Harout, 23 Dec)
+
+| Upstream change                                           | What we do                                                                             | Record                                    |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------- |
+| File links in the web coding chat open in a dialog        | Kept the feature and its setting; the side panel stays the default                     | held `file-links-open-in-dialog`          |
+| Delegated Claude tasks start without the Artifact tools   | Taken. The chat that delegates keeps them; `CLAUDE_CODE_ARTIFACT` on the provider wins | accepted `claude-delegate-artifact-tools` |
+| Tool texts over 128 \* 1024 characters are cut when saved | Left out. The rest of that commit is in, with "Delete old tool calls" off              | held `tool-output-storage-cap`            |
+| One line telling Claude who moved a command to background | Taken, bots get it. Other new upstream guidance stays off for bots                     | accepted `bot-background-move-note`       |
+
+All four are in `scripts/personal/sync/held-upstream.json`. Earlier holds are unchanged. If "Delete old tool calls" is ever turned on (Settings, Labs), it permanently deletes old tool calls and reasoning once the database passes 1 GiB; the live one is 2.33 GB.
+
+## Known and not fixed
+
+These fail on the 1.68.12 code too. No release check runs them:
+
+- `SessionStore.test.ts` "takes scopes from the session record", and `ManagedPolicy.test.ts` "covers every manageable setting" (its fixture lacks deepseek).
+- Web test files that import `@effect/vitest` cannot load ("failed to find the current suite").
+- A type error in `packages/client-runtime/src/personal/state/threads-sync.test.ts` (`saveThreadIfNewer`).
 
 ## Held and risks
 
-- No phone-compat drift.
+- Phone compatibility with the live app: no holds. The live phone app 1.68.12 passed its basic flows against this server (below).
+- Going back to 1.68.12 works: no schema change, and it opened the copy this release had used.
+- The new Cloudflare address form (`words.z1.trycloudflare.com`), accepted since `2771bebafe3`, has not turned up in a real phone check yet: both runs got the classic form.
+- Release tool: the installed copy already has the i18n-audit rule and the new `verify.mjs`. Do NOT run the full `install.sh`: it would put back an older `heavy-job.sh`.
 
 ## Verification
 
-- Gates on `86bd3c9a2064`: PASS (1058 s, budget 5 cores; `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.13/gates-86bd3c9a2064.log`).
+- Gates on `86bd3c9a2064`: PASS (1058 s, budget 5 cores; `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.13/gates-86bd3c9a2064.log`). An earlier run on `b61b149c47b8` was red on the parity ledger and the golden test selection only; both were updated to match upstream.
+- New phone app 1.68.13 on the emulator: 19 of 19 flows pass (`/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.13/emulator-new-1.68.13.out`). An x86_64 build of `b61b149c47b8`; the release commit after it changes only a test ledger and a test fixture.
+- Live phone app 1.68.12 against this server: flows 1, 7, 9 and 12 pass (`/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.13/emulator-old-phone.out`). The first try stopped at setup because the new phone app's run held the same ports.
 - Migration rehearsal: `/home/harout/.personal-bots/upstream-sync-linux/runs/20261223T071116Z/rehearsal.log`.
 - Sync run: `/home/harout/.personal-bots/upstream-sync-linux/runs/20261223T071116Z`.
 
 ## Ship (needs Harout's OK)
 
-Ship folder `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.13/ship`: `prep-runner.sh` has run (prepare, guards, dry run); `arm.sh` arms the release waiter and `finish-launch.sh` starts the finisher. Nothing is armed.
+Ship folder `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.13/ship`: `prep-runner.sh` runs prepare, guards and dry run (results in `*.log` there); `arm.sh` arms the release waiter and `finish-launch.sh` starts the finisher. Nothing is armed.
 
 ## Gate evidence
 
