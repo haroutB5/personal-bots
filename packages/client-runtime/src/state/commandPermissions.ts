@@ -1,14 +1,16 @@
 import {
-  clientRpcRequiredScopes,
   sessionGrantsScope,
-  type EnvironmentId,
   type AuthEnvironmentScope,
   type SessionGrantInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { clientRpcRequiredScopes } from "@t3tools/contracts/clientRpcPermissions";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { scopeRequiredError } from "../rpc/client.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";

@@ -3,24 +3,30 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  McpServerName,
+  type McpServerProjectOverrides,
+  type ThreadToolOverrides,
+} from "@t3tools/contracts/agentTools";
+import {
   EnvironmentId,
   EventId,
-  type ModelSelection,
+  ProjectId,
+  ThreadId,
+  type ProviderSessionId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   type OrchestrationV2AppThread,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ProviderSessionId,
-  ThreadId,
-  ServerSettingsError,
-  type ThreadToolOverrides,
-  type McpServerProjectOverrides,
   missingWorkspaceMessage,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  ServerSettingsError,
   type ServerSettings as ServerSettingsType,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -34,11 +40,13 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
-import { HttpServer } from "effect/http";
+import * as TestClock from "effect/testing/TestClock";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { applyOrchestrationV2ProjectionEvent } from "../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
+import * as ServerConfig from "../config.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -49,6 +57,11 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as CommandRelay from "../mcp/CommandRelay.ts";
+import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
+import * as McpGateway from "../mcp/McpGateway.ts";
+import { McpGatewayHeldOff } from "../mcp/mcpGatewayHold.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -750,6 +763,7 @@ function layerTest(input: {
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
+  readonly mcpGatewayLayer?: Layer.Layer<McpGateway.McpGateway | CommandRelay.CommandRelay>;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -891,6 +905,7 @@ function layerTest(input: {
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           layerTestProjectService,
           ...(input.portDiscoveryLayer === undefined ? [] : [input.portDiscoveryLayer]),
+          ...(input.mcpGatewayLayer === undefined ? [] : [input.mcpGatewayLayer]),
           ...(input.toolCallSweepGate === undefined
             ? []
             : [layerGatedToolCallSweepProjectionStore(input.toolCallSweepGate)]),
@@ -1616,6 +1631,53 @@ it.effect.each<{
       }),
     );
   }),
+);
+
+it.effect(
+  "a replaced program reopens a shared session unless another thread is starting on it",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const open = Effect.fnUntraced(function* (name: string) {
+          const threadId = ThreadId.make(`thread-provider-session-manager-${name}`);
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          return manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        });
+        const openFirst = Effect.scoped(yield* open("first"));
+        const openSecond = yield* open("second");
+        const original = yield* openFirst;
+        yield* Ref.set(replaced, true);
+        const reopened = yield* openFirst;
+        assert.notStrictEqual(reopened, original);
+        yield* Ref.set(replaced, false);
+        yield* Effect.gen(function* () {
+          assert.strictEqual(yield* openSecond, reopened);
+          yield* Ref.set(replaced, true);
+          assert.strictEqual(yield* openFirst, reopened);
+        }).pipe(Effect.scoped);
+        // The second thread's start ended without a turn.
+        assert.notStrictEqual(yield* openFirst, reopened);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            runtime: { programReplaced: Ref.get(replaced) },
+          }),
+        ),
+      );
+    }),
 );
 
 it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
@@ -2418,6 +2480,71 @@ it.effect(
         ),
       );
     }),
+);
+
+// hbots hold mcp-gateway-always-on: fails if an upstream sync turns the gateway on for bots.
+it.effect(
+  "ProviderSessionManagerV2 leaves a bot's MCP servers alone while the gateway is held",
+  () =>
+    Effect.gen(function* () {
+      const files = { type: "stdio" as const, command: "files-mcp", args: [], env: [] };
+      const openedWith = Effect.fnUntraced(function* (heldOff: boolean | undefined) {
+        const mcpConfigs = yield* Ref.make<
+          ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+        >([]);
+        yield* Effect.gen(function* () {
+          const eventSink = yield* EventSink.EventSinkV2;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const now = yield* DateTime.now;
+          const threadId = ThreadId.make("thread-provider-session-manager-gateway");
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              state: yield* Ref.make(emptyState),
+              idleTimeoutMs: 1_000,
+              mcpConfigs,
+              serverSettingsLayer: ServerSettings.layerTest({
+                mcpServers: { [McpServerName.make("files")]: { transport: files } },
+              }),
+              mcpGatewayLayer: CommandRelay.layer.pipe(
+                Layer.provideMerge(McpGateway.layer),
+                Layer.provide(McpClientOAuth.layer),
+                Layer.provide(ServerSecretStore.layer),
+                Layer.provide(
+                  ServerConfig.layerTest(process.cwd(), { prefix: "t3-gateway-hold-" }),
+                ),
+                Layer.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer)),
+                Layer.provide(NodeCrypto.layer),
+                Layer.orDie,
+              ),
+            }).pipe(
+              Layer.provide(
+                heldOff === undefined ? Layer.empty : Layer.succeed(McpGatewayHeldOff, heldOff),
+              ),
+            ),
+          ),
+        );
+        return (yield* Ref.get(mcpConfigs))[0];
+      });
+
+      const held = yield* openedWith(undefined);
+      assert.isUndefined(held?.relayCommands);
+      assert.deepEqual(
+        held?.tools?.servers.map(({ transport }) => transport),
+        [files],
+      );
+      // The same session with upstream's behaviour, so the check above cannot pass by accident.
+      assert.isDefined((yield* openedWith(false))?.relayCommands);
+    }).pipe(Effect.scoped),
 );
 
 it.effect(

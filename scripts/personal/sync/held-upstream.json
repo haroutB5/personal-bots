@@ -184,6 +184,24 @@
       "decidedOn": "2026-12-23",
       "decision": "Hold. Leave out the capToolItemForStorage call and ship the rest of the commit, with Delete old tool calls off.",
       "upstream": "513119bf6dd"
+    },
+    {
+      "id": "mcp-gateway-always-on",
+      "aliases": ["decision:mcp-gateway-always-on"],
+      "shas": ["2463d7d0450", "0c320fcdc66"],
+      "area": "agent MCP servers (apps/server mcp/mcpGatewayHold.ts, orchestration-v2/ProviderSessionManager.ts, mcpApps/McpSignIn.ts)",
+      "whatChanged": "Upstream drops the MCP gateway's Labs switch and always routes agents' configured MCP servers, and command servers on first use, through its own relay. The fork takes both commits but McpGatewayHeldOff keeps the gateway off, so bots reach their MCP servers directly and hbots Connections keep their own path.",
+      "options": [
+        "Keep the gateway off",
+        "Turn the gateway on, so command MCP servers start on first use and one sign-in serves every agent"
+      ],
+      "recommendation": "Keep it off until hbots Connections and bot isolation have been tested through the gateway.",
+      "holdBy": "keep_ours",
+      "revertCommit": null,
+      "heldAt": "2026-12-24",
+      "decidedOn": "2026-12-24",
+      "decision": "Hold. Keep the gateway off without reverting the commits. hbots Connections keep working as before.",
+      "upstream": "62611089b92"
     }
   ],
   "$acceptedComment": "Decisions the owner has already answered. A key listed here is settled: ship that upstream change like any other improvement, never hold it and never ask again. The daily sync also matches a triage decision by `aliases` (other names it has been given) and by upstream `shas`. Remove an entry only if the owner changes his mind.",
@@ -225,6 +243,13 @@
       "shas": ["0633beaea7e"],
       "decidedOn": "2026-12-23",
       "decision": "Take upstream 0633beaea7e: bots get the one line saying that Manually backgrounded by user means T3 Code moved the command. Other new upstream guidance stays off for bots."
+    },
+    {
+      "key": "opencode-native-scheduler-off",
+      "aliases": ["decision:opencode-native-scheduler-off"],
+      "shas": ["3c861c2439c"],
+      "decidedOn": "2026-12-24",
+      "decision": "Take upstream 3c861c2439c: OpenCode's own scheduler tools are off inside T3 threads; schedules go through hbots routines. Checked first: no OpenCode automation or schedule existed on this server."
     }
   ],
   "$mergeRulesComment": "Exact-path merge rules for the daily upstream sync (lib/conflicts.mjs, tier rule), read at the base like the rest of this file. take-upstream takes upstream's file, keep-our-delete and accept-upstream-delete resolve a delete; followUp names a follow-up script under scripts/personal/sync/ run after pnpm install. Never a glob.",

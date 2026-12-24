@@ -1,4 +1,5 @@
-import type { OrchestrationV2ThreadHistoryPage, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadHistoryPage } from "@t3tools/contracts/orchestrationV2";
 import { restoreHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

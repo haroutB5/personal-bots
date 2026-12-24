@@ -1,6 +1,6 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
-import type { McpSchema } from "effect/ai";
+import type * as McpSchema from "effect/ai/McpSchema";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -26,12 +26,10 @@ export const layer = McpToolAccess.toLayer(ToolSearchToolkit, {
                 personalBot,
                 McpToolExposure.personalBotListingOptions(scope.capabilities),
               );
-      return {
-        tools: yield* exposure.search(scope.thread.providerSessionId, query, {
-          mode: scope.toolExposure,
-          filter,
-        }),
-      };
+      return yield* exposure.search(scope.thread.providerSessionId, query, {
+        mode: scope.toolExposure,
+        filter,
+      });
     }),
   ),
   tool_call: McpToolAccess.readsAsCaller(({ name, arguments: args }) =>

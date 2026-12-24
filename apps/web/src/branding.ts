@@ -1,4 +1,5 @@
-import { PERSONAL_APP_BASE_NAME, type DesktopAppBranding } from "@t3tools/contracts";
+import { PERSONAL_APP_BASE_NAME } from "@t3tools/contracts/personalAppIdentity";
+import type { DesktopAppBranding } from "@t3tools/contracts/ipc";
 import {
   formatAppDisplayName,
   resolveHostedAppChannelLabel,

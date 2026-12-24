@@ -1,10 +1,5 @@
-import {
-  CommandId,
-  type CommandReceiptLookup,
-  NonNegativeInt,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, NonNegativeInt, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CommandReceiptLookup } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -1,23 +1,24 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
+import { AuthSessionId, EnvironmentId, RpcClientId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type {
+  ServerProviderUsageWindow,
+  UsageLimitSourceSnapshot,
+} from "@t3tools/contracts/providerUsageLimits";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
-  AuthSessionId,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RpcClientId,
-  SecretProviderId,
-  SecretProviderKind,
   ServerConfigStreamEvent,
-  UsageLimitSourceId,
   applyUsageLimitSourceCheckStamps,
   usageLimitSourceCheckStamps,
   type ServerProvider,
-  type ServerProviderUsageWindow,
+} from "@t3tools/contracts/server";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  SecretProviderKind,
   type ServerSettings as ServerSettingsValue,
-  type UsageLimitSourceSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
+import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Duration from "effect/Duration";
 import { collectLimitAccounts } from "@t3tools/shared/usageLimits";
@@ -31,7 +32,8 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
@@ -404,9 +406,20 @@ it.effect(
               },
             },
           }),
-          Layer.mock(BackgroundPolicy.BackgroundPolicy)({
-            shouldRunScopeWork: () => Effect.succeed(true),
-          }),
+          Layer.effect(
+            BackgroundPolicy.BackgroundPolicy,
+            Effect.map(BackgroundPolicy.make(), (policy) =>
+              BackgroundPolicy.BackgroundPolicy.of({
+                ...policy,
+                shouldRunScopeWork: () => Effect.succeed(true),
+              }),
+            ),
+          ).pipe(
+            Layer.provide([
+              Layer.effect(HostPowerMonitor.HostPowerMonitor, HostPowerMonitor.make()),
+              ServerSettings.layerTest(),
+            ]),
+          ),
           Layer.succeed(SecretResolver.SecretResolver, {
             label: (provider) => Effect.succeed(provider),
             read: (references) => Effect.succeed(references.map(() => undefined)),

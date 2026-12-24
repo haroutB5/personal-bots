@@ -820,6 +820,16 @@ const migrationEntries = [
   ],
   // Upstream 178_ScheduledTaskCreatedFrom, renumbered (see upstreamMigrationIds.ts).
   [254, "ScheduledTaskCreatedFrom", () => import("./Migrations/178_ScheduledTaskCreatedFrom.ts")],
+  // Upstream 179_ContextHandoffWindowIndex, renumbered (see upstreamMigrationIds.ts).
+  [255, "ContextHandoffWindowIndex", () => import("./Migrations/179_ContextHandoffWindowIndex.ts")],
+  // Upstream 180_ScopedMessageSearchThreadTriggers, renumbered (see upstreamMigrationIds.ts).
+  [
+    256,
+    "ScopedMessageSearchThreadTriggers",
+    () => import("./Migrations/180_ScopedMessageSearchThreadTriggers.ts"),
+  ],
+  // Upstream 181_RefreshEscapeSearchText, renumbered (see upstreamMigrationIds.ts).
+  [257, "RefreshEscapeSearchText", () => import("./Migrations/181_RefreshEscapeSearchText.ts")],
   // Ids are contiguous. The migrator runs only ids above the latest applied
   // one, so every new migration (ours or upstream's) takes the next free id;
   // never deploy a gap. Upstream migrations keep their file name and are
@@ -830,10 +840,10 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
 // hbots ids: upstream's list (60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99,
-// 130, 133, 134, 139, 149, 153, 161, 163, 165, 168) mapped through UPSTREAM_MIGRATION_IDS.
+// 130, 133, 134, 139, 149, 153, 161, 163, 165, 168, 181) mapped through UPSTREAM_MIGRATION_IDS.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   120, 122, 123, 125, 127, 128, 131, 132, 149, 150, 153, 154, 156, 167, 171, 174, 175, 178, 208,
-  210, 215, 225, 229, 237, 239, 241, 244,
+  210, 215, 225, 229, 237, 239, 241, 244, 257,
 ]);
 
 // The newest migration that can outlast the fixed 30-minute deadline of older service launchers on

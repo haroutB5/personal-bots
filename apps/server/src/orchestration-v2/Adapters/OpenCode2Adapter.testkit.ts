@@ -1,11 +1,11 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  ProviderInstanceId,
   ProviderReplayEntry,
   type ProviderReplayTranscript,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -282,6 +282,7 @@ export const replayServer = (
           ? // Upstream's recovery tests expect a replaced server; the fork's resubscribe tests pass `alive`.
             Effect.succeed(false)
           : Effect.sync(() => options.alive?.current ?? true),
+      environment: {},
       ...(options?.external ? {} : { processExit: options?.processExit ?? Effect.never }),
     };
     const borrowers = options?.borrowers;

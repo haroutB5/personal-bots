@@ -1,5 +1,5 @@
 import type { SDKRateLimitInfo } from "@anthropic-ai/claude-agent-sdk";
-import type { ServerProviderUsageLimits } from "@t3tools/contracts";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import { describe, expect, it } from "vite-plus/test";
 
 import { applyUsageLimitsUpdate } from "@t3tools/provider-core/server/usageLimits";

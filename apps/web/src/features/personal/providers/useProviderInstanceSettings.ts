@@ -6,7 +6,6 @@ import type {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 
-import { buildProviderInstanceUpdatePatch } from "~/components/settings/SettingsPanels.logic";
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "~/hooks/useSettings";
 
 export interface ProviderInstanceSettings {
@@ -23,8 +22,7 @@ export interface ProviderInstanceSettings {
  * Edits one provider instance's saved settings from the phone: the Use for bots
  * switch, a key in the instance environment (the same sensitive entry the
  * desktop key field writes, so the server keeps redacting it), and config
- * fields such as OpenCode's server address. Writes go through the same patch
- * builder as the desktop panel.
+ * fields such as OpenCode's server address.
  */
 export function useProviderInstanceSettings(
   environmentId: EnvironmentId,
@@ -36,7 +34,9 @@ export function useProviderInstanceSettings(
   const instance = settings.providerInstances?.[instanceId] ?? null;
 
   const write = (next: ProviderInstanceConfig) => {
-    updateSettings(buildProviderInstanceUpdatePatch({ settings, instanceId, instance: next }));
+    updateSettings({
+      providerInstances: { ...settings.providerInstances, [instanceId]: next },
+    });
   };
 
   const setEnabled = (enabled: boolean) => {

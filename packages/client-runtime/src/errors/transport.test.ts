@@ -1,4 +1,4 @@
-import { RpcClientError } from "effect/rpc";
+import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as Socket from "effect/socket/Socket";
 import { describe, expect, it } from "vite-plus/test";
 

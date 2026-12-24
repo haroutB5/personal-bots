@@ -99,6 +99,13 @@ const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")
         Effect.fail(new ServerOwnsDatabaseError({ stateDir })),
     }),
   );
+  const sql = yield* SqlClient.SqlClient;
+  // Existing databases need doctor's offline VACUUM to add pointer maps for this mode.
+  const tables = yield* sql<{
+    readonly count: number;
+  }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
+  if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
+  yield* sql`PRAGMA journal_mode = WAL;`;
   yield* runMigrations();
 }, Effect.scoped);
 
@@ -118,108 +125,125 @@ export const lastSetup: { durationMs?: number; migrated?: boolean } = {};
 // Set when a database file starts to open, so the setup time includes the file check and the open.
 let openStartedAtMs: number | undefined;
 
-const layerSetup = <E = never, R = never>(
-  dbPath?: string,
-  migrate?: Effect.Effect<unknown, E, R>,
+const makeLayerSetup = <E, R>(
+  migrate: Effect.Effect<unknown, E, R>,
+  options?: { readonly cli?: boolean; readonly dbPath?: string },
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      const cli = options?.cli === true;
+      const dbPath = options?.dbPath;
       const startedAtMs = openStartedAtMs ?? (yield* Clock.currentTimeMillis);
       openStartedAtMs = undefined;
       // CLI and server write from separate processes; wait rather than fail with SQLITE_BUSY.
       yield* sql`PRAGMA busy_timeout = 5000;`;
       const { latest } = yield* checkMigrations();
       yield* sql`PRAGMA foreign_keys = ON;`;
-      // Existing databases need doctor's offline VACUUM to add pointer maps for this mode.
-      const tables = yield* sql<{
-        readonly count: number;
-      }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
-      if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
-      yield* sql`PRAGMA journal_mode = WAL;`;
       const synchronousEnv = yield* readEnv("T3CODE_SQLITE_SYNCHRONOUS");
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
       // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.
       yield* sql.unsafe(`PRAGMA synchronous = ${sqliteSynchronousFromEnv(synchronousEnv)};`);
-      // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
-      yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
       const cacheMb = sqliteCacheMbFromEnv(yield* readEnv("T3CODE_SQLITE_CACHE_MB"));
       if (cacheMb !== null) {
         // Negative = KiB, so the size does not depend on the page size.
         yield* sql.unsafe(`PRAGMA cache_size = -${cacheMb * 1024};`);
       }
-      // PASSIVE checkpoints retain peak WAL size until the last connection closes.
-      yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
       // Upstream 335a33ed708: skip the migrator when the database is already at or past this
       // build (hbots keeps unknown later ids as a warning, see Migrations.ts).
-      if (latest < BUILD_MIGRATION_HEAD) {
-        // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
-        yield* sql`PRAGMA temp_store = FILE;`;
-        yield* migrate ?? runMigrations();
-      }
-      yield* sql`PRAGMA temp_store = MEMORY;`;
-      if (
-        dbPath !== undefined &&
-        sqliteCheckpointWorkerEnabled(yield* readEnv("T3CODE_SQLITE_CHECKPOINT_WORKER"))
-      ) {
-        const restore = sql`PRAGMA wal_autocheckpoint = 1000`.pipe(
-          Effect.tap(() =>
-            Effect.logWarning(
-              "SQLite checkpoint worker unavailable; restored main-thread auto-checkpoints",
-            ),
-          ),
-          Effect.catchCause((cause) =>
-            Effect.logError("Failed to restore SQLite auto-checkpoints", cause),
-          ),
-        );
-        const runFork = Effect.runForkWith(yield* Effect.context<never>());
-        const checkpoint = yield* Effect.acquireRelease(
-          Effect.promise(() =>
-            startSqliteCheckpointWorker({
-              filename: dbPath,
-              synchronous: sqliteSynchronousFromEnv(synchronousEnv),
-              onFailure: () => {
-                runFork(restore);
-              },
-              onWarning: (message) => {
-                runFork(Effect.logWarning(message));
-              },
-              onCheckpoint: (result) => {
-                if (result.ms >= 1000)
-                  runFork(Effect.logWarning("SQLite background checkpoint", result));
-              },
-            }),
-          ),
-          (handle) => Effect.promise(() => handle.stop()),
-        );
-        if (checkpoint.active) {
-          yield* sql`PRAGMA wal_autocheckpoint = 0`;
-          // Failure can race startup; never leave the writer without a checkpointer.
-          if (!checkpoint.active) yield* restore;
+      if (cli) {
+        if (latest < BUILD_MIGRATION_HEAD) {
+          yield* sql`PRAGMA temp_store = FILE;`;
+          yield* migrate;
+        } else {
+          // A running server owns WAL checkpointing; avoid synchronous checkpoints on a large WAL.
+          yield* sql`PRAGMA wal_autocheckpoint = 0;`;
         }
-      }
-      // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
-      // Connections cache stats; reload after deleting them.
-      const statTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'`;
-      if (statTables.length > 0) {
-        yield* sql`DELETE FROM sqlite_stat1;`;
-        yield* sql`ANALYZE sqlite_schema;`;
+        yield* sql`PRAGMA temp_store = MEMORY;`;
+      } else {
+        // Existing databases need doctor's offline VACUUM to add pointer maps for this mode.
+        const tables = yield* sql<{
+          readonly count: number;
+        }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
+        if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
+        yield* sql`PRAGMA journal_mode = WAL;`;
+        // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
+        yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
+        // PASSIVE checkpoints retain peak WAL size until the last connection closes.
+        yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
+        if (latest < BUILD_MIGRATION_HEAD) {
+          // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
+          yield* sql`PRAGMA temp_store = FILE;`;
+          yield* migrate;
+        }
+        yield* sql`PRAGMA temp_store = MEMORY;`;
+        if (
+          dbPath !== undefined &&
+          sqliteCheckpointWorkerEnabled(yield* readEnv("T3CODE_SQLITE_CHECKPOINT_WORKER"))
+        ) {
+          const restore = sql`PRAGMA wal_autocheckpoint = 1000`.pipe(
+            Effect.tap(() =>
+              Effect.logWarning(
+                "SQLite checkpoint worker unavailable; restored main-thread auto-checkpoints",
+              ),
+            ),
+            Effect.catchCause((cause) =>
+              Effect.logError("Failed to restore SQLite auto-checkpoints", cause),
+            ),
+          );
+          const runFork = Effect.runForkWith(yield* Effect.context<never>());
+          const checkpoint = yield* Effect.acquireRelease(
+            Effect.promise(() =>
+              startSqliteCheckpointWorker({
+                filename: dbPath,
+                synchronous: sqliteSynchronousFromEnv(synchronousEnv),
+                onFailure: () => {
+                  runFork(restore);
+                },
+                onWarning: (message) => {
+                  runFork(Effect.logWarning(message));
+                },
+                onCheckpoint: (result) => {
+                  if (result.ms >= 1000)
+                    runFork(Effect.logWarning("SQLite background checkpoint", result));
+                },
+              }),
+            ),
+            (handle) => Effect.promise(() => handle.stop()),
+          );
+          if (checkpoint.active) {
+            yield* sql`PRAGMA wal_autocheckpoint = 0`;
+            // Failure can race startup; never leave the writer without a checkpointer.
+            if (!checkpoint.active) yield* restore;
+          }
+        }
+        // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
+        // Connections cache stats; reload after deleting them.
+        const statTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'`;
+        if (statTables.length > 0) {
+          yield* sql`DELETE FROM sqlite_stat1;`;
+          yield* sql`ANALYZE sqlite_schema;`;
+        }
       }
       lastSetup.durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAtMs);
       lastSetup.migrated = latest < BUILD_MIGRATION_HEAD;
     }).pipe(Effect.withSpan("Sqlite.setup")),
   );
 
-const makeLayerFromPath = <E = never, R = never>(migrate?: Effect.Effect<unknown, E, R>) =>
+const makeLayerFromPath = <E, R>(
+  makeSetup: (dbPath: string) => Layer.Layer<never, E, R>,
+  options?: { readonly workers?: boolean },
+) =>
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const sqliteClientLayer = yield* SqliteClientLayer;
+    const workers = options?.workers ?? true;
     openStartedAtMs = yield* Clock.currentTimeMillis;
     yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
     // Read once at startup: one serialized worker owns the writer unless the
     // kill switch is set, and `off` restores the in-thread bridge exactly.
-    const worker = sqliteWorkerEnabled(yield* readEnv("T3CODE_SQLITE_WORKER"));
+    const worker = workers && sqliteWorkerEnabled(yield* readEnv("T3CODE_SQLITE_WORKER"));
     yield* Effect.logInfo(
       `SQLite connection mode: ${worker ? "worker" : "inline"} (${path.basename(dbPath)})`,
     );
@@ -247,16 +271,17 @@ const makeLayerFromPath = <E = never, R = never>(migrate?: Effect.Effect<unknown
       );
     }
     return Layer.provideMerge(
-      layerSetup(dbPath, migrate),
+      makeSetup(dbPath),
       sqliteClientLayer({
         filename: dbPath,
+        // A CLI command opens the database beside the server, so it gets no worker of ours either.
         worker,
         // hbots hold sqlite-writer-worker: upstream passes `writerWorker: true` (its own writer
         // thread plus built-in checkpoint worker). hbots keeps its serialized worker
         // (T3CODE_SQLITE_WORKER) and sqliteCheckpointWorker; both writers at once would double the
         // checkpointers. Flip this to `writerWorker: true` (and drop our checkpoint block) to adopt.
         writerWorker: false,
-        readerWorker: true,
+        readerWorker: workers,
         spanAttributes: {
           "db.name": path.basename(dbPath),
           "service.name": "t3code-server",
@@ -270,10 +295,12 @@ const makeLayerFromPath = <E = never, R = never>(migrate?: Effect.Effect<unknown
   }, Layer.unwrap);
 
 // The server's writer already runs on its own worker, so its migrations stay off the main thread.
-export const layerFromPath = makeLayerFromPath();
+export const layerFromPath = makeLayerFromPath((dbPath) =>
+  makeLayerSetup(runMigrations(), { dbPath }),
+);
 
 export const layerMemory = Layer.provideMerge(
-  layerSetup(),
+  makeLayerSetup(runMigrations()),
   NodeSqliteClient.layer({ filename: ":memory:", worker: false }),
 );
 
@@ -291,4 +318,8 @@ const makeLayerConfig = <E, R>(
 export const layerConfig = makeLayerConfig(layerFromPath);
 
 /** For CLI commands: pending migrations run only while no server owns the T3 home. */
-export const layerCliConfig = makeLayerConfig(makeLayerFromPath(runMigrationsAsOwner()));
+export const layerCliConfig = makeLayerConfig(
+  makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner(), { cli: true }), {
+    workers: false,
+  }),
+);

@@ -17,42 +17,37 @@ import {
   AuthEnvironmentScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  type AuthAccessStreamEvent,
+  AuthSourceControlWriteScope,
+} from "@t3tools/contracts/auth";
+import {
   AuthSessionId,
-  CALM_HOST_PRESSURE,
   CheckpointId,
+  CommandId,
   CheckpointRef,
   CheckpointScopeId,
   NodeId,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
-  ORCHESTRATION_V2_WS_METHODS,
-  OrchestrationV2ThreadFamily,
   EnvironmentId,
   EventId,
-  GitManagerError,
   MessageId,
   ProjectId,
   ThreadId,
   TurnItemId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   RunId,
-  WS_METHODS,
-  WsRpcGroup,
-  WsServerRefreshProvidersRpc,
-  WsSubscribeServerConfigRpc,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_PROTOCOL_VERSION,
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+} from "@t3tools/contracts/environment";
+import { GitManagerError } from "@t3tools/contracts/git";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ThreadFamily,
   isListedThreadLineage,
   OrchestrationV2ThreadStreamItem,
-  SERVER_SETTINGS_DEFAULTS_DIGEST,
-  ServerConfigStreamEvent,
-  ServerSettingsUpdateResult,
-  applyServerProviderDeltas,
-  applyServerSettingsWirePatch,
-  expandCompactServerConfig,
-  expandProviderModelCapabilities,
-  serverConfigSnapshotDigest,
-  type AuthAccessStreamEvent,
   type OrchestrationV2AppThread,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2CheckpointScope,
@@ -62,15 +57,31 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
-  type OrchestrationProjectShell,
-  type ProviderOptionDescriptor,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageLimits";
+import { CALM_HOST_PRESSURE } from "@t3tools/contracts/resourceTelemetry";
+import {
+  WS_METHODS,
+  WsRpcGroup,
+  WsServerRefreshProvidersRpc,
+  WsSubscribeServerConfigRpc,
+} from "@t3tools/contracts/rpc";
+import {
+  ServerConfigStreamEvent,
+  applyServerProviderDeltas,
+  expandCompactServerConfig,
+  expandProviderModelCapabilities,
+  serverConfigSnapshotDigest,
   type ServerProvider,
-  UsageLimitSourceId,
-  type UsageLimitSourceSnapshot,
-  AuthSourceControlWriteScope,
-  CommandId,
-  SourceControlRepositoryError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
+import {
+  SERVER_SETTINGS_DEFAULTS_DIGEST,
+  ServerSettingsUpdateResult,
+  applyServerSettingsWirePatch,
+} from "@t3tools/contracts/settings";
+import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
+import { SourceControlRepositoryError } from "@t3tools/contracts/sourceControl";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
   KEYBINDINGS_DEFAULTS_DIGEST,
@@ -90,7 +101,9 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { Headers, HttpRouter, HttpServer } from "effect/http";
+import * as Headers from "effect/http/Headers";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as Context from "effect/Context";
 import * as Ws from "./ws.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
@@ -184,7 +197,11 @@ import * as PersonalExternalMcpService from "./personal/externalMcp/PersonalExte
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { ThreadWorktreeRestore } from "./workspace/restoreMissingWorktree.ts";
 import { layerUnusedPersonalWsServices } from "./personal/testing/personalWsMocks.ts";
-import { type Rpc, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
+import type * as Rpc from "effect/rpc/Rpc";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcMessage from "effect/rpc/RpcMessage";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as RpcServer from "effect/rpc/RpcServer";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
@@ -951,7 +968,11 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
         ["thread.updated", longGapHead, "thread:active"],
       ],
     );
-    assert.deepEqual(longGapItems.at(-1), { kind: "synchronized", throughSequence: longGapHead });
+    assert.deepEqual(longGapItems.at(-1), {
+      kind: "synchronized",
+      throughSequence: longGapHead,
+      eventLogId: store.eventLogId,
+    });
     assert.deepEqual(shellReads, [["thread:archived", "thread:missing", "thread:active"]]);
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
@@ -1078,7 +1099,9 @@ it.effect(
           requestCompletionMarker: true,
         }),
       );
-      assert.deepEqual(firstResume, [{ kind: "synchronized", throughSequence: 10_900 }]);
+      assert.deepEqual(firstResume, [
+        { kind: "synchronized", throughSequence: 10_900, eventLogId: store.eventLogId },
+      ]);
 
       // Idle resume at highWater omits throughSequence.
       const idleResume = Array.from(
@@ -1088,7 +1111,7 @@ it.effect(
           requestCompletionMarker: true,
         }),
       );
-      assert.deepEqual(idleResume, [{ kind: "synchronized" }]);
+      assert.deepEqual(idleResume, [{ kind: "synchronized", eventLogId: store.eventLogId }]);
 
       // Full snapshot omits throughSequence on synchronized (snapshot already carries snapshotSequence).
       const fullSnapshot = Array.from(
@@ -1098,7 +1121,7 @@ it.effect(
       );
       assert.deepEqual(
         fullSnapshot.map((item) => (item.kind === "synchronized" ? item : { kind: item.kind })),
-        [{ kind: "snapshot" }, { kind: "synchronized" }],
+        [{ kind: "snapshot" }, { kind: "synchronized", eventLogId: store.eventLogId }],
       );
 
       // Old client omitting requestCompletionMarker receives no synchronized marker.
@@ -1129,7 +1152,7 @@ it.effect(
         ),
         [
           { kind: "project.updated", sequence: visible },
-          { kind: "synchronized", throughSequence: 11_001 },
+          { kind: "synchronized", throughSequence: 11_001, eventLogId: store.eventLogId },
         ],
       );
 
@@ -1222,7 +1245,7 @@ it.effect(
         ),
         [
           { kind: "project.updated", sequence: visible },
-          { kind: "synchronized", throughSequence: afterSecondGap },
+          { kind: "synchronized", throughSequence: afterSecondGap, eventLogId: store.eventLogId },
         ],
       );
 
@@ -1240,7 +1263,7 @@ it.effect(
         }),
       );
       assert.deepEqual(changesAllFiltered, [
-        { kind: "synchronized", throughSequence: afterLongFiltered },
+        { kind: "synchronized", throughSequence: afterLongFiltered, eventLogId: store.eventLogId },
       ]);
 
       // Oversize event replay falls back to verified changed-key replay when covered, or refuses when not.
@@ -1260,7 +1283,7 @@ it.effect(
         ),
       );
       assert.deepEqual(oversizeCovered, [
-        { kind: "synchronized", throughSequence: afterLongFiltered },
+        { kind: "synchronized", throughSequence: afterLongFiltered, eventLogId: store.eventLogId },
       ]);
 
       // Evicting the cursor from ShellChangeLog (> 50 distinct keys) forces snapshot-required or an
@@ -1303,7 +1326,7 @@ it.effect(
       );
       assert.deepEqual(
         evictedSnapshot.map((item) => (item.kind === "synchronized" ? item : { kind: item.kind })),
-        [{ kind: "snapshot" }, { kind: "synchronized" }],
+        [{ kind: "snapshot" }, { kind: "synchronized", eventLogId: store.eventLogId }],
       );
       const oversizeEvicted = Array.from(
         yield* runShell(
@@ -1526,7 +1549,11 @@ it.live.each(["events", "changes", "live", "live-compact-deltas"] as const)(
         const syncItem = items[0];
         const snapItem = items[1];
         const patchItem = items[2];
-        assert.deepEqual(syncItem, { kind: "synchronized", throughSequence: highWater });
+        assert.deepEqual(syncItem, {
+          kind: "synchronized",
+          throughSequence: highWater,
+          eventLogId: store.eventLogId,
+        });
         assert.isTrue(
           snapItem?.kind === "snapshot" &&
             snapItem.compactShell === true &&
@@ -3005,7 +3032,10 @@ const layerUnusedWsRpcServices = Layer.mergeAll(
   McpProviderSessions.layer,
   Layer.mock(AgentMcpServers.AgentMcpServers)({}),
   Layer.mock(ModelManifest.ModelManifest)({}),
-  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
+  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+    eventLogId: "unused",
+    holdsCursor: () => true,
+  }),
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
   Layer.mock(PairingGrantStore.PairingGrantStore)({}),

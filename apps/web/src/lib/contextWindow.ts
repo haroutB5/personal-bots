@@ -1,4 +1,4 @@
-import type { ThreadTokenUsageSnapshot } from "@t3tools/contracts";
+import type { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
 
 const formats = new Map<string, Intl.NumberFormat>();
 

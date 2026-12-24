@@ -138,6 +138,7 @@ export default mergeConfig(
         },
       ],
       // SEA embeds one entry; expose the workers as hidden subcommands.
+      // Desktop precompiles server.mjs. Shared chunks can also be named server-<hash>.mjs.
       entry: packBootstrap
         ? ["src/bin.ts"]
         : packExecutable
@@ -147,6 +148,7 @@ export default mergeConfig(
               "src/claude-history-worker.ts",
               "src/memory-embedding-worker.ts",
               "src/usage-transcript-worker.ts",
+              "src/server.ts",
               "src/perf-linux-helper.ts",
             ],
       outDir: packBootstrap ? "dist-exe" : packExecutable ? cliAssetDir : "dist",

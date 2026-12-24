@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 
 import {
+  PROVIDER_API_KEY_FIELDS,
   hasSavedProviderApiKey,
   providerApiKeyCheckLine,
   providerApiKeyField,
@@ -25,7 +26,10 @@ import {
   withoutProviderApiKey,
 } from "../../components/settings/providerApiKeys";
 import { ProviderApiKeyRow } from "../../components/settings/ProviderApiKeyRow";
-import { getProviderSummary } from "../../components/settings/providerStatus";
+import {
+  getProviderSummary,
+  REQUIRED_API_KEY_LABELS,
+} from "@t3tools/client-runtime/provider-status";
 
 const deepSeekField = providerApiKeyField("deepseek")!;
 
@@ -201,6 +205,16 @@ describe("the DeepSeek card's status", () => {
       headline: "Add your DeepSeek API key",
       detail: "Set it in this instance's settings. Keys come from platform.deepseek.com.",
     });
+  });
+
+  it("keeps the shared key names in step with the required key fields", () => {
+    expect(REQUIRED_API_KEY_LABELS).toEqual(
+      Object.fromEntries(
+        Object.entries(PROVIDER_API_KEY_FIELDS)
+          .filter(([, field]) => field.required)
+          .map(([driver, field]) => [driver, field.label]),
+      ),
+    );
   });
 
   it("leaves a provider that also accepts a login alone", () => {

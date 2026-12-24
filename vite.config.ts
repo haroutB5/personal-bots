@@ -4,6 +4,10 @@ import * as NodeURL from "node:url";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
 import { cachedTestInclude, cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
+import {
+  FORK_CONTRACTS_BARREL_PATHS,
+  FORK_EFFECT_BARREL_PATHS,
+} from "./scripts/personal/lint/contractsBarrelPaths.ts";
 import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.json" with { type: "json" };
 
 const TEST_EXCLUDE = [
@@ -60,6 +64,11 @@ const RESTRICTED_IMPORT_PATHS = [
       "Import from an explicit @t3tools/client-runtime/* subpath. The package has no root export.",
   },
   {
+    name: "@t3tools/contracts",
+    message:
+      "Import from an explicit @t3tools/contracts/* subpath. The package has no root export: a barrel loads every schema.",
+  },
+  {
     name: "@pierre/diffs/react",
     importNames: ["CodeView"],
     message: "Use StyledDiffCodeView so web diff surfaces share styling and virtualized geometry.",
@@ -78,12 +87,35 @@ const RESTRICTED_IMPORT_PATHS = [
   },
 ];
 
+// personal-bots fork: the files on scripts/personal/lint/contractsBarrelPaths.ts may keep the
+// contracts index; everything else in that rule still applies to them.
+const FORK_RESTRICTED_IMPORT_PATHS = RESTRICTED_IMPORT_PATHS.filter(
+  (path) => path.name !== "@t3tools/contracts",
+);
+
 const RESTRICTED_UI_VARIANT_PATTERNS = [
   {
     group: ["**/components/ui/*", "**/ui/*", "./ui/*"],
     importNames: ["buttonVariants", "toggleVariants", "badgeVariants", "selectTriggerVariants"],
     message:
       "Render the components/ui export instead of borrowing its class recipe (render={<Button …/>}, SelectButton, ToggleGroup).",
+  },
+];
+
+const SERVER_RESTRICTED_IMPORT_PATTERNS = [
+  {
+    group: [
+      "@t3tools/source-control-*/client/*",
+      "../client/*",
+      "../../client/*",
+      "../../../client/*",
+    ],
+    message: "A forge's client entry is UI-only; the server reads its `shared/definition`.",
+  },
+  {
+    group: ["@t3tools/shared/*Copy"],
+    message:
+      "The server stays English without gt-i18n; import the non-Copy sibling from @t3tools/shared.",
   },
 ];
 
@@ -251,7 +283,7 @@ const EFFECT_RULES = {
   "effecttsgo/prefer-effect-number": "off",
   "effecttsgo/prefer-effect-record": "off",
   "effecttsgo/prefer-effect-string": "off",
-  "effecttsgo/prefer-namespace-import": "off",
+  "effecttsgo/prefer-namespace-import": "error",
   "effecttsgo/prefer-schema-over-json": "off",
   "effecttsgo/prefer-schema-tagged-error": "error",
   "effecttsgo/prefer-schema-type-property": "error",
@@ -860,44 +892,13 @@ const config = defineConfig({
         },
       },
       {
-        // The Worker evaluates everything it imports at startup, under Cloudflare's CPU limit.
-        files: ["infra/relay/src/**"],
-        rules: {
-          "eslint/no-restricted-imports": [
-            "error",
-            {
-              paths: [
-                ...RESTRICTED_IMPORT_PATHS,
-                RESTRICTED_PULL_REQUEST_GLYPH_IMPORTS,
-                {
-                  name: "@t3tools/contracts",
-                  message:
-                    "The full contracts package slows Worker startup; import a subpath such as @t3tools/contracts/relay.",
-                },
-              ],
-            },
-          ],
-        },
-      },
-      {
         files: ["apps/server/src/**", "packages/source-control-*/src/server/**"],
         rules: {
           "eslint/no-restricted-imports": [
             "error",
             {
               paths: [...RESTRICTED_IMPORT_PATHS, RESTRICTED_PULL_REQUEST_GLYPH_IMPORTS],
-              patterns: [
-                {
-                  group: [
-                    "@t3tools/source-control-*/client/*",
-                    "../client/*",
-                    "../../client/*",
-                    "../../../client/*",
-                  ],
-                  message:
-                    "A forge's client entry is UI-only; the server reads its `shared/definition`.",
-                },
-              ],
+              patterns: SERVER_RESTRICTED_IMPORT_PATTERNS,
             },
           ],
         },
@@ -910,10 +911,47 @@ const config = defineConfig({
             "error",
             {
               paths: [
-                ...RESTRICTED_IMPORT_PATHS.filter((path) => path.name !== "react-native"),
+                ...FORK_RESTRICTED_IMPORT_PATHS.filter((path) => path.name !== "react-native"),
                 RESTRICTED_PULL_REQUEST_GLYPH_IMPORTS,
               ],
             },
+          ],
+        },
+      },
+      {
+        files: FORK_EFFECT_BARREL_PATHS,
+        rules: { "effecttsgo/prefer-namespace-import": "off" },
+      },
+      {
+        files: [...FORK_CONTRACTS_BARREL_PATHS.server],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            {
+              paths: [...FORK_RESTRICTED_IMPORT_PATHS, RESTRICTED_PULL_REQUEST_GLYPH_IMPORTS],
+              patterns: SERVER_RESTRICTED_IMPORT_PATTERNS,
+            },
+          ],
+        },
+      },
+      {
+        files: [...FORK_CONTRACTS_BARREL_PATHS.web],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            {
+              paths: [...FORK_RESTRICTED_IMPORT_PATHS, RESTRICTED_PULL_REQUEST_GLYPH_IMPORTS],
+              patterns: RESTRICTED_UI_VARIANT_PATTERNS,
+            },
+          ],
+        },
+      },
+      {
+        files: [...FORK_CONTRACTS_BARREL_PATHS.packages],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            { paths: [...FORK_RESTRICTED_IMPORT_PATHS, RESTRICTED_PULL_REQUEST_GLYPH_IMPORTS] },
           ],
         },
       },

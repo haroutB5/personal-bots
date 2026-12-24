@@ -25,6 +25,7 @@ const connected = {
   hostname: "env.example.test",
   origin: null,
   protocol: "quic",
+  connectedOrConfiguredAt: Effect.succeed(0),
 };
 
 interface ServedResponse {

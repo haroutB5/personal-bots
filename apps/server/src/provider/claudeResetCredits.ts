@@ -2,8 +2,8 @@ import type {
   ProviderConsumeResetCreditOutcome,
   ResetCreditKind,
   ServerProviderResetCredits,
-} from "@t3tools/contracts";
-import { ForwardCompatibleOptional } from "@t3tools/contracts";
+} from "@t3tools/contracts/providerUsageLimits";
+import { ForwardCompatibleOptional } from "@t3tools/contracts/baseSchemas";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -11,7 +11,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 const API_BASE = "https://api.anthropic.com";
 const PROGRAM = "cedar_ember";

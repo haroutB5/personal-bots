@@ -1,8 +1,8 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import type { McpSchema } from "effect/ai";
+import type * as McpSchema from "effect/ai/McpSchema";
 
 import type { McpCapability, McpPersonalBotScope } from "./McpInvocationContext.ts";
 
@@ -253,6 +253,12 @@ export interface ListedTool {
   readonly inputSchema?: unknown;
 }
 
+export interface ToolSearchResult {
+  readonly tools: ReadonlyArray<ListedTool>;
+  /** Present when more tools matched than the caps let through. */
+  readonly notice?: string;
+}
+
 export interface SearchableTool {
   readonly name: string;
   readonly description: string;
@@ -272,7 +278,7 @@ export class McpToolExposure extends Context.Service<
         /** A personal bot's tools/list filter: only tools it can list are found. */
         readonly filter?: ((toolName: string) => boolean) | undefined;
       },
-    ) => Effect.Effect<ReadonlyArray<ListedTool>>;
+    ) => Effect.Effect<ToolSearchResult>;
     readonly isListed: (
       providerSessionId: string,
       tool: string,
@@ -309,6 +315,18 @@ export interface McpToolExposureOptions {
   readonly isReadOnly?: ((name: string) => boolean) | undefined;
 }
 
+const startsWithTerm = (tool: Pick<SearchableTool, "name">, terms: ReadonlyArray<string>) =>
+  terms.some((term) => tool.name.toLowerCase().startsWith(term));
+
+const searchResult = (tools: ReadonlyArray<ListedTool>, matched: number): ToolSearchResult => {
+  const omitted = matched - tools.length;
+  if (omitted === 0) return { tools };
+  return {
+    tools,
+    notice: `More tools matched than shown (${omitted} omitted). Search a more specific name.`,
+  };
+};
+
 const utf8Bytes = (value: unknown): number => {
   try {
     return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
@@ -340,69 +358,81 @@ export const make = (
     }
   };
   return McpToolExposure.of({
-    search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, searchOptions) {
-      const terms = query
-        .toLowerCase()
-        .split(/[^a-z0-9_]+/u)
-        .filter(Boolean);
-      if (
-        searchOptions?.mode === "deferred-proxy" &&
-        terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
-      ) {
-        terms.push("schedule_task");
-      }
-      const found = tools()
-        .filter(
-          (tool) =>
-            tool.name !== TOOL_SEARCH &&
-            tool.name !== TOOL_CALL &&
-            (searchOptions?.filter === undefined || searchOptions.filter(tool.name)) &&
-            (tool.isEnabled === undefined || tool.isEnabled()),
-        )
-        .map((tool) => ({ tool, score: score(tool, terms) }))
-        .filter((match) => match.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, MAX_RESULTS)
-        .map((match) => match.tool);
-      if (searchOptions?.mode === "deferred-proxy") {
-        const results: Array<ListedTool> = [];
-        for (const tool of found) {
-          const withSchema: ListedTool = {
-            name: tool.name,
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-          };
-          if (utf8Bytes({ tools: [...results, withSchema] }) <= MAX_PROXY_SCHEMA_BYTES) {
-            results.push(withSchema);
-            continue;
-          }
-          const compact: ListedTool = { name: tool.name, description: tool.description };
-          if (utf8Bytes({ tools: [...results, compact] }) <= MAX_PROXY_SCHEMA_BYTES) {
-            results.push(compact);
-            continue;
-          }
-          if (results.length === 0) {
-            results.push({
-              name: tool.name,
-              description: `${tool.description.slice(0, 200)} (Truncated: exceeds response budget.)`,
-            });
-          }
-          break;
+    search: Effect.fn("McpToolExposure.search")(
+      function* (providerSessionId, query, searchOptions) {
+        const terms = query
+          .toLowerCase()
+          .split(/[^a-z0-9_]+/u)
+          .filter(Boolean);
+        if (
+          searchOptions?.mode === "deferred-proxy" &&
+          terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
+        ) {
+          terms.push("schedule_task");
         }
-        return results;
-      }
-      if (found.length > 0) {
-        load(
-          providerSessionId,
-          found.map((tool) => tool.name),
+        const matches = tools()
+          .filter(
+            (tool) =>
+              tool.name !== TOOL_SEARCH &&
+              tool.name !== TOOL_CALL &&
+              (searchOptions?.filter === undefined || searchOptions.filter(tool.name)) &&
+              (tool.isEnabled === undefined || tool.isEnabled()),
+          )
+          .map((tool) => ({
+            tool,
+            score: score(tool, terms),
+            prefixed: startsWithTerm(tool, terms),
+          }))
+          .filter((match) => match.score > 0)
+          .sort((a, b) => b.score - a.score || Number(b.prefixed) - Number(a.prefixed));
+        const found = matches.slice(0, MAX_RESULTS).map((match) => match.tool);
+        if (searchOptions?.mode === "deferred-proxy") {
+          const results: Array<ListedTool> = [];
+          for (const tool of found) {
+            const withSchema: ListedTool = {
+              name: tool.name,
+              description: tool.description,
+              inputSchema: tool.inputSchema,
+            };
+            if (utf8Bytes({ tools: [...results, withSchema] }) <= MAX_PROXY_SCHEMA_BYTES) {
+              results.push(withSchema);
+              continue;
+            }
+            const compact: ListedTool = { name: tool.name, description: tool.description };
+            if (utf8Bytes({ tools: [...results, compact] }) <= MAX_PROXY_SCHEMA_BYTES) {
+              results.push(compact);
+              continue;
+            }
+            if (results.length === 0) {
+              results.push({
+                name: tool.name,
+                description: `${tool.description.slice(0, 200)} (Truncated: exceeds response budget.)`,
+              });
+            }
+            break;
+          }
+          return searchResult(results, matches.length);
+        }
+        if (found.length > 0) {
+          load(
+            providerSessionId,
+            found.map((tool) => tool.name),
+          );
+          yield* announceListChanged();
+        }
+        // A personal bot's tool_call needs each tool's schema, so its results keep them.
+        return searchResult(
+          searchOptions?.filter === undefined
+            ? found.map(({ name, description }) => ({ name, description }))
+            : found.map(({ name, description, inputSchema }) => ({
+                name,
+                description,
+                inputSchema,
+              })),
+          matches.length,
         );
-        yield* announceListChanged();
-      }
-      // A personal bot's tool_call needs each tool's schema, so its results keep them.
-      return searchOptions?.filter === undefined
-        ? found.map(({ name, description }) => ({ name, description }))
-        : found.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
-    }),
+      },
+    ),
     isListed: (providerSessionId, tool, mode = "deferred", personalBot) => {
       if (mode === "deferred-proxy") {
         return personalBot === undefined

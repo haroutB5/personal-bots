@@ -1,5 +1,6 @@
 import {
   htmlRenderFileName,
+  clampHtmlRenderFitHeight,
   htmlRenderFrameHeight,
   htmlRenderTheme,
   htmlRenderThemeFragment,
@@ -45,7 +46,7 @@ export function pageFrameHeight(
     return measured;
   }
   // The native view reports at least its own height, so it can only grow the frame.
-  return htmlRenderFrameHeight(reference, width, Math.max(measured, contentHeight));
+  return clampHtmlRenderFitHeight(Math.max(measured, contentHeight));
 }
 
 /** A link a page asked to open: only web addresses leave the app. */

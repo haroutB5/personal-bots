@@ -105,6 +105,8 @@ export const layerLive = Layer.effect(
         });
         return "started" as const;
       }).pipe(
+        // `open` only marks its scope as using the session; nothing uses it after a prewarm.
+        Effect.scoped,
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt

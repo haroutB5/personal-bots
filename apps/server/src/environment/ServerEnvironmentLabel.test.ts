@@ -8,7 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
@@ -98,7 +98,10 @@ it.effect("prefers T3CODE_ENVIRONMENT_LABEL over every machine-name probe", () =
 
     // The label short-circuits the probes: neither machine-info nor hostnamectl is consulted.
     assert.equal(
-      yield* resolveWith({ T3CODE_ENVIRONMENT_LABEL: "  Bots  " }, 'PRETTY_HOSTNAME="Build Agent 01"\n'),
+      yield* resolveWith(
+        { T3CODE_ENVIRONMENT_LABEL: "  Bots  " },
+        'PRETTY_HOSTNAME="Build Agent 01"\n',
+      ),
       "Bots",
     );
     // A blank label is ignored and the probes decide.

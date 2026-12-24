@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import { parseDeepSeekRecord } from "@t3tools/provider-deepseek/server/usage";
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type { UsageSpeed } from "@t3tools/provider-core/server/usage";
 import {
   createOverrideRateTable,

@@ -1,12 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -160,15 +156,12 @@ const closeOnHost = (hostAnswer: (operation: string) => PreviewAutomationHostAns
         Effect.forkScoped,
       );
       yield* Effect.yieldNow;
-      const settings = { ...DEFAULT_SERVER_SETTINGS, enableAgentBrowserAccess: true };
       const layerDependencies = Layer.mergeAll(
         Layer.succeed(PreviewAutomationBroker.PreviewAutomationBroker, broker),
         Layer.succeed(Preview.PreviewManager, manager),
         Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
         McpToolAccessTestkit.liveThreadsLayer,
-        Layer.mock(ServerSettings.ServerSettingsService)({
-          getSettings: Effect.succeed(settings),
-        }),
+        ServerSettings.layerTest({ enableAgentBrowserAccess: true }),
       );
       const toolkit = yield* PreviewControlsToolkit.pipe(
         Effect.provide(
