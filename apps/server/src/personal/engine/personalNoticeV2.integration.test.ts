@@ -91,6 +91,9 @@ const base = Layer.mergeAll(
   layerEventSink,
   ProjectionStoreLayer.pipe(Layer.provide(NodeCrypto.layerDigest)),
 ).pipe(
+  // The projection store reads its schema while it is built, so migrate first, as the server does.
+  // Message writes need the current schema (search text, item counts).
+  Layer.provideMerge(Layer.effectDiscard(runMigrations())),
   Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
 );
 
@@ -105,8 +108,6 @@ const testLayer = PersonalEngineV2Live.pipe(
 describe("v2 assistant notice", () => {
   it.effect("writes, reads back and reaches the thread shell with no run", () =>
     Effect.gen(function* () {
-      // Message writes need the current schema (search text, item counts).
-      yield* runMigrations();
       const projection = yield* ProjectionStoreV2;
       const sql = yield* SqlClient.SqlClient;
       const engine = yield* PersonalEngine;
