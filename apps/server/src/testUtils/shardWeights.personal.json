@@ -22,6 +22,7 @@
   "src/orchestration-v2/Adapters/ClaudeAdapterV2.warningFilter.test.ts": 0.6,
   "src/orchestration-v2/ProviderEventIngestor.test.ts": 1.2,
   "src/orchestration-v2/PullRequestSyncReactor.test.ts": 1.1,
+  "src/peer/handoff/HandoffScratch.test.ts": 1.2,
   "src/persistence/sqliteCheckpointWorker.test.ts": 67,
   "src/personal/PersonalBotRepository.chatExtras.test.ts": 0.9,
   "src/personal/PersonalBotRepository.test.ts": 0.8,

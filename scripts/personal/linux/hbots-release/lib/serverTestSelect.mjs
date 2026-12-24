@@ -16,6 +16,7 @@ export const SERVER_GATE_DIRS = [
   "src/workspace",
   "src/assets",
   "src/orchestration-v2",
+  "src/peer/handoff",
   "src/cloud",
   "src/provider",
   "src/process",
