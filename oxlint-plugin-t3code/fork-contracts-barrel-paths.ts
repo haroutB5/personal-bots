@@ -1,12 +1,6 @@
-/**
- * Fork files that may still import the shared "@t3tools/contracts" index (and Effect's
- * package indexes). Upstream deleted that index and imports each module by its own path;
- * we keep it, because about 1,100 of our files use it (packages/contracts/src/index.ts).
- *
- * This list only shrinks: move a file to "@t3tools/contracts/<module>" imports, then take
- * it (or, once a folder is clean, its glob) off the list. Never add a file upstream owns:
- * its imports stay on module paths, or upstream's faster start-up is lost.
- */
+// hbots files that may still import the "@t3tools/contracts" index, which upstream deleted, and
+// Effect's package indexes. This list only shrinks: move a file to module paths, then drop it.
+// Never add a file upstream owns, or its faster start-up is lost.
 export const FORK_CONTRACTS_BARREL_PATHS = {
   server: [
     "apps/server/src/personal/**",

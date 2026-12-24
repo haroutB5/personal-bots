@@ -3,7 +3,7 @@ import * as NodePath from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { FORK_CONTRACTS_BARREL_PATHS } from "../../../../../scripts/personal/lint/contractsBarrelPaths.ts";
+import { FORK_CONTRACTS_BARREL_PATHS } from "../../../../../oxlint-plugin-t3code/fork-contracts-barrel-paths.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "../../../../..");
 const contracts = NodePath.join(root, "packages/contracts");

@@ -7,7 +7,7 @@ import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
 import {
   FORK_CONTRACTS_BARREL_PATHS,
   FORK_EFFECT_BARREL_PATHS,
-} from "./scripts/personal/lint/contractsBarrelPaths.ts";
+} from "./oxlint-plugin-t3code/fork-contracts-barrel-paths.ts";
 import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.json" with { type: "json" };
 
 const TEST_EXCLUDE = [
@@ -87,7 +87,7 @@ const RESTRICTED_IMPORT_PATHS = [
   },
 ];
 
-// personal-bots fork: the files on scripts/personal/lint/contractsBarrelPaths.ts may keep the
+// personal-bots fork: the files on oxlint-plugin-t3code/fork-contracts-barrel-paths.ts may keep the
 // contracts index; everything else in that rule still applies to them.
 const FORK_RESTRICTED_IMPORT_PATHS = RESTRICTED_IMPORT_PATHS.filter(
   (path) => path.name !== "@t3tools/contracts",
