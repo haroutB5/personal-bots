@@ -1,10 +1,10 @@
 # 1.68.14: candidate of sync/nightly-6701 (no new upstream)
 
-Branch `sync/nightly-6701` from `f82b3e71573` (personal-bots/main). Built by the daily upstream sync (`scripts/personal/linux/hbots-upstream-sync/sync.mjs`, run 20261224T065554Z), which never restarts or arms hbots.
+Branch `sync/nightly-6701` from `f82b3e71573` (personal-bots/main). Built by the daily upstream sync (`scripts/personal/linux/hbots-upstream-sync/sync.mjs`, run 20261224T072351Z), which never restarts or arms hbots.
 
-- Release `def90bb43708`, rollback `86bd3c9a2064` (live).
+- Release `179f66cdf9bd`, rollback `86bd3c9a2064` (live).
 
-- Schema migration 254 -> 257: rehearsed on the 2.33 GB snapshot in 2.5 s (WAL peak 1 MB), integrity ok, row counts unchanged; the live release opens the migrated copy (exit 0).
+- Schema migration 254 -> 257: rehearsed on the 2.34 GB snapshot in 5.9 s (WAL peak 1 MB), integrity ok, row counts unchanged; the live release opens the migrated copy (exit 0).
 - Track: full (new APK).
 
 ## What changes for Harout
@@ -17,9 +17,9 @@ Branch `sync/nightly-6701` from `f82b3e71573` (personal-bots/main). Built by the
 
 ## Verification
 
-- Gates on `def90bb43708`: PASS (1377 s, budget 5 cores; `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/gates-def90bb43708.log`).
-- Migration rehearsal: `/home/harout/.personal-bots/upstream-sync-linux/runs/20261224T065554Z/rehearsal.log`.
-- Sync run: `/home/harout/.personal-bots/upstream-sync-linux/runs/20261224T065554Z`.
+- Gates on `179f66cdf9bd`: PASS (1858 s, budget 5 cores; `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/gates-179f66cdf9bd.log`).
+- Migration rehearsal: `/home/harout/.personal-bots/upstream-sync-linux/runs/20261224T072351Z/rehearsal.log`.
+- Sync run: `/home/harout/.personal-bots/upstream-sync-linux/runs/20261224T072351Z`.
 
 ## Ship (needs Harout's OK)
 
@@ -27,7 +27,7 @@ Ship folder `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/ship`: `prep-
 
 ## Gate evidence
 
-<!-- gate-evidence:begin sha=def90bb43708a943cfce6cc8decee7dbc3cbe775 release=def90bb43708 json-sha256=1a2495d8218fb674be078466a92fa378872fc7eca0bd52801d846c0dfdc416ff result=PASS -->
+<!-- gate-evidence:begin sha=179f66cdf9bd04e2c2af2b964cb9d54e16306c59 release=179f66cdf9bd json-sha256=7ba659c4028a200cb9ce0432512efd2e1cfba5d3549ceb82ab525e63b3c9574c result=PASS -->
 
 - server-tests: PASS, exit 0
 - server-tsc: PASS, exit 0
@@ -1098,19 +1098,19 @@ Ship folder `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/ship`: `prep-
 <!-- gate-timing:begin -->
 
 ```
-gate timing: 1376 s wall, 2666 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 5894 MB, swap growth 274 MB, peak load 24.6
-  preflight            guards   start    0 s      5 s   1 job  PASS  |#
-  server-tests         whole    start    5 s   1087 s   4 jobs PASS  |###############################################
-  server-tsc           whole    start  660 s     44 s   1 job  PASS  |                             ##
-  web-tests            whole    start  880 s    133 s   1 job  PASS  |                                      ######
-  web-tsc              whole    start  705 s     23 s   1 job  PASS  |                               #
-  e2e                  whole    start    5 s    310 s   1 job  PASS  |##############
-  personal-client      whole    start  593 s     67 s   1 job  PASS  |                          ###
-  hbots-mobile         whole    start 1014 s    109 s   1 job  PASS  |                                            #####
-  hbots-mobile-kotlin  whole    start  756 s    119 s   1 job  PASS  |                                 #####
-  parity               whole    start  727 s     12 s   1 job  PASS  |                                #
-  release-tools        whole    start    0 s    756 s   1 job  PASS  |#################################
-  arm64 build (bg)     android  start 1122 s    254 s   1 job  PASS  |                                                 ###########
+gate timing: 1857 s wall, 3774 s if serial; budget 5 of 12 cores, server lanes 4; min MemAvailable 3255 MB, swap growth 1346 MB, peak load 24.4
+  preflight            guards   start    0 s     19 s   1 job  PASS  |#
+  server-tests         whole    start   19 s   1290 s   4 jobs PASS  | ##########################################
+  server-tsc           whole    start  685 s    591 s   1 job  PASS  |                      ###################
+  web-tests            whole    start 1276 s    116 s   1 job  PASS  |                                         ####
+  web-tsc              whole    start  811 s    199 s   1 job  PASS  |                          ######
+  e2e                  whole    start   19 s    358 s   1 job  PASS  | ############
+  personal-client      whole    start  612 s     74 s   1 job  PASS  |                    ##
+  hbots-mobile         whole    start 1392 s    130 s   1 job  PASS  |                                             ####
+  hbots-mobile-kotlin  whole    start 1009 s    230 s   1 job  PASS  |                                 #######
+  parity               whole    start  895 s     19 s   1 job  PASS  |                             #
+  release-tools        whole    start    0 s    750 s   1 job  PASS  |########################
+  arm64 build (bg)     android  start 1522 s    335 s   1 job  PASS  |                                                 ###########
 ```
 
 <!-- gate-timing:end -->
