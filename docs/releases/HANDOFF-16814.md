@@ -1,25 +1,84 @@
-# 1.68.14: candidate of sync/nightly-6701 (no new upstream)
+# 1.68.14: catch-up with T3 Code nightly 6701 (24 Dec) and security updates, on top of 1.68.13
 
-Branch `sync/nightly-6701` from `f82b3e71573` (personal-bots/main). Built by the daily upstream sync (`scripts/personal/linux/hbots-upstream-sync/sync.mjs`, run 20261224T072351Z), which never restarts or arms hbots.
+Branch `sync/nightly-6701` from `f82b3e71573` (personal-bots/main). Merged by hand on 24 Dec (merge commit `8376509a280`, second parent `62611089b92`, tag `v0.1.18-nightly.20261223.6701`), then built with the daily sync job's candidate mode (`scripts/personal/linux/hbots-upstream-sync/sync.mjs`, run 20261224T072351Z), which never restarts or arms hbots.
 
 - Release `179f66cdf9bd`, rollback `86bd3c9a2064` (live).
-
-- Schema migration 254 -> 257: rehearsed on the 2.34 GB snapshot in 5.9 s (WAL peak 1 MB), integrity ok, row counts unchanged; the live release opens the migrated copy (exit 0).
+- Schema migration 254 -> 257: rehearsed on the 2.34 GB snapshot in 5.9 s, integrity ok, row counts unchanged. The runner backs the database up before it migrates.
 - Track: full (new APK).
 
 ## What changes for Harout
 
-(no triage summary)
+324 upstream commits, mostly fixes and speed work. The phone app's own code only follows a small upstream change to the height of pages shown in a chat, and the web app is parked here, so what reaches him is the server:
+
+- Claude: a message sent just as a turn ends is no longer lost, a finished background result no longer shows as failed, and a turn Claude starts on its own can ask for approval.
+- A delegated task with an open question stays open across a restart. A delegated chat that failed or was cancelled is also archived in the provider's own list.
+- Antigravity sends the chosen model before the first message, and open chats can switch to newly added models.
+- Codex updated outside hbots no longer leaves chats without tools.
+- Less database work in very long chats: switching agents, forking, stopping, and steering a queued message. Not measured on hbots.
+- 23 of the 58 known security issues in third-party packages are fixed, including the only critical one.
+
+Claude Opus 5.6 stays the default for new Claude bots, and everything up to 1.68.13 is still in.
+
+## Decisions (Harout, 24 Dec)
+
+| Upstream change                                    | What we do                                                                                 | Record                                    |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| MCP gateway always on                              | Off, through `apps/server/src/mcp/mcpGatewayHold.ts`. hbots Connections use their own path | held `mcp-gateway-always-on`              |
+| OpenCode's own scheduler kept out of chats         | Taken. No OpenCode automation existed here (0 rows)                                        | accepted `opencode-native-scheduler-off`  |
+| Contracts index deleted, modules imported directly | Index kept for our own files; upstream's files import modules directly                     | `fork-contracts-barrel-paths.ts` and test |
+
+The first two are in `scripts/personal/sync/held-upstream.json`. Earlier holds are unchanged.
+
+## Contracts index
+
+`packages/contracts/src/index.ts` and the "." export stay beside upstream's subpath exports. `oxlint-plugin-t3code/fork-contracts-barrel-paths.ts` lists the fork files that may use them; `contractsBarrel.test.ts` fails if a sync drops the index or a file outside the list imports it. Start-up is not slower: on an empty home a command takes 0.43 s (1.68.13: 0.54 s) and the server answers in 0.95 s (0.90 s, ranges overlap), with the same memory.
+
+To retire it, move one entry of the list at a time to module paths and delete the entry: packages first (`provider-deepseek`, `shared`, `provider-core`), because the server core loads them, then `apps/server/src/personal`, then the phone app. The index goes when the list is empty.
+
+## Risky conflicts
+
+- `ClaudeAdapter.ts`: upstream's approval changes sit beside our 2-minute auto-decline and safety-check card.
+- `Sqlite.ts`: CLI commands now open the database without workers (upstream); the server keeps our writer worker (hold `sqlite-writer-worker`).
+- `McpHttpServer.ts`: gateway hold only; our tool lists and sign-in are unchanged.
+- `ws.ts`: only imports differ from the automatic merge.
+- `CodexAdapter.ts`, OpenCode v2 adapter: both sides kept, adapter tests pass.
+- Migrations: upstream 179 to 181 are ours 255 to 257. The edits to old migrations 064 and 133 only change imports.
+
+## Security updates
+
+One commit, `179f66cdf9b`, separate from the merge. Audit 58 -> 35: critical 1 -> 0, high 31 -> 24, moderate 21 -> 9, low 5 -> 2. What stays needs a breaking major:
+
+- tar (21 high, 1 moderate) needs tar 8. On the server it is reached only when a paired T3 server hands over a chat, and that code accepts only plain files and folders. The rest is build tooling.
+- domutils and css-what (2 high, 7 moderate) need new majors. They come through react-native-svg's CSS parser, which the phone app does not use, and the docs site.
+- parse5 7 (1 high) needs a new major of hast-util-raw, used for raw HTML in Markdown.
+- fast-xml-parser (1 moderate, 1 low): the newer version fails the licence check. Parked web app only.
+- katex (1 low): patched here.
+
+`fix/hbots-16814-deps` is the same change on its own. The merge without it is release `def90bb43708`, which passed every gate too.
+
+## Known and not fixed
+
+No release check runs these, and none comes from the merge:
+
+- `src/auth`: two scope tests expect upstream's grants; "replaces an empty persisted secret" shows a small real gap, our sealed store returns an existing empty secret instead of making a new one.
+- Two `provider-deepseek` test files lack SecureRandom in their setup, and one web settings test expects the agent feedback default we hold off.
+- The sync tool's old-phone check points at an APK that no longer exists, skips, and still prints "old phone OK". This run passed `--config` with the 1.68.13 APK.
+- While the release-tools gate runs, its test unit `hbots-release-run-9.9.1` makes `heavy-job.sh` report an armed release.
 
 ## Held and risks
 
-- No phone-compat drift.
+- The live phone app 1.68.13 passed its basic flows against this server (below). No compatibility holds.
+- Going back to 1.68.13 works without restoring the backup: it opened the migrated copy, added a project and a pairing link, and wrote, found and removed a message.
+- Expected downtime: about 10 to 15 s (backup, migration, start), then about 2 minutes of automatic checks. This is an estimate; the migration was measured on a copy.
+- Release tool: do NOT run the full `install.sh`; it would put back an older `heavy-job.sh`.
 
 ## Verification
 
-- Gates on `179f66cdf9bd`: PASS (1858 s, budget 5 cores; `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/gates-179f66cdf9bd.log`).
-- Migration rehearsal: `/home/harout/.personal-bots/upstream-sync-linux/runs/20261224T072351Z/rehearsal.log`.
-- Sync run: `/home/harout/.personal-bots/upstream-sync-linux/runs/20261224T072351Z`.
+- Gates on `179f66cdf9bd`: PASS (1858 s; `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/gates-179f66cdf9bd.log`). A first run on `8e14f724d149` was red on one server test (its setup skipped the migrations) and the golden test selection; both were updated in `def90bb4370`.
+- New phone app 1.68.14 on the emulator: 18 of 19 flows passed in the full run (`/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/emulator-new-1.68.14.out`); flow 19 (skill picker) failed there and passed when run alone in a fresh chat (`/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/emulator-new-1.68.14-flow19.out`). Cause: the chat had been idle for 129 s, past the 2-minute idle release, and the test rig's stand-in Claude keeps no transcript to resume. The server therefore started a fresh session and put its handoff text first, while the check wants the skill line first. The skill line did arrive, complete and directly above the message. The resume code is the same as in 1.68.13, which logged the same fallback in its own run.
+- Live phone app 1.68.13 against this server: flows 1, 7, 9 and 12 pass (`/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/emulator-old-phone.out`).
+- 1.68.13 writing to the migrated copy: `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/write-proof-1.68.13.log`. Row counts of all 138 tables: `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/row-counts.log`. Start-up times: `/home/harout/Claude/AI/dev-team/qa/hbots-sync-1.68.14/startup-compare.log`.
+- Migration rehearsal and sync run: `/home/harout/.personal-bots/upstream-sync-linux/runs/20261224T072351Z`.
 
 ## Ship (needs Harout's OK)
 
