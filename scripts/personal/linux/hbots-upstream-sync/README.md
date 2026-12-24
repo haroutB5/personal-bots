@@ -44,6 +44,8 @@ Install or update the job (copies to `~/.personal-bots/run/hbots-upstream-sync`,
 bash scripts/personal/linux/hbots-upstream-sync/install.sh
 ```
 
+The old-phone check runs the live phone app's emulator build (`hbots-<version>-x86_64.apk` in `dev-team/qa/<release>/`, `new-phone/` or `old-phone/`). Without one for the live version it takes the newest older build and says so. With none, the run stops as an error instead of reporting a release as ready. `oldPhoneApk` in the config sets a path by hand.
+
 ## Owner decisions (`scripts/personal/sync/held-upstream.json`)
 
 The triage agent lists product decisions; a new one holds the run. The job reads the decision log from the base (main), so an answer takes effect once it is on main. `held` entries stay held and are reported as pending; `accepted` entries are settled and ship like any improvement. The agent names decisions in its own words, so `lib/decisions.mjs` matches a decision to an entry by id or key, by one of the entry's `aliases`, or by a shared upstream commit sha (7+ hex). Record an answer as an `accepted` entry with `key`, `aliases` (the names runs gave it), `shas`, `decidedOn` and `decision`. Harout's 15 Dec answers (`thread-title-style-short`, `usage-by-account-withdrawn`) are recorded this way.

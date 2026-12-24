@@ -70,6 +70,7 @@ import {
 import { readDecisionLog, sortDecisions } from "./lib/decisions.mjs";
 import { carriedEvidence } from "./lib/notes.mjs";
 import { markFinished, queueNotice } from "./lib/notice.mjs";
+import { findPhoneApk, phoneCheckText, releaseVersion } from "./lib/phoneApk.mjs";
 import { ensureWorktree } from "./lib/worktree.mjs";
 import { emulatorVerdict, failedGates, failureExcerpt, hookErrors } from "./lib/gateFailures.mjs";
 
@@ -98,7 +99,8 @@ const DEFAULTS = {
   minFreeGb: 25,
   gateCpuBudget: 5,
   agentTimeoutMin: 60,
-  oldPhoneApk: `${AI}/dev-team/qa/hbots-16800/apk/hbots-1680-x86_64-b.apk`,
+  // null: the live version's emulator build from the QA folders (lib/phoneApk.mjs); a path overrides it.
+  oldPhoneApk: null,
   phoneFlows: "1,9,12",
   // verify.sh uses a free trycloudflare quick tunnel; a setup failure (429
   // rate limit, lost link) usually clears within minutes.
@@ -1269,11 +1271,25 @@ function phoneCheck() {
     report.phoneCheck = { skipped: "--skip-emulator" };
     return;
   }
-  if (!NodeFS.existsSync(C.oldPhoneApk)) {
-    report.phoneCheck = { skipped: `no previous phone APK at ${C.oldPhoneApk}` };
-    report.reasons.push("the old-phone emulator check did not run (no APK configured)");
-    return;
+  const liveVersion = releaseVersion(
+    NodeFS.readFileSync(NodePath.join(C.releasesDir, report.liveRelease, "VERSION"), "utf8"),
+  );
+  const qaRoot = NodePath.join(C.devTeam, "qa");
+  const phone = C.oldPhoneApk
+    ? NodeFS.existsSync(C.oldPhoneApk) && { path: C.oldPhoneApk, version: null, exact: true }
+    : findPhoneApk(qaRoot, liveVersion);
+  if (!phone) {
+    const why = C.oldPhoneApk
+      ? `no phone APK at ${C.oldPhoneApk}`
+      : `no emulator build of phone app ${liveVersion} or older under ${qaRoot}`;
+    report.phoneCheck = { skipped: why };
+    throw new Stop("error", `the old-phone check could not run: ${why}`);
   }
+  if (!phone.exact)
+    report.reasons.push(
+      `the old-phone check used phone app ${phone.version}: there is no emulator build of the live ${liveVersion}`,
+    );
+  log(`old-phone check with ${phone.path}`);
   const Q = qaDir();
   const verify = NodePath.join(
     WT,
@@ -1286,7 +1302,7 @@ function phoneCheck() {
       [
         "bash",
         verify,
-        C.oldPhoneApk,
+        phone.path,
         `hbots-sync-${report.version}-oldphone`,
         "--only",
         C.phoneFlows,
@@ -1326,7 +1342,8 @@ function phoneCheck() {
     code: r.code,
     seconds: r.seconds,
     flows: C.phoneFlows,
-    apk: C.oldPhoneApk,
+    apk: phone.path,
+    version: phone.version,
     log: logFile,
     emulatorFree: free.status === 0,
     verdict: verdict.kind,
@@ -1620,7 +1637,7 @@ function plainSummary() {
   );
   if (r.outcome === "ready") {
     out.push(
-      `hbots ${r.version} is READY TO SHIP from upstream ${n} (${r.commits ?? "?"} upstream commits): gates PASS, migration ${r.migrations.before}->${r.migrations.after} rehearsed in ${r.rehearsal?.steps?.migrate?.seconds} s, old phone OK. It needs Harout's ship OK; ship folder ${r.shipDir}.`,
+      `hbots ${r.version} is READY TO SHIP from upstream ${n} (${r.commits ?? "?"} upstream commits): gates PASS, migration ${r.migrations.before}->${r.migrations.after} rehearsed in ${r.rehearsal?.steps?.migrate?.seconds} s, ${phoneCheckText(r.phoneCheck)}. It needs Harout's ship OK; ship folder ${r.shipDir}.`,
     );
   } else if (r.outcome === "held") {
     out.push(
