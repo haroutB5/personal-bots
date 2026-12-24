@@ -257,8 +257,24 @@ overrides:
   # and fails the bundled web client's third-party licence check at stage.
   "dbus-next>xml2js": 0.6.2
   "xcode>uuid": 11.1.1
-  "glob@>=9.0.0 <14.0.2": 14.0.6
-  "minimatch@>=7.0.0 <11.0.1": 11.0.9
+  "glob@>=9.0.0 <14.0.6": 14.0.9
+  "minimatch@>=7.0.0 <11.0.10": 11.0.22
+  # 24 Dec 2026 sweep, same major each. cross-spawn (Windows only) and hono reach the server
+  # through the MCP SDK; the rest is build tooling, the parked apps and test runners.
+  "cross-spawn@>=7.0.0 <7.1.1": 7.1.2
+  "hono@>=4.0.0 <4.13.26": 4.13.28
+  "dompurify@>=3.0.0 <3.5.0": 3.5.2
+  "http-cache-semantics@<4.3.0": 4.3.0
+  "node-forge@<1.4.4": 1.4.5
+  "parse5@>=8.0.0 <8.1.1": 8.1.1
+  "postcss-selector-parser@>=6.0.0 <6.1.6": 6.1.6
+  "postcss-selector-parser@>=7.0.0 <7.1.8": 7.2.1
+  "semver@>=5.0.0 <5.7.3": 5.7.3
+  "semver@>=6.0.0 <6.3.2": 6.3.2
+  "semver@>=7.0.0 <7.8.6": 7.8.6
+  "tar@>=7.0.0 <7.5.24": 7.5.24
+  "terser@>=5.0.0 <5.51.3": 5.51.4
+  "ws@>=7.0.0 <7.5.14": 7.5.16
   astro: 7.4.13
 
 packageExtensions:
