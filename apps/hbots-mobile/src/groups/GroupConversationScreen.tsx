@@ -7,6 +7,7 @@ import {
   type PersonalReplyQuote,
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import * as DateTime from "effect/DateTime";
 import { IconChevronLeft, IconDots } from "../ui/icons";
 import { useMemo, useState } from "react";
 import {
@@ -236,13 +237,13 @@ export function GroupConversationScreen({
     change:
       | { readonly pinned: boolean }
       | { readonly archived: boolean }
-      | { readonly snoozedUntil: string | null },
+      | { readonly snoozedUntil: DateTime.Utc | null },
     fallback: string,
   ): Promise<string | null> => {
     if (group === null) return fallback;
     const result = await updateGroup({
       environmentId,
-      input: { groupId: PersonalGroupId.make(groupId), ...change } as never,
+      input: { groupId: PersonalGroupId.make(groupId), ...change },
     });
     return failureText(result, fallback);
   };
@@ -541,7 +542,7 @@ export function GroupConversationScreen({
             onPress={() => {
               setSnoozeOpen(false);
               void update(
-                { snoozedUntil: new Date(preset.untilMs).toISOString() },
+                { snoozedUntil: DateTime.makeUnsafe(preset.untilMs) },
                 "Couldn't snooze this group. Try again.",
               ).then((failure) => {
                 setActionError(failure);

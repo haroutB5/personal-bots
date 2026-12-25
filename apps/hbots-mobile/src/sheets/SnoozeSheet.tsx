@@ -1,4 +1,5 @@
 import { ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { useMemo } from "react";
 import { StyleSheet, Text } from "react-native";
 
@@ -38,7 +39,7 @@ export function SnoozeSheet({
         environmentId: native.environmentId,
         input: {
           threadIds: threadIds.map((threadId) => ThreadId.make(threadId)),
-          snoozedUntil: new Date(untilMs).toISOString() as never,
+          snoozedUntil: DateTime.makeUnsafe(untilMs),
         },
       });
       if (result._tag === "Success") {
