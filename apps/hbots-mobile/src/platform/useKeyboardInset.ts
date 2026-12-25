@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Keyboard, type LayoutChangeEvent } from "react-native";
 
-import { keyboardRemainder, nextBaseHeight } from "./keyboardInset";
+import { keyboardRemainder, nextBaseBottom } from "./keyboardInset";
 
 /** The height of a keyboard that is up right now, 0 when there is none. */
 function openKeyboardHeight(): number {
@@ -10,9 +10,8 @@ function openKeyboardHeight(): number {
 }
 
 /**
- * Padding that lifts a full-height container above the IME. It measures the
- * container before and during the keyboard, so a window that resizes for the
- * keyboard gets no extra padding and an edge-to-edge window gets all of it.
+ * Padding that lifts a container above the IME: none in a window that resized for the
+ * keyboard, all of it in an edge-to-edge one, whatever rows come and go above the container.
  */
 export function useKeyboardInset(active = true): {
   readonly padding: number;
@@ -24,7 +23,8 @@ export function useKeyboardInset(active = true): {
 } {
   const [keyboardHeight, setKeyboardHeight] = useState(() => (active ? openKeyboardHeight() : 0));
   const [frameHeight, setFrameHeight] = useState(0);
-  const baseHeight = useRef<number | null>(null);
+  const [frameBottom, setFrameBottom] = useState(0);
+  const baseBottom = useRef<number | null>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -36,7 +36,7 @@ export function useKeyboardInset(active = true): {
       setKeyboardHeight(event.endCoordinates.height);
     });
     const hide = Keyboard.addListener("keyboardDidHide", () => {
-      // Keep the closed-keyboard height: edge-to-edge windows do not lay out
+      // Keep the closed-keyboard edge: edge-to-edge windows do not lay out
       // again on hide, so clearing it left every later open without padding.
       setKeyboardHeight(0);
     });
@@ -48,23 +48,25 @@ export function useKeyboardInset(active = true): {
 
   if (!active) return { padding: 0, open: false, frameHeight, onLayout: () => undefined };
   const onLayout = (event: LayoutChangeEvent) => {
-    const height = event.nativeEvent.layout.height;
+    const { y, height } = event.nativeEvent.layout;
+    const bottom = y + height;
     setFrameHeight(height);
-    baseHeight.current = nextBaseHeight({
-      previous: baseHeight.current,
-      layoutHeight: height,
+    setFrameBottom(bottom);
+    baseBottom.current = nextBaseBottom({
+      previous: baseBottom.current,
+      layoutBottom: bottom,
       keyboardOpen: keyboardHeight > 0,
     });
   };
-  // eslint-disable-next-line react/refs -- the layout height is captured by onLayout
-  if (keyboardHeight === 0 || baseHeight.current === null) {
+  // eslint-disable-next-line react/refs -- the layout edge is captured by onLayout
+  if (keyboardHeight === 0 || baseBottom.current === null) {
     return { padding: 0, open: keyboardHeight > 0, frameHeight, onLayout };
   }
   return {
     padding: keyboardRemainder({
-      // eslint-disable-next-line react/refs -- the layout height is captured by onLayout
-      baseHeight: baseHeight.current,
-      frameHeight,
+      // eslint-disable-next-line react/refs -- the layout edge is captured by onLayout
+      baseBottom: baseBottom.current,
+      frameBottom,
       keyboardHeight,
     }),
     open: true,
