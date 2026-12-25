@@ -19,7 +19,7 @@ Branch `fix/forms-keyboard-snooze` from `ef3421dab1b` (personal-bots/main). Buil
 - `8828013114d`: version files only.
 - `ef3421dab1b`: the 1.68.16 release notes.
 
-`heavy-job.sh` is unchanged. After the release goes live, run the runner's `install.sh` so the installed launcher matches the repo. The old one works for this release.
+`heavy-job.sh` is unchanged. **Do not run the runner's `install.sh` for this release.** It is not needed, because real releases keep their unit names, and it would replace the live `heavy-job.sh` with the repo's older copy (two Android slots instead of three, no release check for nested jobs). The live copy should go into the repo first.
 
 ## Checks
 
