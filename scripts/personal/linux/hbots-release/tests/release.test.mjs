@@ -271,7 +271,7 @@ NodeTest.test(
         "--all",
         "--plain",
         "--no-legend",
-        `hbots-release-run-${env.targetVersion}*`,
+        `${env.runnerPrefix}-run-*`,
       ]).stdout.trim();
       NodeAssert.equal(units, "");
     } finally {
@@ -1185,7 +1185,7 @@ NodeTest.test("the runner sits outside the server's cgroup (survives its restart
   const env = await prepared(t);
   try {
     env.launch(null);
-    const unit = `hbots-release-run-${env.targetVersion}.service`;
+    const unit = `${env.runnerPrefix}-run-${env.targetVersion}.service`;
     await sleep(500);
     const cg = sh("systemctl", [
       "--user",

@@ -12,6 +12,8 @@ export const DEFAULT_APP_HISTORY = "/home/harout/Claude/AI/dev-team/apps/persona
 export const DEFAULT_REPO = "/home/harout/Claude/AI/personal-bots";
 export const HEAVY_LOCK = "/home/harout/.personal-bots/run/omarchy-heavy.lock";
 export const UNIT = "hbots.service";
+/** Runner units are <prefix>-<mode>-<version>.service. heavy-job.sh holds new jobs while hbots-release-run-* is active. */
+export const RUNNER_UNIT_PREFIX = "hbots-release";
 export const PORT = 38472;
 
 /**
@@ -69,6 +71,8 @@ export function loadConfig(env = process.env) {
     currentTxt: NodePath.join(home, "releases", "current.txt"),
     node: t("NODE", PINNED_NODE),
     unit: t("UNIT", UNIT),
+    /** Tests name their throwaway runners apart, so nothing takes one for an armed release. */
+    runnerUnitPrefix: t("RUNNER_UNIT_PREFIX", RUNNER_UNIT_PREFIX),
     heavyLock: t("LOCK", HEAVY_LOCK),
     toolsDir: t("TOOLS", DEFAULT_TOOLS),
     cli: t("CLI", ""),

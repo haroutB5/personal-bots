@@ -309,7 +309,9 @@ export async function makeEnv({
   const home = NodePath.join(tmp, ".personal-bots"); // the runner's HOME is tmp; cfg.home = tmp/.personal-bots
   const build = NodePath.join(staging, ".personal-bots");
   const unit = `${UNIT_PREFIX}${cacheTag(cacheDir)}-${suffix}.service`;
-  const env = { tmp, home, port, unit, baselineVersion, targetVersion, constants };
+  // Never "hbots-release-run-*": heavy-job.sh takes that name for an armed release and holds every build.
+  const runnerPrefix = `hbots-fixturerunner-${cacheTag(cacheDir)}-${suffix}`;
+  const env = { tmp, home, port, unit, runnerPrefix, baselineVersion, targetVersion, constants };
   try {
     for (const d of [
       "run",
@@ -505,6 +507,7 @@ function overrides(env) {
     HBOTS_RELEASE_TEST_HOME: env.home,
     HBOTS_RELEASE_TEST_NODE: process.execPath,
     HBOTS_RELEASE_TEST_UNIT: env.unit,
+    HBOTS_RELEASE_TEST_RUNNER_UNIT_PREFIX: env.runnerPrefix,
     HBOTS_RELEASE_TEST_LOCK: NodePath.join(env.tmp, "heavy.lock"),
     HBOTS_RELEASE_TEST_TOOLS: env.tools,
     HBOTS_RELEASE_TEST_CLI: NodePath.join(HERE, "fake", "cli.mjs"),
@@ -607,10 +610,10 @@ export function cleanup(env) {
     "--all",
     "--plain",
     "--no-legend",
-    "hbots-release-*",
+    `${env.runnerPrefix}-*`,
   ]).stdout.split("\n")) {
     const n = u.trim().split(/\s+/)[0];
-    if (n && n.includes(env.targetVersion)) sh("systemctl", ["--user", "stop", n]);
+    if (n) sh("systemctl", ["--user", "stop", n]);
   }
   if (env.unit) {
     const dirs = unitDirs();
