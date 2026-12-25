@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -14,10 +13,12 @@ import {
   botStateDenyEnabled,
   buildClaudeBotPermissionDeny,
 } from "@t3tools/provider-core/server/botProtectedPaths";
+import { botSubagentAgents, botSubagentEnvironment } from "../claude/claudeBackgroundModels.ts";
 import {
-  botSubagentModelEnvironment,
-  exploreSubagentAgents,
-} from "../claude/claudeBackgroundModels.ts";
+  type ClaudeSubagentDefaults,
+  claudeSubagentDefaults,
+  claudeSubagentHook,
+} from "../claude/claudeSubagentDefaults.ts";
 import {
   largeFileReadGuardEnabled,
   largeFileReadRefusalForSize,
@@ -141,7 +142,7 @@ export interface PersonalClaudeQueryOptions {
   readonly agents: ClaudeQueryOptions["agents"] | undefined;
   readonly systemPrompt: { readonly snapshot: false } | undefined;
   readonly pluginDirs: ReadonlyArray<string>;
-  readonly exploreModel: string | undefined;
+  readonly subagentDefaults: ClaudeSubagentDefaults;
   readonly logPluginSkillProblems: boolean;
 }
 
@@ -162,16 +163,25 @@ export function personalClaudeQueryOptions(input: {
   });
   const botSkillOverrides = input.personalBot ? personalBotSkillOverrides() : undefined;
   const botDisallowedTools = input.personalBot ? personalBotDisallowedTools() : undefined;
-  const exploreAgents = exploreSubagentAgents({
+  const subagentInput = {
     personalBot: input.personalBot,
     mainModel: input.model,
-    modelKnown: (slug) => claudeCatalogHasModel(input.modelCatalog, slug),
+    modelKnown: (slug: string) => claudeCatalogHasModel(input.modelCatalog, slug),
+  };
+  const subagentAgents = botSubagentAgents(subagentInput);
+  const subagentEnvironment = botSubagentEnvironment(subagentInput);
+  const subagentDefaults = claudeSubagentDefaults({
+    env: { ...subagentEnvironment },
+    agents: subagentAgents,
+    slugs: input.modelCatalog.models.map((entry) => entry.model.slug),
   });
-  const subagentEnvironment = botSubagentModelEnvironment({
-    personalBot: input.personalBot,
-    mainModel: input.model,
-    modelKnown: (slug) => claudeCatalogHasModel(input.modelCatalog, slug),
-  });
+  const subagentHook = claudeSubagentHook(subagentDefaults);
+  const preToolUse = [
+    ...(input.personalBot && largeFileReadGuardEnabled()
+      ? [{ matcher: "Read", hooks: [PERSONAL_BOT_READ_GUARD_HOOK] }]
+      : []),
+    ...(subagentHook === undefined ? [] : [{ matcher: "Agent", hooks: [subagentHook] }]),
+  ];
   return {
     settings: {
       ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
@@ -184,10 +194,7 @@ export function personalClaudeQueryOptions(input: {
     },
     settingSources: input.personalBot ? [] : undefined,
     disallowedTools: botDisallowedTools,
-    hooks:
-      input.personalBot && largeFileReadGuardEnabled()
-        ? { PreToolUse: [{ matcher: "Read", hooks: [PERSONAL_BOT_READ_GUARD_HOOK] }] }
-        : undefined,
+    hooks: preToolUse.length > 0 ? { PreToolUse: preToolUse } : undefined,
     mcpServers: input.personalBot && !input.hasMcpSession ? {} : undefined,
     env: input.personalBot
       ? { ...PERSONAL_BOT_CLAUDE_ENVIRONMENT, ...subagentEnvironment }
@@ -198,12 +205,12 @@ export function personalClaudeQueryOptions(input: {
         ? input.pluginDirs.map((pluginDir) => ({ type: "local" as const, path: pluginDir }))
         : undefined,
     agents:
-      exploreAgents === undefined
+      subagentAgents === undefined
         ? undefined
-        : ({ ...exploreAgents } as Record<string, AgentDefinition>),
+        : ({ ...subagentAgents } as Record<string, AgentDefinition>),
     systemPrompt: input.personalBot ? { snapshot: false } : undefined,
     pluginDirs: input.personalBot ? input.pluginDirs : [],
-    exploreModel: exploreAgents?.Explore?.model,
+    subagentDefaults,
     logPluginSkillProblems: input.personalBot,
   };
 }

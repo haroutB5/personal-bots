@@ -306,7 +306,7 @@ import {
   type PersonalClaudeQueryOptions,
 } from "../../personal/providerHooks/claudeQueryOptions.ts";
 import {
-  claudeSubagentDefaults,
+  claudeSubagentAliasModel,
   claudeSubagentLaunchDefault,
   type ClaudeSubagentDefaults,
 } from "../../personal/claude/claudeSubagentDefaults.ts";
@@ -6659,25 +6659,34 @@ function rememberClaudeSubagentLaunch(
 ): void {
   if (context.subagentsByToolUseId.has(toolUseId)) return;
   const requested = firstStringInputField(input, ["model"]);
-  // A personal bot's top-level helper that names no model or effort runs on
-  // the session's defaults; nested helpers default to their owner's model.
+  // A personal bot's helper that names no model or effort runs on the
+  // session's defaults. What a nested one takes from its owner is not known here.
+  const parentModel = ownerToolUseId === null ? context.input.modelSelection.model : undefined;
   const sessionDefault =
-    defaults === undefined || ownerToolUseId !== null
+    defaults === undefined
       ? {}
       : claudeSubagentLaunchDefault({
           defaults,
           subagentType: firstStringInputField(input, ["subagent_type"]),
-          parentModel: context.input.modelSelection.model,
-          parentEffort: getModelSelectionStringOptionValue(context.input.modelSelection, "effort"),
+          parentModel,
+          parentEffort:
+            ownerToolUseId === null
+              ? getModelSelectionStringOptionValue(context.input.modelSelection, "effort")
+              : undefined,
         });
+  const named = requested ?? sessionDefault.model;
   const model =
-    requested === undefined
-      ? sessionDefault.model && canonicalClaudeSubagentModel(catalog, sessionDefault.model)
-      : requested !== "inherit"
-        ? canonicalClaudeSubagentModel(catalog, requested)
-        : ownerToolUseId === null
-          ? context.input.modelSelection.model
-          : undefined;
+    named === undefined
+      ? undefined
+      : named === "inherit"
+        ? parentModel
+        : ((defaults === undefined
+            ? undefined
+            : claudeSubagentAliasModel({
+                alias: named,
+                parentModel,
+                slugs: catalog.models.map((entry) => entry.model.slug),
+              })) ?? canonicalClaudeSubagentModel(catalog, named));
   const effort = firstStringInputField(input, ["effort"]) ?? sessionDefault.effort;
   const launch: PendingClaudeSubagentLaunch = {
     ...(model === undefined || pending.get(toolUseId)?.model !== undefined ? {} : { model }),
@@ -16787,7 +16796,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           } else {
             subagentDefaultsByNativeThread.set(
               nativeThreadId,
-              claudeSubagentDefaults(personalQueryOptions),
+              personalQueryOptions.subagentDefaults,
             );
           }
           const mcpAuthorization =

@@ -10,13 +10,19 @@ const modelEntry = (slug: string) => ({
 });
 
 const MODEL_CATALOG: ClaudeModelCatalog = {
-  models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].map(modelEntry),
+  models: ["claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"].map(
+    modelEntry,
+  ),
 };
 
 const SWITCHES = [
   "PERSONAL_READ_LARGE_GUARD",
   "PERSONAL_EXPLORE_MODEL",
+  "PERSONAL_EXPLORE_EFFORT",
   "PERSONAL_SUBAGENT_MODEL",
+  "PERSONAL_SUBAGENT_EFFORT",
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+  "CLAUDE_CODE_SUBAGENT_EFFORT",
 ] as const;
 
 const withSwitches = <T>(values: Readonly<Record<string, string>>, run: () => T): T => {
@@ -92,26 +98,42 @@ describe("personalClaudeQueryOptions", () => {
     const off = withSwitches({ PERSONAL_READ_LARGE_GUARD: "off" }, () =>
       personalClaudeQueryOptions(input("claude-sonnet-5-5")),
     );
-    expect(off.hooks).toBeUndefined();
+    expect(off.hooks?.PreToolUse?.map((hook) => hook.matcher)).toEqual(["Agent"]);
   });
 
-  it("runs Explore on Haiku 5.5 by default and leaves it alone with PERSONAL_EXPLORE_MODEL=off", () => {
-    const on = withSwitches({}, () => personalClaudeQueryOptions(input("claude-sonnet-5-5")));
-    expect(on.agents?.Explore?.model).toBe("claude-haiku-5-5");
+  it("runs every helper on Sonnet 5.6 at high effort, on a bot of any Claude model", () => {
+    for (const model of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]) {
+      const options = withSwitches({}, () => personalClaudeQueryOptions(input(model)));
+      expect(options.env?.CLAUDE_CODE_SUBAGENT_MODEL).toBe("claude-sonnet-5-6");
+      expect(options.env?.CLAUDE_CODE_SUBAGENT_EFFORT).toBe("high");
+      for (const name of ["Explore", "Plan"]) {
+        expect(options.agents?.[name]?.model).toBe("claude-sonnet-5-6");
+        expect(options.agents?.[name]?.effort).toBe("high");
+      }
+      expect(options.hooks?.PreToolUse?.map((hook) => hook.matcher)).toEqual(["Read", "Agent"]);
+      expect(options.subagentDefaults).toMatchObject({
+        subagentModel: "claude-sonnet-5-6",
+        subagentEffort: "high",
+        ownModelAlias: "sonnet",
+      });
+    }
+  });
 
-    const off = withSwitches({ PERSONAL_EXPLORE_MODEL: "off" }, () =>
-      personalClaudeQueryOptions(input("claude-sonnet-5-5")),
+  it("drops all of it with both helper settings off, and for a thread that is not a bot's", () => {
+    const off = withSwitches(
+      { PERSONAL_SUBAGENT_MODEL: "off", PERSONAL_SUBAGENT_EFFORT: "off" },
+      () => personalClaudeQueryOptions(input("claude-opus-5-5")),
     );
+    expect(off.env).not.toHaveProperty("CLAUDE_CODE_SUBAGENT_MODEL");
+    expect(off.env).not.toHaveProperty("CLAUDE_CODE_SUBAGENT_EFFORT");
     expect(off.agents).toBeUndefined();
-  });
+    expect(off.hooks?.PreToolUse?.map((hook) => hook.matcher)).toEqual(["Read"]);
 
-  it("runs model-less subagents on Sonnet 5.5 by default and drops the override with PERSONAL_SUBAGENT_MODEL=off", () => {
-    const on = withSwitches({}, () => personalClaudeQueryOptions(input("claude-opus-5-5")));
-    expect(on.env?.CLAUDE_CODE_SUBAGENT_MODEL).toBe("claude-sonnet-5-5");
-
-    const off = withSwitches({ PERSONAL_SUBAGENT_MODEL: "off" }, () =>
-      personalClaudeQueryOptions(input("claude-opus-5-5")),
+    const other = withSwitches({}, () =>
+      personalClaudeQueryOptions({ ...input("claude-opus-5-5"), personalBot: false }),
     );
-    expect(off.env?.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined();
+    expect(other.env).toBeUndefined();
+    expect(other.agents).toBeUndefined();
+    expect(other.hooks).toBeUndefined();
   });
 });

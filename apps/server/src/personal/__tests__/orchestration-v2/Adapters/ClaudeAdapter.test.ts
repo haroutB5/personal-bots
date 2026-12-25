@@ -408,10 +408,14 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         const GENERAL_TOOL_USE_ID = "toolu-personal-default-general";
         const EXPLORE_TOOL_USE_ID = "toolu-personal-default-explore";
         const NAMED_TOOL_USE_ID = "toolu-personal-default-named";
+        const PLAN_TOOL_USE_ID = "toolu-personal-default-plan";
+        const FETCH_TOOL_USE_ID = "toolu-personal-default-fetch";
+        const ALIAS_TOOL_USE_ID = "toolu-personal-default-alias";
+        const FORK_TOOL_USE_ID = "toolu-personal-default-fork";
         const opusSelection = {
           instanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
           model: "claude-opus-5-5",
-          options: [{ id: "effort", value: "high" }],
+          options: [{ id: "effort", value: "low" }],
         } satisfies ModelSelection;
         const h = yield* makeClaudeHarness({
           personal: { personalBot: true, personalTaskChat: false },
@@ -429,10 +433,23 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
             agentCall(EXPLORE_TOOL_USE_ID, { subagent_type: "Explore" }),
             agentCall(NAMED_TOOL_USE_ID, {
               subagent_type: "general-purpose",
-              model: "claude-opus-5-5",
+              model: "opus",
+              effort: "medium",
             }),
+            agentCall(PLAN_TOOL_USE_ID, { subagent_type: "Plan" }),
+            agentCall(FETCH_TOOL_USE_ID, { subagent_type: "web-fetch" }),
+            agentCall(ALIAS_TOOL_USE_ID, { model: "sonnet" }),
+            agentCall(FORK_TOOL_USE_ID, { subagent_type: "fork" }),
           ]),
-          ...[GENERAL_TOOL_USE_ID, EXPLORE_TOOL_USE_ID, NAMED_TOOL_USE_ID].map((id) =>
+          ...[
+            GENERAL_TOOL_USE_ID,
+            EXPLORE_TOOL_USE_ID,
+            NAMED_TOOL_USE_ID,
+            PLAN_TOOL_USE_ID,
+            FETCH_TOOL_USE_ID,
+            ALIAS_TOOL_USE_ID,
+            FORK_TOOL_USE_ID,
+          ].map((id) =>
             F.taskStarted({
               taskId: `task-${id}`,
               toolUseId: id,
@@ -453,22 +470,20 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
             ]),
         );
         const instanceId = opusSelection.instanceId;
+        const runs = (model: string, effort: string) => ({
+          instanceId,
+          model,
+          options: [{ id: "effort", value: effort }],
+        });
         assert.deepEqual(selections, {
-          [`task-${GENERAL_TOOL_USE_ID}`]: {
-            instanceId,
-            model: "claude-sonnet-5-5",
-            options: [{ id: "effort", value: "high" }],
-          },
-          [`task-${EXPLORE_TOOL_USE_ID}`]: {
-            instanceId,
-            model: "claude-haiku-5-5",
-            options: [{ id: "effort", value: "medium" }],
-          },
-          [`task-${NAMED_TOOL_USE_ID}`]: {
-            instanceId,
-            model: "claude-opus-5-5",
-            options: [{ id: "effort", value: "high" }],
-          },
+          [`task-${GENERAL_TOOL_USE_ID}`]: runs("claude-sonnet-5-6", "high"),
+          [`task-${EXPLORE_TOOL_USE_ID}`]: runs("claude-sonnet-5-6", "high"),
+          [`task-${PLAN_TOOL_USE_ID}`]: runs("claude-sonnet-5-6", "high"),
+          [`task-${FETCH_TOOL_USE_ID}`]: runs("claude-sonnet-5-6", "high"),
+          [`task-${ALIAS_TOOL_USE_ID}`]: runs("claude-sonnet-5-6", "high"),
+          // The bot's own version of a family it names, and what it named beside it.
+          [`task-${NAMED_TOOL_USE_ID}`]: runs("claude-opus-5-5", "medium"),
+          [`task-${FORK_TOOL_USE_ID}`]: runs("claude-opus-5-5", "low"),
         });
       }).pipe(Effect.provide(layerAdapterTest)),
   );

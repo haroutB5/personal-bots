@@ -1,8 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
-  exploreSubagentAgents,
-  exploreSubagentModel,
+  botSubagentAgents,
+  botSubagentEffort,
+  botSubagentEnvironment,
+  botSubagentModel,
   resolveTextGenerationModel,
   textGenerationBackgroundEffort,
   textGenerationFallbackModel,
@@ -45,65 +47,110 @@ describe("background text jobs", () => {
   });
 });
 
-describe("the Explore subagent", () => {
-  const known = () => true;
-  const bot = (mainModel: string | undefined, env: Record<string, string> = {}) =>
-    exploreSubagentAgents({ personalBot: true, mainModel, modelKnown: known, env });
-
-  it("gets Haiku 5.5 for a bot on Opus or Sonnet, whatever suffix its model carries", () => {
-    assert.strictEqual(bot("claude-sonnet-5-5")?.Explore?.model, "claude-haiku-5-5");
-    assert.strictEqual(bot("claude-opus-5-5[1m]")?.Explore?.model, "claude-haiku-5-5");
-    assert.strictEqual(bot("claude-opus-4-8")?.Explore?.effort, "medium");
+describe("a Claude bot's helpers", () => {
+  const input = (mainModel: string | undefined, env: Record<string, string> = {}) => ({
+    personalBot: true,
+    mainModel,
+    modelKnown: () => true,
+    env,
   });
 
-  it("is left alone for any other model, an unknown model, or a plain thread", () => {
-    assert.isUndefined(bot("claude-haiku-5-5"));
-    assert.isUndefined(bot("claude-fable-5-1"));
-    assert.isUndefined(bot("gpt-6-luna"));
-    assert.isUndefined(bot(undefined));
-    assert.isUndefined(
-      exploreSubagentAgents({
-        personalBot: false,
-        mainModel: "claude-sonnet-5-5",
-        modelKnown: known,
-        env: {},
-      }),
-    );
-    assert.isUndefined(
-      exploreSubagentAgents({
-        personalBot: true,
-        mainModel: "claude-sonnet-5-5",
-        modelKnown: (slug) => slug !== "claude-haiku-5-5",
-        env: {},
-      }),
-    );
-  });
-
-  it("has a kill switch, a model setting and an effort setting", () => {
-    assert.isUndefined(exploreSubagentModel({ PERSONAL_EXPLORE_MODEL: "off" }));
-    assert.isUndefined(bot("claude-sonnet-5-5", { PERSONAL_EXPLORE_MODEL: "false" }));
-    assert.strictEqual(
-      bot("claude-sonnet-5-5", { PERSONAL_EXPLORE_MODEL: "claude-haiku-4-5" })?.Explore?.model,
-      "claude-haiku-4-5",
-    );
-    assert.strictEqual(
-      bot("claude-sonnet-5-5", { PERSONAL_EXPLORE_MODEL: "not-a-model" })?.Explore?.model,
+  it("run on Sonnet 5.6 at high effort whatever Claude model the bot is on", () => {
+    for (const model of [
+      "claude-opus-5-6",
+      "claude-opus-5-5[1m]",
+      "claude-fable-5-2",
+      "claude-sonnet-5-5",
       "claude-haiku-5-5",
+    ]) {
+      assert.deepStrictEqual(botSubagentEnvironment(input(model)), {
+        CLAUDE_CODE_SUBAGENT_MODEL: "claude-sonnet-5-6",
+        CLAUDE_CODE_SUBAGENT_EFFORT: "high",
+      });
+      const agents = botSubagentAgents(input(model));
+      assert.deepStrictEqual(Object.keys(agents ?? {}), ["Explore", "Plan"]);
+      for (const agent of Object.values(agents ?? {})) {
+        assert.strictEqual(agent.model, "claude-sonnet-5-6");
+        assert.strictEqual(agent.effort, "high");
+      }
+    }
+  });
+
+  it("are left alone for a plain thread or a bot on another provider's model", () => {
+    for (const other of [
+      { ...input("claude-opus-5-6"), personalBot: false },
+      input("gpt-6-luna"),
+      input("deepseek-v4-flash"),
+      input(undefined),
+    ]) {
+      assert.deepStrictEqual(botSubagentEnvironment(other), {});
+      assert.isUndefined(botSubagentAgents(other));
+    }
+  });
+
+  it("stay on the bot's model when the installed Claude Code does not know theirs", () => {
+    const old = {
+      ...input("claude-opus-5-5"),
+      modelKnown: (slug: string) => slug !== "claude-sonnet-5-6",
+    };
+    assert.deepStrictEqual(botSubagentEnvironment(old), { CLAUDE_CODE_SUBAGENT_EFFORT: "high" });
+    assert.isUndefined(botSubagentAgents(old));
+  });
+
+  it("take a model and an effort from the environment, each with its own kill switch", () => {
+    const env = {
+      PERSONAL_SUBAGENT_MODEL: "claude-haiku-5-5",
+      PERSONAL_SUBAGENT_EFFORT: "medium",
+    };
+    assert.deepStrictEqual(botSubagentEnvironment(input("claude-opus-5-6", env)), {
+      CLAUDE_CODE_SUBAGENT_MODEL: "claude-haiku-5-5",
+      CLAUDE_CODE_SUBAGENT_EFFORT: "medium",
+    });
+    const agents = botSubagentAgents(input("claude-opus-5-6", env));
+    for (const name of ["Explore", "Plan"]) {
+      assert.strictEqual(agents?.[name]?.model, "claude-haiku-5-5");
+      assert.strictEqual(agents?.[name]?.effort, "medium");
+    }
+
+    const off = { PERSONAL_SUBAGENT_MODEL: "off", PERSONAL_SUBAGENT_EFFORT: "off" };
+    assert.deepStrictEqual(botSubagentEnvironment(input("claude-opus-5-6", off)), {});
+    assert.isUndefined(botSubagentAgents(input("claude-opus-5-6", off)));
+
+    const effortOff = botSubagentAgents(
+      input("claude-opus-5-6", { PERSONAL_SUBAGENT_EFFORT: "off" }),
     );
-    assert.strictEqual(
-      bot("claude-sonnet-5-5", { PERSONAL_EXPLORE_EFFORT: "xhigh" })?.Explore?.effort,
-      "xhigh",
+    assert.strictEqual(effortOff?.Plan?.model, "claude-sonnet-5-6");
+    assert.isUndefined(effortOff?.Plan?.effort);
+
+    assert.strictEqual(botSubagentModel({ PERSONAL_SUBAGENT_MODEL: "x" }), "claude-sonnet-5-6");
+    assert.strictEqual(botSubagentEffort({ PERSONAL_SUBAGENT_EFFORT: "loud" }), "high");
+  });
+
+  it("let Explore be set apart from the rest", () => {
+    const agents = botSubagentAgents(
+      input("claude-opus-5-6", {
+        PERSONAL_EXPLORE_MODEL: "claude-haiku-5-5",
+        PERSONAL_EXPLORE_EFFORT: "medium",
+      }),
     );
-    assert.isUndefined(
-      bot("claude-sonnet-5-5", { PERSONAL_EXPLORE_EFFORT: "off" })?.Explore?.effort,
+    assert.strictEqual(agents?.Explore?.model, "claude-haiku-5-5");
+    assert.strictEqual(agents?.Explore?.effort, "medium");
+    assert.strictEqual(agents?.Plan?.model, "claude-sonnet-5-6");
+    assert.deepStrictEqual(
+      Object.keys(
+        botSubagentAgents(input("claude-opus-5-6", { PERSONAL_EXPLORE_MODEL: "off" })) ?? {},
+      ),
+      ["Plan"],
     );
   });
 
-  it("is read-only and defines nothing but Explore", () => {
-    const agents = bot("claude-sonnet-5-5");
-    assert.deepStrictEqual(Object.keys(agents ?? {}), ["Explore"]);
-    const disallowed = agents?.Explore?.disallowedTools ?? [];
-    for (const tool of ["Edit", "Write", "NotebookEdit", "Agent"]) assert.include(disallowed, tool);
-    assert.match(agents?.Explore?.prompt ?? "", /never change anything/);
+  it("cannot change files or start helpers from Explore or Plan", () => {
+    const agents = botSubagentAgents(input("claude-opus-5-6"));
+    for (const agent of [agents?.Explore, agents?.Plan]) {
+      for (const tool of ["Edit", "Write", "NotebookEdit", "Agent"]) {
+        assert.include(agent?.disallowedTools ?? [], tool);
+      }
+      assert.match(agent?.prompt ?? "", /never change anything/);
+    }
   });
 });
