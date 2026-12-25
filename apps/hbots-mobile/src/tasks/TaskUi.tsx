@@ -1,15 +1,8 @@
 import type { PersonalBot } from "@t3tools/contracts";
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-  type StyleProp,
-  type ViewStyle,
-} from "react-native";
+import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import type { ReactNode } from "react";
 
+import { KeyboardScrollView } from "../platform/KeyboardScrollView";
 import { BotAvatar } from "../shell/BotAvatar";
 import { tokens } from "../shell/tokens";
 
@@ -163,13 +156,9 @@ export function ScreenScroll({
   readonly contentStyle?: StyleProp<ViewStyle>;
 }) {
   return (
-    <ScrollView
-      style={styles.scroll}
-      contentContainerStyle={[styles.scrollBody, contentStyle]}
-      keyboardShouldPersistTaps="handled"
-    >
+    <KeyboardScrollView contentContainerStyle={[styles.scrollBody, contentStyle]}>
       {children}
-    </ScrollView>
+    </KeyboardScrollView>
   );
 }
 
@@ -249,6 +238,5 @@ const styles = StyleSheet.create({
     textAlign: "center",
     paddingVertical: 32,
   },
-  scroll: { flex: 1 },
   scrollBody: { paddingBottom: 24 },
 });

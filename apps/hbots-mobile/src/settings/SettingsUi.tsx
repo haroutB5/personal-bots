@@ -2,7 +2,6 @@ import type { ReactNode, Ref } from "react";
 import {
   ActivityIndicator,
   Pressable,
-  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -11,6 +10,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { KeyboardScrollView } from "../platform/KeyboardScrollView";
 import { ScreenHeader } from "../shell/ScreenHeader";
 import { tokens } from "../shell/tokens";
 
@@ -32,12 +32,11 @@ export function SettingsPage({
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       <ScreenHeader title={title} onBack={onBack} right={right} />
-      <ScrollView
+      <KeyboardScrollView
         contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 32 }]}
-        keyboardShouldPersistTaps="handled"
       >
         {children}
-      </ScrollView>
+      </KeyboardScrollView>
       {sheet}
     </View>
   );

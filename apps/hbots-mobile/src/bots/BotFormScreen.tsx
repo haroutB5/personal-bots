@@ -47,11 +47,12 @@ import { resolveBotProvider } from "@hbots/personal-client/bots/botSummaries";
 import { dropChatFromSnapshot } from "@hbots/personal-client/bots/chatsSnapshot";
 import { commandFailureMessage } from "@hbots/personal-client/bots/commandFeedback";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, type ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { confirmDestructive } from "../components/confirmDestructive";
 import type { NativePersonal } from "../personal/nativePersonalClient";
+import { KeyboardScrollView } from "../platform/KeyboardScrollView";
 import { ScreenHeader } from "../shell/ScreenHeader";
 import { tokens } from "../shell/tokens";
 import { ChoiceSheet } from "../sheets/ChoiceSheet";
@@ -353,10 +354,9 @@ function BotForm({
   };
 
   return (
-    <ScrollView
+    <KeyboardScrollView
       ref={scrollRef}
       contentContainerStyle={formStyles.body}
-      keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
     >
       <TextField
@@ -656,7 +656,7 @@ function BotForm({
           disabled={busy}
         />
       )}
-    </ScrollView>
+    </KeyboardScrollView>
   );
 }
 

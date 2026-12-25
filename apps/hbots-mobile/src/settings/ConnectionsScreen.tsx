@@ -21,10 +21,11 @@ import {
 } from "@hbots/personal-client/settings/connectionsModel";
 import * as Redacted from "effect/Redacted";
 import { useState } from "react";
-import { Alert, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { NativePersonal } from "../personal/nativePersonalClient";
+import { KeyboardScrollView } from "../platform/KeyboardScrollView";
 import { useSecretDrafts } from "../platform/useSecretDraft";
 import { useSecureScreen } from "../platform/secureScreen";
 import { ScreenHeader } from "../shell/ScreenHeader";
@@ -214,9 +215,8 @@ export function ConnectionsScreen({
           />
         }
       />
-      <ScrollView
+      <KeyboardScrollView
         contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 32 }]}
-        keyboardShouldPersistTaps="handled"
       >
         <Text style={styles.intro} maxFontSizeMultiplier={1.5}>
           Accounts your bots can act on. Every bot can use every connection you turn on, the same
@@ -404,7 +404,7 @@ export function ConnectionsScreen({
             </View>
           );
         })}
-      </ScrollView>
+      </KeyboardScrollView>
     </View>
   );
 }

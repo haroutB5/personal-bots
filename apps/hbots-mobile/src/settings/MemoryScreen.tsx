@@ -20,10 +20,11 @@ import {
 } from "@hbots/personal-client/memory/presentation";
 import * as DateTime from "effect/DateTime";
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { NativePersonal } from "../personal/nativePersonalClient";
+import { KeyboardScrollView } from "../platform/KeyboardScrollView";
 import { ScreenHeader } from "../shell/ScreenHeader";
 import { tokens } from "../shell/tokens";
 import { memoryEmptyLine, memorySections } from "./memoryScreenModel";
@@ -326,7 +327,9 @@ export function MemoryScreen({
       ) : (
         <ScreenHeader title="Memory" onBack={onBack} />
       )}
-      <ScrollView contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 96 }]}>
+      <KeyboardScrollView
+        contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 96 }]}
+      >
         {selecting ? null : (
           <>
             <Text style={styles.intro} maxFontSizeMultiplier={1.5}>
@@ -560,7 +563,7 @@ export function MemoryScreen({
             ) : null}
           </>
         )}
-      </ScrollView>
+      </KeyboardScrollView>
       {selecting ? (
         <View style={[styles.selectBar, { paddingBottom: insets.bottom }]}>
           <PrimaryButton
