@@ -1,10 +1,11 @@
+/* oxlint-disable effecttsgo/global-date -- Pure UI labels work on epoch millis and plain Dates outside Effect. */
 import {
   dayKey,
   formatter,
   previousDayKey,
   SHORT_MONTHS,
 } from "../conversation/conversationModel.ts";
-import { PERSONAL_TIME_ZONE } from "../conversation/greeting.ts";
+import { displayTimeZone } from "../time/displayTimeZone.ts";
 
 const SHORT_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 const DAY_MS = 86_400_000;
@@ -30,13 +31,13 @@ function dayNumber(key: string): number {
 /**
  * "14:32" today, then "Yesterday", the weekday within the last week ("Thu"),
  * else "8 Oct" (with the year when it is not this year), over the clock time.
- * Days are the personal London days the chat's day dividers use, so the two
+ * Days are the display-zone days the chat's day dividers use, so the two
  * never disagree about which day a message belongs to.
  */
 export function messageTimeParts(
   then: Date,
   now: Date,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): MessageTimeParts {
   const time = formatter(timeZone, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(
     then,
@@ -58,7 +59,7 @@ export function messageTimeParts(
 export function formatMessageTime(
   then: Date,
   now: Date,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): string {
   const { day, time } = messageTimeParts(then, now, timeZone);
   return day === null ? time : `${day} ${time}`;

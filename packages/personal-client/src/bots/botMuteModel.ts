@@ -4,6 +4,8 @@ import {
   type PersonalBotNotificationMute,
 } from "@t3tools/contracts";
 
+import { atHourOfDay, installedZoneOption, sameCalendarDay } from "../time/displayTimeZone.ts";
+
 /** Whether a bot's notifications are silenced now, and until when. */
 export type BotMuteState =
   | { readonly muted: false }
@@ -30,11 +32,6 @@ export const MUTE_CHOICES: ReadonlyArray<{
   { key: "indefinitely", label: "Until I turn it back on", mute: "indefinitely" },
 ];
 
-const sameDay = (left: Date, right: Date) =>
-  left.getFullYear() === right.getFullYear() &&
-  left.getMonth() === right.getMonth() &&
-  left.getDate() === right.getDate();
-
 /**
  * "Muted until 15:40", "Muted until tomorrow, 01:10", or "Muted until you turn
  * it back on", in the device's own time format.
@@ -45,16 +42,17 @@ export function mutedUntilLabel(
   locale?: string,
 ): string {
   if (state.indefinite) return "Muted until you turn it back on";
-  const until = new Date(state.untilMs);
-  const now = new Date(nowMs);
-  const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(
-    until,
-  );
-  if (sameDay(until, now)) return `Muted until ${time}`;
-  const tomorrow = new Date(now);
-  tomorrow.setDate(now.getDate() + 1);
-  if (sameDay(until, tomorrow)) return `Muted until tomorrow, ${time}`;
-  const day = new Intl.DateTimeFormat(locale, { weekday: "short" }).format(until);
+  const zone = installedZoneOption();
+  const time = new Intl.DateTimeFormat(locale, {
+    ...zone,
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(state.untilMs);
+  if (sameCalendarDay(state.untilMs, nowMs)) return `Muted until ${time}`;
+  if (sameCalendarDay(state.untilMs, atHourOfDay(nowMs, 1, 12))) {
+    return `Muted until tomorrow, ${time}`;
+  }
+  const day = new Intl.DateTimeFormat(locale, { ...zone, weekday: "short" }).format(state.untilMs);
   return `Muted until ${day}, ${time}`;
 }
 

@@ -28,6 +28,7 @@ import {
   SmallBotAvatar,
   TaskButton,
 } from "./TaskUi";
+import { useTimeZone } from "../time/useTimeZone";
 
 const OCCURRENCE_STATUS = {
   created: "Ran",
@@ -90,6 +91,7 @@ export function RoutineDetailScreen({
   readonly onEdit: () => void;
 }) {
   const insets = useSafeAreaInsets();
+  useTimeZone();
   const environmentId = native.environmentId;
   const routinesQuery = native.automation.usePersonalRoutines(environmentId);
   const botsQuery = native.bots.usePersonalBotsList(environmentId);

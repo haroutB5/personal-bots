@@ -80,6 +80,7 @@ import {
   useSnoozeWakeClock,
 } from "./useThreadsClocks";
 import { useWrapupChat } from "./useWrapupChat";
+import { useTimeZone } from "../time/useTimeZone";
 
 interface SnoozeRequest {
   readonly ids: ReadonlyArray<string>;
@@ -110,6 +111,7 @@ export function BotThreadsScreen({
   const actions = useThreadActions(native);
 
   const lazyArchived = list.data?.archivedCounts !== undefined;
+  useTimeZone();
   const [archiveRequested, setArchiveRequested] = useState(false);
   const archivedLinks = native.bots.usePersonalArchivedLinks(
     environmentId,

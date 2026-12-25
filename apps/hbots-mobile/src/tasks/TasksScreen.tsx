@@ -31,7 +31,7 @@ import {
 } from "@t3tools/contracts";
 import { IconDots, IconPlus } from "../ui/icons";
 import * as DateTime from "effect/DateTime";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { confirmDestructive } from "../components/confirmDestructive";
@@ -61,6 +61,7 @@ import {
   StatusDot,
   TaskButton,
 } from "./TaskUi";
+import { useNow } from "../chat/useNow";
 
 const OLDER_PAGE_SIZE = 30;
 
@@ -72,15 +73,6 @@ interface OlderTasks {
 }
 
 const NO_OLDER_TASKS: OlderTasks = { tasks: [], hasMore: true, loading: false, error: null };
-
-function useMinuteNow(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-}
 
 function Segment({
   label,
@@ -254,7 +246,7 @@ export function TasksScreen({
   const [notice, setNotice] = useState<{ text: string; failed: boolean } | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const now = useMinuteNow();
+  const now = useNow(60_000);
 
   const routines = routinesQuery.data?.routines ?? [];
   const bots = botsQuery.data?.bots;

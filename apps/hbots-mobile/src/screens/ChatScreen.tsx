@@ -133,6 +133,7 @@ import { RenameChatSheet } from "../sheets/RenameChatSheet";
 import { SnoozeSheet } from "../sheets/SnoozeSheet";
 import { LiveVoiceCallCard } from "../voice/LiveVoiceCallCard";
 import { useCallSession, useCallView } from "../voice/VoiceCallProvider";
+import { useTimeZone } from "../time/useTimeZone";
 
 const SEARCH_MIN_CHARS = 2;
 const SEARCH_DEBOUNCE_MS = 250;
@@ -185,6 +186,7 @@ export function ChatScreen({
   const view = useThreadDetailView(chat, ref);
   const retryThread = useAtomRefresh(chat.states.stateAtom(environmentId, ThreadId.make(threadId)));
   const now = useNow();
+  const timeZone = useTimeZone();
   const queued = useOutboxRows(threadId);
   const [pending, setPending] = useState<ReadonlyArray<PendingSend>>([]);
   const [replyTo, setReplyTo] = useState<PersonalReplyQuote | null>(null);
@@ -316,8 +318,9 @@ export function ChatScreen({
             proposedPlans: thread.proposedPlans,
             activities: thread.activities,
             showToolSteps,
+            timeZone,
           }),
-    [thread, showToolSteps, batched],
+    [thread, showToolSteps, batched, timeZone],
   );
   const callSession = useCallSession();
   const callView = useCallView();

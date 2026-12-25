@@ -49,6 +49,7 @@ import {
 import { useIsFocused } from "@react-navigation/native";
 import * as DateTime from "effect/DateTime";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { displayTimeZone } from "@hbots/personal-client/time/displayTimeZone";
 import { AppState, Platform, Pressable, StyleSheet, Text, ToastAndroid, View } from "react-native";
 
 import { confirmDestructive } from "../components/confirmDestructive";
@@ -65,6 +66,7 @@ import { QuestionCard, type QuestionPhase } from "./QuestionCard";
 import { ensureSeenAtLoaded, saveSeenAt, useSeenAt, useSeenAtLoaded } from "./seenAt";
 import { SinceLooked } from "./SinceLooked";
 import { useRepliesStreamed } from "../chat/replySetting";
+import { useNow } from "../chat/useNow";
 
 /** Share of the track where the now line sits; queued work is drawn after it. */
 const NOW_AT = 0.88;
@@ -85,16 +87,11 @@ const TONE_COLOR: Record<WorkTone, string> = {
 };
 
 const clock = (value: number) =>
-  new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-
-function useMinuteNow(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-}
+  new Date(value).toLocaleTimeString([], {
+    timeZone: displayTimeZone(),
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 
 /** The part of a bar after its plain work: the wait, or the whole bar. */
 function ToneFill({ tone }: { readonly tone: WorkTone }) {
@@ -354,7 +351,7 @@ export function WorkScreen({
   const workQuestions = native.automation.usePersonalWorkQuestions(environmentId);
   const [questionPhases, setQuestionPhases] = useState<Readonly<Record<string, QuestionPhase>>>({});
   const questionCommandIds = useRef(new Map<string, string>());
-  const now = useMinuteNow();
+  const now = useNow(60_000);
   const [range, setRange] = useState<WorkRangeId>("4h");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);

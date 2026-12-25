@@ -23,6 +23,7 @@ import type {
   PersonalTask,
 } from "@t3tools/contracts";
 import { useEffect, useRef, useState } from "react";
+import { displayTimeZone } from "@hbots/personal-client/time/displayTimeZone";
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -38,6 +39,7 @@ const STEP_MARK = { done: "✓", doing: "●", todo: "○" } as const;
 
 const clock = (value: number) =>
   new Date(value).toLocaleString([], {
+    timeZone: displayTimeZone(),
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",

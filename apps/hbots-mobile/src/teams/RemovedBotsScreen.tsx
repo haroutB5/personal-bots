@@ -14,6 +14,7 @@ import {
   restoredRowNote,
   type RemovedBotRow,
 } from "./teamScreenModel";
+import { useNow } from "../chat/useNow";
 
 function RemovedRow({
   row,
@@ -106,14 +107,9 @@ export function RemovedBotsScreen({
   const insets = useSafeAreaInsets();
   const list = native.bots.useRemovedBots(native.environmentId);
   const restoreBot = native.bots.useRestoreRemovedBot(native.environmentId);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const nowMs = useNow(60_000);
   const [seen, setSeen] = useState<ReadonlyArray<PersonalRemovedBot>>([]);
   const [restored, setRestored] = useState<Readonly<Record<string, string>>>({});
-
-  useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     if (list.data === null) return;

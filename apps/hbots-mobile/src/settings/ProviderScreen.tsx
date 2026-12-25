@@ -46,6 +46,7 @@ import {
 } from "./providerScreenModel";
 import { ProviderAccountsSection, ProviderSignInCard } from "./ProviderAccounts";
 import { InstallConfirmSheet, ProviderConfirmSheet, RemapSheet } from "./ProviderSheets";
+import { useTimeZone } from "../time/useTimeZone";
 
 type SheetKind = "install" | "remove" | "signOut" | "turnOff" | "remap" | null;
 
@@ -101,6 +102,7 @@ export function ProviderScreen({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [renderNow] = useState(() => new Date());
+  useTimeZone();
   const [notice, setNotice] = useState<string | null>(null);
   const [sheet, setSheet] = useState<SheetKind>(null);
   const [expanded, setExpanded] = useState(false);

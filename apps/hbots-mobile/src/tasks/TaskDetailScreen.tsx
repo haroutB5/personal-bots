@@ -38,6 +38,7 @@ import {
   StuckPill,
   TaskButton,
 } from "./TaskUi";
+import { useNow } from "../chat/useNow";
 
 function WorkRecordCard({ record }: { readonly record: PersonalTaskWorkRecord }) {
   const [open, setOpen] = useState(false);
@@ -175,16 +176,6 @@ function RelatedTask({
   );
 }
 
-/** Re-renders once a minute, so a "Maybe stuck · N min" badge keeps counting. */
-function useMinuteNow(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-}
-
 function when(value: DateTime.Utc | null): string {
   return value === null ? "" : formatLocalDateTime(DateTime.toEpochMillis(value));
 }
@@ -232,7 +223,7 @@ export function TaskDetailScreen({
           DateTime.toEpochMillis(fullTask.updatedAt) >= DateTime.toEpochMillis(task.updatedAt)
         ? fullTask.result
         : task.result;
-  const now = useMinuteNow();
+  const now = useNow(60_000);
   const stuckLabel = taskStuckLabel(task, now);
   const errorMessage = task?.errorMessage ?? null;
   const taskError = useMemo(

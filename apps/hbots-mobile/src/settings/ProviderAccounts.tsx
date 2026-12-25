@@ -23,6 +23,7 @@ import { SheetShell } from "../sheets/SheetShell";
 import { tokens } from "../shell/tokens";
 import { ProviderConfirmSheet } from "./ProviderSheets";
 import { Field, Notice, PrimaryButton, Row, Section, SectionNote, TextButton } from "./SettingsUi";
+import { useTimeZone } from "../time/useTimeZone";
 
 /**
  * Settings > Antigravity > Accounts (1.67.92). Each Google account is its own
@@ -61,6 +62,7 @@ export function ProviderAccountsSection({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [renderNow] = useState(() => Date.now());
+  useTimeZone();
 
   const rows = providerAccountRows(providers, snapshot.driver, renderNow);
   const current = rows.find((row) => row.instanceId === snapshot.instanceId) ?? null;

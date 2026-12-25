@@ -107,12 +107,14 @@ export function groupFeedItems(input: {
   readonly messages: ReadonlyArray<OrchestrationMessage>;
   readonly proposedPlans: ReadonlyArray<OrchestrationProposedPlan>;
   readonly activities: ReadonlyArray<OrchestrationThreadActivity>;
+  readonly timeZone?: string;
 }): ConversationItem[] {
   return buildChatFeed({
     messages: input.messages,
     proposedPlans: input.proposedPlans,
     activities: input.activities,
     groups: true,
+    ...(input.timeZone === undefined ? {} : { timeZone: input.timeZone }),
   });
 }
 

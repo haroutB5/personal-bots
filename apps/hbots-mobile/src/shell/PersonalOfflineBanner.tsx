@@ -13,6 +13,7 @@ import {
   type RestartOutcome,
 } from "../settings/restartLaptopModel";
 import { tokens } from "./tokens";
+import { useTimeZone } from "../time/useTimeZone";
 
 const LAST_CONTACT_PREFIX = "t3.personal.lastContact.";
 const MINUTE_MS = 60_000;
@@ -30,6 +31,7 @@ function readLastContact(native: NativePersonal): number | null {
  */
 export function PersonalOfflineBanner({ native }: { readonly native: NativePersonal }) {
   const connection = native.useConnectionState();
+  useTimeZone();
   const [now, setNow] = useState(() => Date.now());
   const [lastContact, setLastContact] = useState<number | null>(() => readLastContact(native));
   const [confirmGeneration, setConfirmGeneration] = useState<number | null>(null);

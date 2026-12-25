@@ -10,6 +10,7 @@ import { SheetShell } from "../sheets/SheetShell";
 import { tokens } from "../shell/tokens";
 import { ActivityList } from "./ComputerCards";
 import { formatFileRow as formatFileRowFromModel } from "./computerScreenModel";
+import { useTimeZone } from "../time/useTimeZone";
 
 export function ComputerActivitySheet({
   native,
@@ -84,6 +85,7 @@ function FilesList({ native }: { readonly native: NativePersonal }) {
 
 function FileRow({ file }: { readonly file: PersonalBrowserFile }) {
   const row = formatFileRowFromModel(file);
+  useTimeZone();
   return (
     <View style={styles.fileRow} accessibilityLabel={`${row.title}, ${row.detail}`}>
       <View style={styles.fileText}>

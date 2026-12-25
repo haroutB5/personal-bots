@@ -277,6 +277,10 @@
       "types": "./src/conversation/greeting.ts",
       "import": "./src/conversation/greeting.ts"
     },
+    "./time/displayTimeZone": {
+      "types": "./src/time/displayTimeZone.ts",
+      "import": "./src/time/displayTimeZone.ts"
+    },
     "./conversation/questionCards": {
       "types": "./src/conversation/questionCards.ts",
       "import": "./src/conversation/questionCards.ts"

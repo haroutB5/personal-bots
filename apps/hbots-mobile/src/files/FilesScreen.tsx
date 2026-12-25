@@ -51,6 +51,7 @@ import { BotAvatar } from "../shell/BotAvatar";
 import { useHighRefresh } from "../display/useHighRefresh";
 import { tokens } from "../shell/tokens";
 import { chosenFiles, filesScreenState, shownFileIds } from "../files/filesScreenModel";
+import { useNow } from "../chat/useNow";
 
 const KIND_ICONS = {
   image: IconPhoto,
@@ -59,15 +60,6 @@ const KIND_ICONS = {
   text: IconFileText,
   download: IconFile,
 } as const;
-
-function useMinuteNow(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-}
 
 function FileRowBody({
   file,
@@ -140,7 +132,7 @@ export function FilesScreen({ native }: { readonly native: NativePersonal }) {
   useEffect(() => {
     if (sheetOpen) closeAllSwipeRows();
   }, [sheetOpen]);
-  const now = useMinuteNow();
+  const now = useNow(60_000);
 
   const files = filesList.data?.files ?? [];
   const bots = botsList.data?.bots;

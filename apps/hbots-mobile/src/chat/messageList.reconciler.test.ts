@@ -1,6 +1,10 @@
 // Real MessageList through React's reconciler, stand-in react-native, stubbed leaves. It proves
 // the wiring the messageRows tests cannot: memo(ChatRow), shared, the handler ref, renderItem.
 // Counts are message row renders (one ownerVisibleText call each) and card leaf renders.
+import {
+  resetDisplayTimeZone,
+  setDisplayTimeZone,
+} from "@hbots/personal-client/time/displayTimeZone";
 import { createElement, act } from "react";
 import { create, type ReactTestRenderer, type ReactTestInstance } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -189,6 +193,7 @@ afterEach(() => {
   act(() => renderer?.unmount());
   renderer = null;
   vi.useRealTimers();
+  resetDisplayTimeZone();
 });
 
 describe("MessageList through the reconciler", () => {
@@ -594,6 +599,30 @@ describe("MessageList through the reconciler", () => {
     vi.setSystemTime(new Date("2026-11-17T12:00:00Z"));
     act(() => vi.advanceTimersByTime(30_000));
     expect(label()).toMatch(/^Yesterday/u);
+    expect(counts.messageRows).toBe(0);
+  });
+
+  it("R13b a new phone zone rewords the day divider and the open swipe label, and no message row", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-12-25T08:20:00Z"));
+    setDisplayTimeZone("America/New_York");
+    const sent = "2026-12-25T04:30:00.000Z";
+    const items = [
+      { kind: "divider", id: "divider:x", at: new Date(sent) },
+      message("a0", "assistant", "hello", { createdAt: sent }),
+    ];
+    mount(props({ items }));
+    const swipe = hosts("Animated.View")[0]!;
+    act(() => swipe.props.panConfig.onPanResponderMove({}, { dx: 30, dy: 0 }));
+    expect(strings()).toContain("Yesterday, 23:30");
+    expect(strings()).toContain("Yesterday");
+    expect(strings()).toContain("23:30");
+
+    reset();
+    act(() => setDisplayTimeZone("Europe/Athens"));
+    expect(strings()).toContain("Today, 06:30");
+    expect(strings()).toContain("06:30");
+    expect(strings().filter((text) => /Yesterday|23:30/u.test(text))).toEqual([]);
     expect(counts.messageRows).toBe(0);
   });
 

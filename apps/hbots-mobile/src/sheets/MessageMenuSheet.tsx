@@ -6,6 +6,7 @@ import type { TextHit } from "../chat/readerDoc";
 import { tokens } from "../shell/tokens";
 import { MessageReader, type ReaderHandle } from "./MessageReader";
 import { SheetAction, SheetCancel, SheetShell } from "./SheetShell";
+import { useTimeZone } from "../time/useTimeZone";
 
 export interface MessageMenuTarget {
   readonly messageId: string;
@@ -33,6 +34,7 @@ export function MessageMenuSheet({
   readonly onReply: (target: MessageMenuTarget) => void;
 }) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const timeZone = useTimeZone();
   const message = request?.message ?? null;
   const reader = useRef<ReaderHandle>(null);
   const copied = message !== null && copiedId === message.messageId;
@@ -75,10 +77,11 @@ export function MessageMenuSheet({
         {message?.sentAt != null ? (
           <Text style={styles.sentAt}>
             {`Sent ${message.sentAt.toLocaleDateString([], {
+              timeZone,
               weekday: "long",
               day: "numeric",
               month: "long",
-            })}, ${message.sentAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
+            })}, ${message.sentAt.toLocaleTimeString([], { timeZone, hour: "2-digit", minute: "2-digit" })}`}
           </Text>
         ) : null}
         <SheetCancel onPress={close} />

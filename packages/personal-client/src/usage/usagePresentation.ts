@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import { usageResetSinceReading, windowHasReset } from "@t3tools/shared/personalUsageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 
+import { calendarParts, installedZoneOption, sameCalendarDay } from "../time/displayTimeZone.ts";
 import { formatUsd } from "./formatUsd.ts";
 import type { ProviderWithUsageBalance } from "./usageBalanceWire.ts";
 
@@ -337,20 +338,13 @@ export function formatResetTime(resetsAt: string | undefined, now: number): stri
   if (resetsAt === undefined) return null;
   const at = Date.parse(resetsAt);
   if (!Number.isFinite(at)) return null;
-  // oxlint-disable-next-line effecttsgo/global-date -- Local calendar fields (day, month, year) for display.
-  const reset = new Date(at);
-  // oxlint-disable-next-line effecttsgo/global-date -- Local calendar fields (day, month, year) for display.
-  const today = new Date(now);
-  const sameDay =
-    reset.getFullYear() === today.getFullYear() &&
-    reset.getMonth() === today.getMonth() &&
-    reset.getDate() === today.getDate();
   const formatted = new Intl.DateTimeFormat(undefined, {
-    ...(sameDay ? {} : { weekday: "short" as const }),
+    ...installedZoneOption(),
+    ...(sameCalendarDay(at, now) ? {} : { weekday: "short" as const }),
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-  }).format(reset);
+  }).format(at);
   return `Resets ${formatted}`;
 }
 
@@ -711,13 +705,9 @@ const SPENT_MONTHS = [
 
 /** "10 Oct", or "10 Oct 2025" when not the current year: the Team card's own day style. */
 function formatSpentSince(sinceMs: number, nowMs: number): string {
-  // oxlint-disable-next-line effecttsgo/global-date -- Local calendar fields (day, month, year) for display.
-  const since = new Date(sinceMs);
-  const label = `${since.getDate()} ${SPENT_MONTHS[since.getMonth()] ?? ""}`;
-  // oxlint-disable-next-line effecttsgo/global-date -- Local calendar fields (day, month, year) for display.
-  return since.getFullYear() === new Date(nowMs).getFullYear()
-    ? label
-    : `${label} ${since.getFullYear()}`;
+  const since = calendarParts(sinceMs);
+  const label = `${since.day} ${SPENT_MONTHS[since.month - 1] ?? ""}`;
+  return since.year === calendarParts(nowMs).year ? label : `${label} ${since.year}`;
 }
 
 /**

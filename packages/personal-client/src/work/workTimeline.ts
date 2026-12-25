@@ -1,6 +1,7 @@
 import { PERSONAL_TASK_TERMINAL_STATUSES, type PersonalTask } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
+import { atHourOfDay, calendarParts } from "../time/displayTimeZone.ts";
 import { taskDisplayTitle } from "./taskPresentation.ts";
 
 /**
@@ -362,12 +363,10 @@ export const WORK_RANGES = [
 ] as const;
 export type WorkRangeId = (typeof WORK_RANGES)[number]["id"];
 
-/** The window for a range; "Today" starts at local midnight. */
+/** The window for a range; "Today" starts at midnight in the display zone. */
 export function workRangeMs(range: WorkRangeId, nowMs: number): number {
   if (range !== "today") return WORK_RANGES.find((entry) => entry.id === range)?.ms ?? 0;
-  const midnight = new Date(nowMs);
-  midnight.setHours(0, 0, 0, 0);
-  return Math.max(60 * 60_000, nowMs - midnight.getTime());
+  return Math.max(60 * 60_000, nowMs - atHourOfDay(nowMs, 0, 0));
 }
 
 const TONE_LABELS: Record<WorkTone, string> = {
@@ -478,9 +477,8 @@ export function workBarsById(timeline: WorkTimeline): ReadonlyMap<string, WorkBa
  * AM or PM. Five labels share a phone's width, and the full clock makes them collide.
  */
 export function workTickLabel(ms: number): string {
-  const date = new Date(ms);
-  const hour = date.getHours() % 12 === 0 ? 12 : date.getHours() % 12;
-  return `${hour}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const at = calendarParts(ms);
+  return `${at.hour % 12 === 0 ? 12 : at.hour % 12}:${String(at.minute).padStart(2, "0")}`;
 }
 
 /** One line of "Running now": the bot that took the request and the helpers it asked. */

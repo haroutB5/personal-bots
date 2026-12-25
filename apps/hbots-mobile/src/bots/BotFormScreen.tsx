@@ -81,6 +81,7 @@ import {
   type BotFormTarget,
 } from "./botFormScreenModel";
 import type { OpenSheet, SheetRequest } from "./sheetRequest";
+import { useTimeZone } from "../time/useTimeZone";
 
 const SKELETON_FIELDS: ReadonlyArray<readonly [string, number]> = [
   ["name", 44],
@@ -191,7 +192,9 @@ function BotForm({
     bot !== null ? draftFromBot(bot, Date.now()) : newBotDraft(selectableProviders),
   );
   const [baseline] = useState(() => rawDraft);
-  const [currentMuteLabel] = useState(() => currentMuteLabelOf(bot, Date.now()));
+  const [opened] = useState(() => ({ bot, at: Date.now() }));
+  useTimeZone();
+  const currentMuteLabel = currentMuteLabelOf(opened.bot, opened.at);
   const dirty = !botDraftsEqual(rawDraft, baseline);
 
   const dirtyRef = useRef(dirty);

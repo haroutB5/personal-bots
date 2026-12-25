@@ -1,4 +1,5 @@
-import { PERSONAL_TIME_ZONE } from "../conversation/greeting.ts";
+/* oxlint-disable effecttsgo/global-date -- Pure UI labels work on epoch millis and plain Dates outside Effect. */
+import { displayTimeZone } from "../time/displayTimeZone.ts";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -27,7 +28,7 @@ function previousDayKey(key: string): string {
 export function formatRelativeTime(
   then: Date | number,
   now: Date | number,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): string {
   const thenDate = typeof then === "number" ? new Date(then) : then;
   const nowDate = typeof now === "number" ? new Date(now) : now;

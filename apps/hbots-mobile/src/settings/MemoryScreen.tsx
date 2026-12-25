@@ -28,6 +28,7 @@ import { ScreenHeader } from "../shell/ScreenHeader";
 import { tokens } from "../shell/tokens";
 import { memoryEmptyLine, memorySections } from "./memoryScreenModel";
 import { Notice, PrimaryButton, SectionNote, TextButton } from "./SettingsUi";
+import { useTimeZone } from "../time/useTimeZone";
 
 const PAGE = 100;
 
@@ -40,6 +41,7 @@ export function MemoryScreen({
 }) {
   const insets = useSafeAreaInsets();
   const environmentId = native.environmentId as EnvironmentId;
+  useTimeZone();
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
   const [selecting, setSelecting] = useState(false);

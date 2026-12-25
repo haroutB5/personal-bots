@@ -7,7 +7,7 @@ import {
   workRangeMs,
 } from "@hbots/personal-client/work/workTimeline";
 import type { PersonalBot, PersonalTask } from "@t3tools/contracts";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 
 import type { NativePersonal } from "../personal/nativePersonalClient";
 import { useBotShells } from "../personal/useBotShells";
@@ -15,18 +15,10 @@ import { useWorkingThreads } from "../working/useWorkingThreads";
 import { ProjectSheet } from "./ProjectSheet";
 import { useGoalOwnerAction } from "./useGoalOwnerAction";
 import { useRepliesStreamed } from "../chat/replySetting";
+import { useNow } from "../chat/useNow";
 
 const NO_TASKS: ReadonlyMap<string, PersonalTask> = new Map();
 const NO_ROWS: ReadonlyArray<GoalNowRow> = [];
-
-function useMinuteNow(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-}
 
 /**
  * The goal sheet for a chat screen, with the same record, live rows and history
@@ -53,7 +45,7 @@ export function GoalSheetHost({
   const feed = native.automation.usePersonalTasks(environmentId).tasks;
   const projectsQuery = native.automation.usePersonalProjects(environmentId);
   const history = native.automation.usePersonalProjectHistory(environmentId, projectId);
-  const now = useMinuteNow();
+  const now = useNow(60_000);
   const ownerAction = useGoalOwnerAction(native);
 
   const bots = botsQuery.data?.bots;

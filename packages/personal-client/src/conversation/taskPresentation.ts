@@ -1,3 +1,4 @@
+/* oxlint-disable effecttsgo/global-date -- Pure UI labels work on epoch millis and plain Dates outside Effect. */
 import {
   maskCommandText,
   PERSONAL_TASK_RETRYABLE_STATUSES,
@@ -10,7 +11,7 @@ import {
 import { explainSystemFailure } from "@t3tools/shared/systemFailure";
 import * as DateTime from "effect/DateTime";
 
-import { PERSONAL_TIME_ZONE } from "./greeting.ts";
+import { displayTimeZone } from "../time/displayTimeZone.ts";
 
 /** The Tasks tabs. Work covers everything running and everything waiting on someone. */
 export type TaskListFilter = "work" | "scheduled" | "completed";
@@ -184,10 +185,10 @@ function localDateTimeParts(instant: Date | number, timeZone: string): LocalDate
   };
 }
 
-/** "Mon 14 Sep, 09:00" in the given zone (Europe/London by default). */
+/** "Mon 14 Sep, 09:00" in the given zone (the display zone by default). */
 export function formatLocalDateTime(
   instant: Date | number,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): string {
   const parts = localDateTimeParts(instant, timeZone);
   return `${parts.weekday} ${parts.day} ${parts.month}, ${parts.hour}:${parts.minute}`;
@@ -195,7 +196,7 @@ export function formatLocalDateTime(
 
 /**
  * A routine's next run: "Today, 14:30" when it falls on the calendar day it is
- * read on in London, else the usual "Sat 17 Oct, 14:30". Same-day, not within
+ * read on in the display zone, else the usual "Sat 17 Oct, 14:30". Same-day, not within
  * 24 hours: a run at 00:20 tomorrow is not "Today" at 23:50.
  */
 function formatNextRunDateTime(
@@ -224,7 +225,7 @@ export function routineNextRunLabel(
   const nextRun = formatNextRunDateTime(
     DateTime.toEpochMillis(routine.nextDueAt),
     now,
-    PERSONAL_TIME_ZONE,
+    displayTimeZone(),
   );
   return `Next: ${nextRun}`;
 }

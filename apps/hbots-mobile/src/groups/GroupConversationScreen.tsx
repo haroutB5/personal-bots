@@ -60,6 +60,7 @@ import {
   groupScreenState,
 } from "./groupScreenModel";
 import { secureFormTarget, type SecureScreen } from "../chat/secretGuard";
+import { useTimeZone } from "../time/useTimeZone";
 
 function failureText(result: { readonly _tag: string }, fallback: string): string | null {
   if (result._tag === "Success") return null;
@@ -136,6 +137,7 @@ export function GroupConversationScreen({
   // member's mirrored reply shows once written.
   const repliesStreamed = useRepliesStreamed();
   const batched = useBatchedReplies(view.projection, repliesStreamed);
+  const timeZone = useTimeZone();
   const items = useMemo(
     () =>
       thread === null
@@ -144,8 +146,9 @@ export function GroupConversationScreen({
             messages: shownMessages(thread.messages, batched),
             proposedPlans: thread.proposedPlans,
             activities: thread.activities,
+            timeZone,
           }),
-    [thread, batched],
+    [thread, batched, timeZone],
   );
 
   const now = useNow();

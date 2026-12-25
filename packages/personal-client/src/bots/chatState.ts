@@ -1,5 +1,12 @@
 import * as DateTime from "effect/DateTime";
 
+import {
+  atHourOfDay,
+  calendarParts,
+  sameCalendarDay,
+  type CalendarParts,
+} from "../time/displayTimeZone.ts";
+
 /**
  * Pin, snooze and the wake clock for chats and groups. Pure: every function
  * takes the time it needs, so the screens (and the tests) decide what "now"
@@ -89,10 +96,6 @@ export const EVENING_CUTOFF_HOUR = 17;
 export const EVENING_HOUR = 18;
 export const MORNING_HOUR = 9;
 
-function atLocal(base: Date, dayOffset: number, hour: number): Date {
-  return new Date(base.getFullYear(), base.getMonth(), base.getDate() + dayOffset, hour, 0, 0, 0);
-}
-
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 const MONTHS = [
   "Jan",
@@ -109,16 +112,8 @@ const MONTHS = [
   "Dec",
 ] as const;
 
-function clock(date: Date): string {
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-}
-
-function sameLocalDay(left: Date, right: Date): boolean {
-  return (
-    left.getFullYear() === right.getFullYear() &&
-    left.getMonth() === right.getMonth() &&
-    left.getDate() === right.getDate()
-  );
+function clock(at: CalendarParts): string {
+  return `${String(at.hour).padStart(2, "0")}:${String(at.minute).padStart(2, "0")}`;
 }
 
 /**
@@ -126,12 +121,11 @@ function sameLocalDay(left: Date, right: Date): boolean {
  * (the year is added when it is not this one).
  */
 export function whenWords(untilMs: number, nowMs: number): string {
-  const until = new Date(untilMs);
-  const now = new Date(nowMs);
-  if (sameLocalDay(until, now)) return `today ${clock(until)}`;
-  if (sameLocalDay(until, atLocal(now, 1, 0))) return `tomorrow ${clock(until)}`;
-  const year = until.getFullYear() === now.getFullYear() ? "" : ` ${until.getFullYear()}`;
-  return `${WEEKDAYS[until.getDay()]} ${until.getDate()} ${MONTHS[until.getMonth()]}${year} ${clock(until)}`;
+  const until = calendarParts(untilMs);
+  if (sameCalendarDay(untilMs, nowMs)) return `today ${clock(until)}`;
+  if (sameCalendarDay(untilMs, atHourOfDay(nowMs, 1, 12))) return `tomorrow ${clock(until)}`;
+  const year = until.year === calendarParts(nowMs).year ? "" : ` ${until.year}`;
+  return `${WEEKDAYS[until.weekday]} ${until.day} ${MONTHS[until.month - 1]}${year} ${clock(until)}`;
 }
 
 /** "Wakes today 18:00", "Wakes tomorrow 09:00", "Wakes Mon 12 Oct 09:00". */
@@ -154,11 +148,12 @@ export function snoozePresets(now: Date): ReadonlyArray<SnoozePreset> {
   const preset = (key: SnoozePresetKey, label: string, untilMs: number) =>
     presets.push({ key, label, detail: capitalised(whenWords(untilMs, nowMs)), untilMs });
   preset("hour", "In 1 hour", nowMs + HOUR_MS);
-  if (now.getHours() < EVENING_CUTOFF_HOUR) {
-    preset("evening", "This evening", atLocal(now, 0, EVENING_HOUR).getTime());
+  const today = calendarParts(nowMs);
+  if (today.hour < EVENING_CUTOFF_HOUR) {
+    preset("evening", "This evening", atHourOfDay(nowMs, 0, EVENING_HOUR));
   }
-  preset("tomorrow", "Tomorrow", atLocal(now, 1, MORNING_HOUR).getTime());
-  const daysToMonday = (8 - now.getDay()) % 7 || 7;
-  preset("next-week", "Next week", atLocal(now, daysToMonday, MORNING_HOUR).getTime());
+  preset("tomorrow", "Tomorrow", atHourOfDay(nowMs, 1, MORNING_HOUR));
+  const daysToMonday = (8 - today.weekday) % 7 || 7;
+  preset("next-week", "Next week", atHourOfDay(nowMs, daysToMonday, MORNING_HOUR));
   return presets;
 }

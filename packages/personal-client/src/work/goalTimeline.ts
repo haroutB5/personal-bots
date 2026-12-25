@@ -1,9 +1,12 @@
+/* oxlint-disable effecttsgo/global-date -- Pure UI labels work on epoch millis and plain Dates outside Effect. */
 import type {
   PersonalProject,
   PersonalProjectHistoryEntry,
   PersonalTask,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+
+import { calendarParts, installedZoneOption, sameCalendarDay } from "../time/displayTimeZone.ts";
 
 /** One line of a goal sheet's "What happened", newest first. */
 export interface GoalTimelineEntry {
@@ -84,14 +87,14 @@ export function buildGoalTimeline(input: {
 
 /** `h:mm` today, else `Mon h:mm`, on the phone's own clock. */
 export function goalTimelineTime(atMs: number, nowMs: number): string {
-  const at = new Date(atMs);
-  const now = new Date(nowMs);
-  const sameDay =
-    at.getFullYear() === now.getFullYear() &&
-    at.getMonth() === now.getMonth() &&
-    at.getDate() === now.getDate();
-  const time = `${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
-  return sameDay ? time : `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  const at = calendarParts(atMs);
+  const time = `${at.hour}:${String(at.minute).padStart(2, "0")}`;
+  if (sameCalendarDay(atMs, nowMs)) return time;
+  const weekday = new Date(atMs).toLocaleDateString([], {
+    ...installedZoneOption(),
+    weekday: "short",
+  });
+  return `${weekday} ${time}`;
 }
 
 /** How many history lines the sheet shows before "Show all". */

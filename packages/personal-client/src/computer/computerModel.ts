@@ -5,6 +5,9 @@ import type {
   PersonalBrowserStreamItem,
 } from "@t3tools/contracts";
 
+import { formatter } from "../conversation/conversationModel.ts";
+import { displayTimeZone } from "../time/displayTimeZone.ts";
+
 /** Everything the Computer screen renders from `personalBrowser.activity`. */
 export interface ComputerFeed {
   readonly status: PersonalBrowserStatus | null;
@@ -313,15 +316,13 @@ export function planViewportRequest<Client>(input: {
   return { width, height, key, immediate: sent === null || sent.client !== client };
 }
 
-const ACTIVITY_TIME_FORMAT = new Intl.DateTimeFormat("en-GB", {
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "Europe/London",
-});
+const ACTIVITY_TIME_OPTIONS: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
 
 export function formatActivityTime(iso: string): string {
   const millis = Date.parse(iso);
-  return Number.isFinite(millis) ? ACTIVITY_TIME_FORMAT.format(millis) : "";
+  return Number.isFinite(millis)
+    ? formatter(displayTimeZone(), ACTIVITY_TIME_OPTIONS).format(millis)
+    : "";
 }
 
 export function formatFileSize(bytes: number): string {

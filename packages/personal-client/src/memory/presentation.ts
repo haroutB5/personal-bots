@@ -1,3 +1,4 @@
+/* oxlint-disable effecttsgo/global-date -- Pure UI labels work on epoch millis and plain Dates outside Effect. */
 import type {
   PersonalMemoryEntry,
   PersonalMemoryNoteOrigin,
@@ -17,11 +18,11 @@ import {
   personalMemoryAppLabel,
 } from "@t3tools/contracts";
 
-import { PERSONAL_TIME_ZONE } from "../conversation/greeting.ts";
+import { displayTimeZone } from "../time/displayTimeZone.ts";
 import { formatRelativeTime } from "../bots/relativeTime.ts";
 
 /** `YYYY-MM-DD` of an instant, on the app's local calendar. */
-export function memoryDayLabel(then: Date | number, timeZone: string = PERSONAL_TIME_ZONE): string {
+export function memoryDayLabel(then: Date | number, timeZone: string = displayTimeZone()): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone,
     year: "numeric",
@@ -33,7 +34,7 @@ export function memoryDayLabel(then: Date | number, timeZone: string = PERSONAL_
 /** `YYYY-MM-DD HH:mm` (24-hour) of an instant, on the app's local calendar. */
 export function memoryDayTimeLabel(
   then: Date | number,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): string {
   const date = typeof then === "number" ? new Date(then) : then;
   const time = new Intl.DateTimeFormat("en-GB", {
@@ -50,7 +51,7 @@ export function memoryMetaLine(
   source: string,
   then: Date | number,
   now: Date | number,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): string {
   return `${source} · ${memoryDayLabel(then, timeZone)} · ${formatRelativeTime(then, now, timeZone)}`;
 }
@@ -131,7 +132,7 @@ export function tidySummaryLine(
     "startedAt" | "status" | "merged" | "superseded" | "leftAlone"
   > | null,
   pendingCount: number = 0,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): string {
   const modeLabel = TIDY_MODE_LABEL[mode];
   const waiting = pendingCount > 0 ? ` · ${pendingCount} waiting for your OK` : "";
@@ -334,7 +335,7 @@ const SHORT_MONTHS = [
 /** A run's group header: "Proposals: <name>" for a one-off list, else "Nightly tidy-up 2 Oct 03:30". */
 export function tidyRunGroupLabel(
   run: Pick<PersonalMemoryTidyRun, "model" | "startedAt">,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): string {
   const model = run.model ?? "";
   if (model.startsWith(PROPOSALS_PREFIX)) {
@@ -354,7 +355,7 @@ export function pendingTidyGroups<C extends Pick<PersonalMemoryTidyChange, "chan
       readonly changes: ReadonlyArray<C>;
     }
   >,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): Array<{ runId: string; label: string; changes: C[] }> {
   const seen = new Set<number>();
   const groups: Array<{ runId: string; label: string; changes: C[] }> = [];

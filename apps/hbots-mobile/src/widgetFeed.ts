@@ -1,4 +1,5 @@
 import { splitChoices } from "@hbots/personal-client/conversation/choices";
+import { atHourOfDay } from "@hbots/personal-client/time/displayTimeZone";
 
 import type {
   WidgetBot,
@@ -120,12 +121,6 @@ const pct = (value: number | null): number | null => {
   return rounded === null ? null : Math.min(100, Math.max(0, rounded));
 };
 
-function startOfDay(now: number): number {
-  const day = new Date(now);
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
-}
-
 function buildBots(input: WidgetFeedInput): ReadonlyArray<WidgetBot> {
   const working = new Map<string, WidgetThreadInput>();
   const waiting = new Set<string>();
@@ -217,7 +212,7 @@ function buildQuestion(input: WidgetFeedInput): WidgetQuestion | undefined {
 function buildToday(input: WidgetFeedInput): WidgetFeed["today"] {
   if (input.tasks === undefined && input.routines === undefined) return undefined;
   const byId = new Map(bots(input).map((bot) => [bot.botId, bot]));
-  const from = startOfDay(input.now);
+  const from = atHourOfDay(input.now, 0, 0);
   const tasks = input.tasks ?? [];
   const finished = tasks.filter(
     (task) =>

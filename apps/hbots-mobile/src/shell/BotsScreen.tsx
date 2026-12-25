@@ -91,6 +91,7 @@ import { UpdatePermissionBanner } from "./UpdatePermissionBanner";
 import { PersonalUsageStrip } from "./PersonalUsageStrip";
 import { SystemStatsLine } from "./SystemStatsLine";
 import { tokens } from "./tokens";
+import { useNow } from "../chat/useNow";
 
 const SKELETON_ROWS = 4;
 /** A phone that never reaches live data still sends its start marks after this wait. */
@@ -629,7 +630,7 @@ export function BotsScreen({
   const [snapshot, setSnapshot] = useState<ChatsSnapshot | null>(() =>
     readChatsSnapshot(native.client.ports.kv, environmentId),
   );
-  const [now, setNow] = useState(() => Date.now());
+  const now = useNow();
   const groupSections = useMemo(() => {
     const merged = mergePersonalGroups(groupsList.data, groupsFeed);
     return groupChatsSections({
@@ -699,11 +700,6 @@ export function BotsScreen({
   }, [sheetOpen]);
   const persistedKey = useRef<string | null>(null);
   const refreshedGeneration = useRef<number | null>(null);
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
 
   const refreshList = list.refresh;
   useEffect(() => {

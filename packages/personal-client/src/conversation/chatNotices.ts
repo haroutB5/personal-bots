@@ -6,7 +6,7 @@ import {
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { PERSONAL_TIME_ZONE } from "./greeting.ts";
+import { displayTimeZone } from "../time/displayTimeZone.ts";
 
 const decodeMarker = Schema.decodeUnknownOption(PersonalChatNoticeMarker);
 
@@ -129,7 +129,7 @@ export function chatNoticeLabel(
   notice: PersonalChatNoticeMarker,
   text: string,
   nowMs: number,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): string {
   if (notice.notice === "usage-limit-resumed") return RESUMED_NOTICE_LABEL;
   if (notice.notice === "model-fallback-resumed") return FALLBACK_RESUMED_NOTICE_LABEL;

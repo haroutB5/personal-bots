@@ -30,6 +30,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { BotAvatar } from "../shell/BotAvatar";
 import { tokens } from "../shell/tokens";
 import { dialogButtons, dialogTitle } from "./computerScreenModel";
+import { useTimeZone } from "../time/useTimeZone";
 
 type ActivityIconComponent = ComponentType<{
   readonly size?: number;
@@ -516,6 +517,7 @@ export function ActivityRowView({
   readonly more?: number;
   readonly onMore?: () => void;
 }) {
+  useTimeZone();
   const Icon = ICONS[row.icon];
   const content = (
     <>

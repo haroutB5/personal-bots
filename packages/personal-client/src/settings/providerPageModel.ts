@@ -1,5 +1,7 @@
+/* oxlint-disable effecttsgo/global-date -- Pure UI labels work on epoch millis and plain Dates outside Effect. */
 import type { ServerProvider } from "@t3tools/contracts";
 
+import { installedZoneOption, sameCalendarDay } from "../time/displayTimeZone.ts";
 import { botsNamed, firstLine, type ProviderRow } from "./providerRows.ts";
 
 /** The three steps of the setup card (provider-setup SPEC 5.3). */
@@ -213,11 +215,12 @@ export function testLine(
   if (smoke.checkedAt === null) return null;
   const at = new Date(smoke.checkedAt);
   if (Number.isNaN(at.getTime())) return null;
-  const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-  const sameDay = at.toDateString() === now.toDateString();
+  const zone = installedZoneOption();
+  const time = at.toLocaleTimeString("en-GB", { ...zone, hour: "2-digit", minute: "2-digit" });
+  const sameDay = sameCalendarDay(at.getTime(), now.getTime());
   const when = sameDay
     ? `today ${time}`
-    : `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${time}`;
+    : `${at.toLocaleDateString("en-GB", { ...zone, day: "numeric", month: "short" })} ${time}`;
   if (smoke.status === "passed") {
     return `Passed ${when}${smoke.durationMs !== undefined ? ` · ${(smoke.durationMs / 1000).toFixed(1)} s` : ""}`;
   }

@@ -1,7 +1,7 @@
 import { selectUsageCards } from "@hbots/personal-client/usage/usagePresentation";
 import { taskDisplayTitle } from "@hbots/personal-client/work/taskPresentation";
 import { DateTime } from "effect";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { AppState } from "react-native";
 import type { EnvironmentId } from "@t3tools/contracts";
 
@@ -13,6 +13,7 @@ import { HEARTBEAT_MS } from "../working/workingFeed";
 import { useWorkingThreads } from "../working/useWorkingThreads";
 import { buildWidgetFeed, widgetFeedIsLive, type WidgetUsageInput } from "../widgetFeed";
 import { nativeLauncher, type WidgetFeed } from "./nativeLauncher";
+import { useNow } from "../chat/useNow";
 
 const ms = (value: string | DateTime.Utc | null | undefined): number | null => {
   if (value === null || value === undefined) return null;
@@ -35,12 +36,7 @@ export function LauncherBridge({ native }: { readonly native: NativePersonal }) 
   const tasks = native.automation.usePersonalTasks(environmentId).tasks;
   const routines = native.automation.usePersonalRoutines(environmentId).data;
   const system = useSystemSummary(native);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-
+  const now = useNow(60_000);
   const bots = list.data?.bots ?? null;
   const links = list.data?.threads ?? null;
   const shortcuts = useMemo(() => (bots === null ? null : buildShortcutFeed(bots)), [bots]);

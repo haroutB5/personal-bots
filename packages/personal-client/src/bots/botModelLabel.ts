@@ -1,3 +1,4 @@
+/* oxlint-disable effecttsgo/global-date -- Pure UI labels work on epoch millis and plain Dates outside Effect. */
 import {
   botEffectiveModelSelection,
   botFallbackActive,
@@ -17,6 +18,7 @@ import {
   getProviderOptionDescriptors,
 } from "@t3tools/shared/model";
 
+import { installedTimeZone } from "../time/displayTimeZone.ts";
 import { DEEPSEEK_AGENT_MODE_OPTION_ID, isDeepSeekModelId } from "./deepseekModels.ts";
 import { providerModelCapabilities } from "./providerModelCapabilities.ts";
 
@@ -271,7 +273,11 @@ type BotFallbackFields = {
 
 type BotWithFallback = Pick<PersonalBot, "modelSelection" | "fallbackActive"> & BotFallbackFields;
 
-function formatLocalTime(atMs: number, nowMs: number, timeZone: string | undefined): string {
+function formatLocalTime(
+  atMs: number,
+  nowMs: number,
+  timeZone: string | undefined = installedTimeZone(),
+): string {
   const day = (ms: number) =>
     new Intl.DateTimeFormat("en-GB", {
       ...(timeZone === undefined ? {} : { timeZone }),

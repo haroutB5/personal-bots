@@ -16,6 +16,7 @@ import {
   type RowSwipeKey,
 } from "./botThreadsModel";
 import { useLongPress } from "./useLongPress";
+import { useTimeZone } from "../time/useTimeZone";
 
 function RowContent({
   row,
@@ -26,6 +27,7 @@ function RowContent({
   readonly now: number;
   readonly unread: boolean;
 }) {
+  useTimeZone();
   const status = rowStatus(row);
   return (
     <>
@@ -158,6 +160,7 @@ export function SnoozedThreadRow({
   readonly onWake: (row: BotThreadRow) => void;
   readonly onAction: RowAction;
 }) {
+  useTimeZone();
   const actions = swipeActions("snoozed", row, onAction);
   const wakeMs =
     row.link.snoozedUntil === undefined ? null : DateTime.toEpochMillis(row.link.snoozedUntil);

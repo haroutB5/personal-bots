@@ -1,10 +1,11 @@
-/** Default display timezone for the personal shell; instants stay UTC. */
-export const PERSONAL_TIME_ZONE = "Europe/London";
+import { displayTimeZone } from "../time/displayTimeZone.ts";
+
+export { PERSONAL_TIME_ZONE } from "../time/displayTimeZone.ts";
 
 export type Greeting = "Morning" | "Afternoon" | "Evening";
 
 /** Wall-clock hour (0-23) of `date` in `timeZone`. */
-export function hourInTimeZone(date: Date, timeZone: string = PERSONAL_TIME_ZONE): number {
+export function hourInTimeZone(date: Date, timeZone: string = displayTimeZone()): number {
   const hour = new Intl.DateTimeFormat("en-GB", {
     timeZone,
     hour: "2-digit",
@@ -16,7 +17,7 @@ export function hourInTimeZone(date: Date, timeZone: string = PERSONAL_TIME_ZONE
 }
 
 /** Greeting word by local time: Morning <12, Afternoon <18, Evening otherwise. */
-export function greetingFor(date: Date, timeZone: string = PERSONAL_TIME_ZONE): Greeting {
+export function greetingFor(date: Date, timeZone: string = displayTimeZone()): Greeting {
   const hour = hourInTimeZone(date, timeZone);
   if (hour < 12) return "Morning";
   if (hour < 18) return "Afternoon";
@@ -27,7 +28,7 @@ export function greetingFor(date: Date, timeZone: string = PERSONAL_TIME_ZONE): 
 export function greetingLine(
   date: Date,
   displayName: string,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): string {
   const name = displayName.trim();
   const word = greetingFor(date, timeZone);

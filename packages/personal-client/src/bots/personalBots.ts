@@ -31,11 +31,15 @@ import {
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import type { Atom } from "effect/reactivity";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import type { PersonalClient } from "../client.ts";
 import { commandFailureMessage } from "./commandFeedback.ts";
-import { PERSONAL_TIME_ZONE } from "../conversation/greeting.ts";
+import {
+  displayTimeZone,
+  installedTimeZone,
+  subscribeDisplayTimeZone,
+} from "../time/displayTimeZone.ts";
 import { perfOptimizationOn } from "../perf/perfFlags.ts";
 import type { EnvironmentQueryView } from "../react/query.ts";
 import { foldPersonalTasksFeed } from "../tasks/feed.ts";
@@ -631,22 +635,25 @@ export function createPersonalBotsClient<R, ER, P>(
 
   /** The zone "today" is cut in: this device's, else the app's own. */
   function deviceTimeZone(): string {
+    const installed = installedTimeZone();
+    if (installed !== undefined) return installed;
     try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || PERSONAL_TIME_ZONE;
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || displayTimeZone();
     } catch {
-      return PERSONAL_TIME_ZONE;
+      return displayTimeZone();
     }
   }
 
   function usePersonalTokenUsage(
     environmentId: EnvironmentId | null,
   ): EnvironmentQueryView<PersonalBotTokenUsageResult> {
+    const timeZone = useSyncExternalStore(subscribeDisplayTimeZone, deviceTimeZone, deviceTimeZone);
     const atom = useMemo(
       () =>
         environmentId === null
           ? null
-          : personalBotsTokenUsage({ environmentId, input: { timeZone: deviceTimeZone() } }),
-      [environmentId],
+          : personalBotsTokenUsage({ environmentId, input: { timeZone } }),
+      [environmentId, timeZone],
     );
     return client.useEnvironmentQuery(atom);
   }

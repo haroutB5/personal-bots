@@ -1,12 +1,17 @@
 import type { ChatAttachment, PersonalReplyQuote } from "@t3tools/contracts";
-import { MessageId, readPersonalReplyQuote, readPersonalSkillPicks } from "@t3tools/contracts";
+import {
+  MessageId,
+  readPersonalReplyQuote,
+  readPersonalSkillPicks,
+  type PersonalChatNoticeMarker,
+} from "@t3tools/contracts";
 import { SkillTags } from "./SkillPicker";
 import {
   dayKey,
-  formatDayDivider,
+  formatDayDividerOn,
   type ConversationItem,
 } from "@hbots/personal-client/conversation/conversationModel";
-import { PERSONAL_TIME_ZONE } from "@hbots/personal-client/conversation/greeting";
+import { chatNoticeLabel } from "@hbots/personal-client/conversation/chatNotices";
 import { replyQuoteForMessage } from "@hbots/personal-client/feed/messageReply";
 import { messageTimeParts } from "@hbots/personal-client/feed/messageTime";
 import { ownerVisibleText } from "@hbots/personal-client/feed/composerText";
@@ -130,6 +135,7 @@ import {
   type MarkdownBlock,
   type MarkdownTable,
 } from "./markdown";
+import { useTimeZone } from "../time/useTimeZone";
 
 export interface MessageListHandle {
   readonly scrollToCard: (itemId: string) => void;
@@ -821,13 +827,29 @@ function BlockBody({ block, media, onOpenFile, onOpenLink, tone, quoted }: Block
 function SentAt({ at, align }: { readonly at: Date; readonly align: "start" | "end" }) {
   // Mounted when the swipe reveals it, so "today" is the day of the swipe.
   const [now] = useState(() => new Date());
-  const { day, time } = messageTimeParts(at, now);
+  const { day, time } = messageTimeParts(at, now, useTimeZone());
   const style = [styles.sentAt, align === "end" ? styles.sentAtEnd : null];
   return (
     <>
       {day === null ? null : <Text style={style}>{day}</Text>}
       <Text style={style}>{time}</Text>
     </>
+  );
+}
+
+/** "Continues at 23:00": the server words it in its own zone, so the time is read again here. */
+function PausedNotice({
+  notice,
+  text,
+}: {
+  readonly notice: PersonalChatNoticeMarker;
+  readonly text: string;
+}) {
+  const [now] = useState(() => Date.now());
+  return (
+    <Text style={styles.notice} numberOfLines={3}>
+      {chatNoticeLabel(notice, text, now, useTimeZone())}
+    </Text>
   );
 }
 
@@ -1198,11 +1220,6 @@ function rowKey(row: Row): string {
   return row.key;
 }
 
-/** A moment inside the London day `key`, which a divider's words are worded against. */
-function inDay(key: string): Date {
-  return new Date(`${key}T12:00:00Z`);
-}
-
 type RowViewProps = { readonly inputs: RowInputs; readonly shared: RowShared };
 
 /** One transcript row. It draws again only when its own inputs or the shared ones change. */
@@ -1310,6 +1327,9 @@ const ChatRow = memo(function ChatRow({ inputs, shared }: RowViewProps) {
         />
       </View>
     );
+  }
+  if (item.kind === "notice" && item.notice.resumeAt !== undefined) {
+    return <PausedNotice notice={item.notice} text={item.message.text} />;
   }
   if (item.kind === "notice" || item.kind === "system-turn") {
     return (
@@ -1753,8 +1773,9 @@ export function MessageList({
     ],
   );
   // A day divider's words depend on today's date. The day key makes a new day a new context, so
-  // "Today" turns to "Yesterday" on its own, whatever the card context does.
-  const today = dayKey(new Date(useNow()), PERSONAL_TIME_ZONE);
+  // "Today" turns to "Yesterday" on its own, whatever the card context does. The zone does the same.
+  const timeZone = useTimeZone();
+  const today = dayKey(new Date(useNow()), timeZone);
   // Everything besides the row itself that a row reads: what the list re-renders its rows for.
   const rowContext = useMemo<RowContext>(
     () => ({
@@ -1762,10 +1783,10 @@ export function MessageList({
       contextTurns,
       latestMessageStatus: stableLatestStatus,
       cardContext,
-      dayLabel: (at) => formatDayDivider(at, inDay(today)),
+      dayLabel: (at) => formatDayDividerOn(at, today, timeZone),
       groupSpeaker,
     }),
-    [choiceStates, contextTurns, stableLatestStatus, cardContext, groupSpeaker, today],
+    [choiceStates, contextTurns, stableLatestStatus, cardContext, groupSpeaker, today, timeZone],
   );
   const renderItem = useCallback(
     ({ item: row }: ListRenderItemInfo<Row>) => (

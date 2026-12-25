@@ -38,6 +38,7 @@ import { NewChatSheet } from "../sheets/NewChatSheet";
 import { RenameChatSheet } from "../sheets/RenameChatSheet";
 import { SnoozeSheet } from "../sheets/SnoozeSheet";
 import { GoalSheetHost } from "../work/GoalSheetHost";
+import { useNow } from "../chat/useNow";
 
 interface Row extends ChatActionRow {
   readonly unread: boolean;
@@ -69,7 +70,7 @@ export function ChatsListScreen({
   const insets = useSafeAreaInsets();
   const highRefresh = useHighRefresh();
   const list = native.bots.usePersonalBotsList(native.environmentId);
-  const [now] = useState(() => Date.now());
+  const now = useNow();
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

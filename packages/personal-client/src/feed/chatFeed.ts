@@ -89,6 +89,8 @@ export interface ChatFeedInput {
   readonly activities: ReadonlyArray<OrchestrationThreadActivity>;
   readonly showToolSteps?: boolean;
   readonly groups?: boolean;
+  /** The zone days are cut in; the display zone by default. */
+  readonly timeZone?: string;
 }
 
 const MESSAGE_ENTRY_CACHE = new WeakMap<OrchestrationMessage, TimelineEntry>();
@@ -160,5 +162,6 @@ export function buildChatFeed(input: ChatFeedInput): ConversationItem[] {
     hideInjected: true,
     showToolSteps: input.showToolSteps === true,
     ...(input.groups === true ? { groups: true } : {}),
+    ...(input.timeZone === undefined ? {} : { timeZone: input.timeZone }),
   });
 }

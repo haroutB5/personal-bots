@@ -10,6 +10,7 @@ import {
 } from "@hbots/personal-client/work/projectCards";
 import type { PersonalBot, PersonalProjectStepState } from "@t3tools/contracts";
 import { useState } from "react";
+import { displayTimeZone } from "@hbots/personal-client/time/displayTimeZone";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { tokens } from "../shell/tokens";
@@ -332,7 +333,11 @@ export function ProjectCards({
 }
 
 const closedDate = (value: number) =>
-  new Date(value).toLocaleDateString([], { day: "numeric", month: "short" });
+  new Date(value).toLocaleDateString([], {
+    timeZone: displayTimeZone(),
+    day: "numeric",
+    month: "short",
+  });
 
 export function ClosedProjects({ closed }: { readonly closed: ReadonlyArray<ClosedProject> }) {
   const [open, setOpen] = useState(false);

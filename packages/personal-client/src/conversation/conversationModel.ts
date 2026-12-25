@@ -1,3 +1,4 @@
+/* oxlint-disable effecttsgo/global-date -- Pure UI labels work on epoch millis and plain Dates outside Effect. */
 import type { PendingApproval, PendingUserInput } from "./wireTypes.ts";
 import { PROVIDER_DISPLAY_NAMES, type ProviderDriverKind } from "@t3tools/contracts";
 import type {
@@ -28,7 +29,7 @@ import { isServerTurnNotice, readChatNotice } from "./chatNotices.ts";
 import { readServerTurn, type ServerTurn, taskCreatedMs } from "./delegationModel.ts";
 import { readGroupMarker } from "./groupModel.ts";
 import { injectedTurnKind, type InjectedTurnKind } from "./injectedTurns.ts";
-import { PERSONAL_TIME_ZONE } from "./greeting.ts";
+import { displayTimeZone } from "../time/displayTimeZone.ts";
 import type { QuestionCardItem } from "./questionCards.ts";
 import type { SecretRequestCardItem } from "./secretRequestCards.ts";
 import type { ConnectionApprovalCardItem } from "./connectionApprovalCards.ts";
@@ -183,14 +184,14 @@ export function conversationHeaderStateLabel(input: {
 
 /**
  * Header state text. Provider waits say when the provider will try again, in
- * London time (weekday added when it is not today), or that it did not say:
+ * the phone's time (weekday added when it is not today), or that it did not say:
  * "Rate limited · retry ~10:47", "Rate limited · reset not reported".
  */
 export function conversationStateLabel(
   state: ConversationState,
   session: OrchestrationSession | null,
   now: Date,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): string {
   if (state !== "rate_limited" && state !== "retrying") return CONVERSATION_STATE_LABEL[state];
   const retryAt = session?.providerRetry?.retryAt;
@@ -205,12 +206,8 @@ export function conversationStateLabel(
     : "Retrying";
 }
 
-/** "10:47", or "Fri 10:47" when the time is not today (London by default). */
-export function formatRetryTime(
-  at: Date,
-  now: Date,
-  timeZone: string = PERSONAL_TIME_ZONE,
-): string {
+/** "10:47", or "Fri 10:47" when the time is not today, in the display zone by default. */
+export function formatRetryTime(at: Date, now: Date, timeZone: string = displayTimeZone()): string {
   const time = formatter(timeZone, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(
     at,
   );
@@ -546,13 +543,17 @@ export const SHORT_MONTHS = [
 export function formatDayDivider(
   then: Date,
   now: Date,
-  timeZone: string = PERSONAL_TIME_ZONE,
+  timeZone: string = displayTimeZone(),
 ): string {
+  return formatDayDividerOn(then, dayKey(now, timeZone), timeZone);
+}
+
+/** The same words for a reader whose today is `nowDay` (a `dayKey` in `timeZone`). */
+export function formatDayDividerOn(then: Date, nowDay: string, timeZone: string): string {
   const time = formatter(timeZone, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(
     then,
   );
   const thenDay = dayKey(then, timeZone);
-  const nowDay = dayKey(now, timeZone);
   if (thenDay === nowDay) return `Today, ${time}`;
   if (thenDay === previousDayKey(nowDay)) return `Yesterday, ${time}`;
   const [year, month, day] = thenDay.split("-").map(Number);
@@ -562,7 +563,7 @@ export function formatDayDivider(
     : `${label} ${year}, ${time}`;
 }
 
-/** A new divider starts each London day, and after an hour of silence. */
+/** A new divider starts each day in the display zone, and after an hour of silence. */
 const DIVIDER_GAP_MS = 60 * 60_000;
 
 export type ConversationItem =
@@ -737,7 +738,7 @@ export function buildConversationItems(
     readonly hideInjected?: boolean;
   } = {},
 ): ConversationItem[] {
-  const timeZone = options.timeZone ?? PERSONAL_TIME_ZONE;
+  const timeZone = options.timeZone ?? displayTimeZone();
   const showToolSteps = options.showToolSteps ?? false;
   const groups = options.groups ?? false;
   const hideInjected = options.hideInjected ?? false;
