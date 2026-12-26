@@ -3,6 +3,7 @@
 // root. Nothing here matches by process name, and nothing kills an unverified
 // PID.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { pbHome } from "./paths.mjs";
@@ -333,9 +334,23 @@ export async function stopProcessTree(pid, { timeoutMs = 15000, pgid, root } = {
   return waitTreeGone({ pid, group, root, trustedGroup }, 5000);
 }
 
+// Uptime and the wall clock are read a moment apart; a previous boot's server is far older.
+const BOOT_CLOCK_MARGIN_MS = 10_000;
+
+// A hard reboot leaves the runtime file behind and its pid goes to something else.
+// A process whose command line names this data root is kept even so: a clock
+// corrected after boot can make a running server look older than the boot.
+function leftFromEarlierBoot(runtime, baseDir) {
+  const recorded = Date.parse(runtime.startedAt);
+  const bootedAt = Date.now() - os.uptime() * 1000;
+  if (!Number.isFinite(recorded) || recorded >= bootedAt - BOOT_CLOCK_MARGIN_MS) return false;
+  return !samePath(commandLine(Number(runtime.pid)), baseDir);
+}
+
 export function dataRootOwner(baseDir) {
   const runtime = runtimeState(baseDir);
   if (!runtime || !runtime.pid) return null;
   if (!isAlive(Number(runtime.pid))) return null;
+  if (leftFromEarlierBoot(runtime, baseDir)) return null;
   return { pid: Number(runtime.pid), origin: runtime.origin };
 }
