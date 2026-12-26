@@ -49,11 +49,13 @@ TUNNEL_LOG_BAD = re.compile(r"(Unable to reach the origin|failed to serve|Reques
 # What the bot's prompt log line looks like around the text that was typed: the reply quote in front, the attached photos behind.
 PROMPT_LINE = re.compile(r' prompt (".*")$')
 REPLY_QUOTE = re.compile(r'^\[Replying to my earlier message: ".*?"\]\n\n', re.S)
+INLINE_CONTEXT_LABEL = "\n\nUser message:\n"  # withInlineContext in apps/server/src/orchestration-v2/ContextHandoffDelivery.ts
 ATTACHED = re.compile(r'(?:\n\n)?\[Attached image "[^"]*" is saved at: [^\]]*\]')
 
 
 def prompt_text(line):
-    """The text the bot was handed, from one fake-claude.log 'prompt "..."' line, with the reply quote and the attached-photo notes taken off."""
+    """The text the bot was handed, from one fake-claude.log 'prompt "..."' line, with the server's own context (saved rules and notes, open
+    projects) ahead of the "User message:" label, the reply quote and the attached-photo notes taken off. What is left must still match exactly."""
     m = PROMPT_LINE.search(line)
     if not m:
         return None
@@ -61,6 +63,7 @@ def prompt_text(line):
         text = json.loads(m.group(1))
     except ValueError:
         return None
+    text = text.split(INLINE_CONTEXT_LABEL, 1)[-1]
     return ATTACHED.sub("", REPLY_QUOTE.sub("", text, count=1)).strip()
 
 
