@@ -875,6 +875,8 @@ export interface PlaywrightDriverOptions {
   readonly resolveExecutable?: (configured: string | undefined) => string;
   /** Test seam: overrides shared Brave auto-launch dependencies. */
   readonly sharedEndpointDeps?: EnsureSharedEndpointDeps;
+  /** Test seam: extra launch arguments, such as those that keep a test off the internet. */
+  readonly launchArgs?: ReadonlyArray<string>;
 }
 
 /** Real Brave via playwright-core. Loaded lazily so tests never import it. */
@@ -996,6 +998,7 @@ export const makePlaywrightDriver = (
         "--disable-features=WebAuthenticationUseNativeWinApi",
         // Ad and tracker hosts fail to resolve; T3CODE_PERSONAL_BROWSER_ADBLOCK=off drops this.
         ...adblockArgs,
+        ...(driverOptions.launchArgs ?? []),
       ],
     });
     // Off the launch path: the process list takes a second or two to read.

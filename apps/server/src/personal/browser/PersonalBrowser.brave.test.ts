@@ -34,6 +34,7 @@ import * as PersonalTaskService from "../tasks/PersonalTaskService.ts";
 import * as BrowserLease from "./BrowserLease.ts";
 import { discoverBraveExecutable } from "./browserExecutable.ts";
 import { makePlaywrightDriver } from "./driver.ts";
+import { OFFLINE_BRAVE_ARGS } from "./offlineBrave.testkit.ts";
 import * as PersonalBrowser from "./PersonalBrowser.ts";
 import * as PersonalBrowserLeaseRepository from "./PersonalBrowserLeaseRepository.ts";
 import * as PersonalBrowserProtectionRepository from "./PersonalBrowserProtectionRepository.ts";
@@ -97,7 +98,7 @@ const taskService = Layer.mock(PersonalTaskService.PersonalTaskService)({
 
 /** The real browser service over the real Playwright driver and a temporary profile folder. */
 const realChromeLayer = PersonalBrowser.makeLayer({
-  driver: makePlaywrightDriver(),
+  driver: makePlaywrightDriver({ launchArgs: OFFLINE_BRAVE_ARGS }),
   headless: true,
   executablePath: undefined,
 }).pipe(
