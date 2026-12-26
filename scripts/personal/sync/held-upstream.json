@@ -2,21 +2,6 @@
   "$comment": "Upstream changes held back for the owner's decision by the weekly upstream sync (scripts/personal/upstream-sync.ps1). Each entry was reverted after the merge (holdBy=revert, revertCommit set) or kept on our side (holdBy=keep_ours). To ship one: git revert <revertCommit> (or undo the pin), then remove the entry.",
   "held": [
     {
-      "id": "node-pty-beta",
-      "shas": ["4923ff417f"],
-      "area": "runtime-external native package (node-pty)",
-      "whatChanged": "Upstream moves node-pty from ^1.1.0 to 1.2.0-beta.15, only to get a linux-arm64 prebuild. Bots runs on Windows x64 and copies node-pty into each release, so it keeps ^1.1.0 (apps/server/package.json and pnpm-lock.yaml, our side of the 1.47.0 hand merge). No code in the batch needs the beta: NodePtyAdapter.ts is unchanged.",
-      "options": [
-        "Keep node-pty ^1.1.0 (Windows x64 needs nothing from the beta)",
-        "Take 1.2.0-beta.15 after checking terminals on a staged release"
-      ],
-      "recommendation": "Keep ^1.1.0 until upstream ships a stable 1.2.x or merged code needs it.",
-      "holdBy": "keep_ours",
-      "revertCommit": "88c72e9727be",
-      "heldAt": "2026-09-26",
-      "upstream": "2679d279c"
-    },
-    {
       "id": "expo-58-toolchain-for-hbots-mobile",
       "shas": [],
       "area": "pnpm-workspace overrides and the Hermes source-map patch",
