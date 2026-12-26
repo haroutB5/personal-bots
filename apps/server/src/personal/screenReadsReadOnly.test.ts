@@ -2,7 +2,6 @@
  * Screen and status reads answer while the database writer is busy: they run on a
  * reader, which sees everything committed and waits for nobody.
  */
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { ThreadId } from "@t3tools/contracts";
@@ -11,6 +10,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -29,35 +29,37 @@ import * as PersonalVoiceCallRepository from "./voiceCalls/PersonalVoiceCallRepo
 
 const threadId = ThreadId.make("thread-screen");
 
-const makeLayer = () => {
-  const scratch = NodePath.join(process.cwd(), ".tmp");
-  NodeFS.mkdirSync(scratch, { recursive: true });
-  const dir = NodeFS.mkdtempSync(NodePath.join(scratch, "screen-reads-"));
-  const persistence = SqlitePersistence.layerFromPath(NodePath.join(dir, "state.sqlite")).pipe(
-    Layer.provide(NodeServices.layer),
-  );
-  return Layer.mergeAll(
-    PersonalLoginRequestService.layerLive.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.mock(PersonalBrowser.PersonalBrowser)({}),
-          Layer.mock(PersonalLoginService.PersonalLoginService)({}),
-          Layer.mock(PersonalTaskService.PersonalTaskService)({}),
+const makeLayer = () =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "screen-reads-" });
+      const persistence = SqlitePersistence.layerFromPath(NodePath.join(dir, "state.sqlite")).pipe(
+        Layer.provide(NodeServices.layer),
+      );
+      return Layer.mergeAll(
+        PersonalLoginRequestService.layerLive.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(PersonalBrowser.PersonalBrowser)({}),
+              Layer.mock(PersonalLoginService.PersonalLoginService)({}),
+              Layer.mock(PersonalTaskService.PersonalTaskService)({}),
+            ),
+          ),
         ),
-      ),
-    ),
-    PersonalVoiceCallRepository.layer,
-    PersonalEngineV2Live.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.mock(ThreadManagementService.ThreadManagementService)({}),
-          Layer.mock(ProjectService)({}),
-          Layer.mock(EventSinkV2)({}),
+        PersonalVoiceCallRepository.layer,
+        PersonalEngineV2Live.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+              Layer.mock(ProjectService)({}),
+              Layer.mock(EventSinkV2)({}),
+            ),
+          ),
         ),
-      ),
-    ),
-  ).pipe(Layer.provideMerge(persistence));
-};
+      ).pipe(Layer.provideMerge(persistence));
+    }),
+  ).pipe(Layer.provide(NodeServices.layer));
 
 /** Runs `read` while a writer transaction holds the database, or says it had to wait. */
 const whileTheWriterIsBusy = <A, E, R>(read: Effect.Effect<A, E, R>) =>
