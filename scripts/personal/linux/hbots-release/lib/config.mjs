@@ -80,6 +80,11 @@ export function loadConfig(env = process.env) {
     lookMs: n("LOOK_MS", 15_000),
     quietLooks: n("QUIET_LOOKS", 4),
     eventsQuietMs: n("EVENTS_QUIET_MS", 90_000),
+    // The server's own idle report (lib/activity.mjs): fewer looks, because it knows when its last turn ended.
+    reportLookMs: n("REPORT_LOOK_MS", 5000),
+    reportLooks: n("REPORT_LOOKS", 2),
+    reportQuietMs: n("REPORT_QUIET_MS", 15_000),
+    reportMaxAgeMs: n("REPORT_MAX_AGE_MS", 25_000),
     cpuBudgetS: Number(t("CPU_BUDGET_S", 0.3)),
     marathonMs: n("MARATHON_MS", 4 * 60 * 60_000),
     // Minutes after the idle wait starts at which the desktop and chat alerts fire once each.

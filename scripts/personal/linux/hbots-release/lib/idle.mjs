@@ -17,6 +17,7 @@ import {
   procSnapshot,
   procStartMs,
 } from "./proc.mjs";
+import { pace, readActivity } from "./activity.mjs";
 import { run, sleep, round1 } from "./util.mjs";
 
 export const isHelper = (cmd) =>
@@ -274,6 +275,7 @@ export function takeLook(cfg, prev, { ignoreLock = false, orphanSince = new Map(
     cfg.providerLogs,
     cfg.notifyThread ? `events.${cfg.notifyThread}.log` : null,
   );
+  const eventsAgeMs = events.newest ? Date.now() - events.newest : Number.MAX_SAFE_INTEGER;
   const lock = ignoreLock ? { held: false, holder: null } : heavyLockHeld(cfg.heavyLock);
   const cgCpu = cgDir ? cgroupCpuSeconds(cgDir) : null;
   return {
@@ -287,8 +289,9 @@ export function takeLook(cfg, prev, { ignoreLock = false, orphanSince = new Map(
       cgCpu !== null && prev?.cgroupCpuS != null
         ? Number((cgCpu - prev.cgroupCpuS).toFixed(2))
         : null,
-    eventsAgeMs: events.newest ? Date.now() - events.newest : Number.MAX_SAFE_INTEGER,
+    eventsAgeMs,
     eventsName: events.name,
+    activity: readActivity(cfg, serverPid, eventsAgeMs),
     heavy: lock,
     at: new Date().toISOString(),
   };
@@ -304,36 +307,61 @@ export function busyReasons(look, cfg) {
       `tools=${blocking.length}(${blocking.map((p) => `pid=${p.pid} cmd=${JSON.stringify(p.cmd)} age=${p.ageSec}s reason=${p.orphan ? "orphan-tool" : "tool-process"}`).join(", ")})`,
     );
   if (look.cpu > cfg.cpuBudgetS) reasons.push(`cpu=${look.cpu}s`);
-  if (look.eventsAgeMs < cfg.eventsQuietMs)
+  const report = look.activity?.state;
+  if (report === "busy") reasons.push("server=busy(its own report)");
+  // The server knows when its last turn ended, so its idle time replaces the guess from the logs.
+  if (report === "idle") {
+    if (look.activity.idleMs < cfg.reportQuietMs)
+      reasons.push(`server=idle for only ${Math.round(look.activity.idleMs / 1000)}s`);
+  } else if (look.eventsAgeMs < cfg.eventsQuietMs)
     reasons.push(`events=${Math.round(look.eventsAgeMs / 1000)}s(${look.eventsName ?? "?"})`);
   return reasons;
 }
 
 /**
- * Waits for N quiet looks in a row. One sleep per look (no busy polling); the first look waits one interval so
- * CPU deltas have a window. Returns { idle, looks, waitedS } and calls onLook after each look.
+ * Waits for N quiet looks in a row, all judged the same way: fewer and closer ones while the server itself says it
+ * is idle. One sleep per look (no busy polling); the first look waits one interval so CPU deltas have a window. Returns { idle, looks, waitedS } and calls onLook after each look.
  */
 export async function waitForIdle(
   cfg,
-  { onLook, looksLimit = Infinity, intervalMs = cfg.lookMs, orphanSince = new Map() } = {},
+  { onLook, looksLimit = Infinity, intervalMs, orphanSince = new Map() } = {},
 ) {
   const started = Date.now();
   const deadline = started + cfg.marathonMs;
   const looks = [];
   let prev = takeLook(cfg, null, { orphanSince });
   let quiet = 0;
+  let last = pace(cfg, prev.activity);
   while (Date.now() < deadline) {
-    await sleep(intervalMs);
+    const waitedMs = intervalMs ?? last.lookMs;
+    await sleep(waitedMs);
     const look = takeLook(cfg, prev, { orphanSince });
     if (!look.serverRunning)
       throw new Error("the live server stopped during the idle wait; not restarting anything");
-    const reasons = busyReasons(look, cfg);
-    quiet = reasons.length ? 0 : quiet + 1;
+    const now = pace(cfg, look.activity);
+    const sameWay = now.mode === last.mode;
+    if (!sameWay) quiet = 0;
+    last = now;
+    const reasons = busyReasons(look, { ...cfg, cpuBudgetS: cpuBudget(cfg, waitedMs) });
+    // The first outside look after a report look had only a short window, so it does not count.
+    const counts = sameWay || now.mode === "report";
+    quiet = reasons.length ? 0 : counts ? quiet + 1 : quiet;
     const blockers = look.toolProcs.map((p) => ({
       ...p,
       reason: p.orphan ? "orphan tool process" : "tool process",
     }));
-    if (look.eventsAgeMs < cfg.eventsQuietMs)
+    if (reasons.some((reason) => reason.startsWith("server=")))
+      blockers.push({
+        pid: null,
+        cmd: null,
+        ageSec: null,
+        reason:
+          look.activity.state === "busy"
+            ? "the server says a bot is working"
+            : "the server went idle a moment ago",
+        ignored: false,
+      });
+    if (reasons.some((reason) => reason.startsWith("events=")))
       blockers.push({
         pid: null,
         cmd: look.eventsName,
@@ -341,7 +369,7 @@ export async function waitForIdle(
         reason: "events log",
         ignored: false,
       });
-    if (look.cpu > cfg.cpuBudgetS)
+    if (reasons.some((reason) => reason.startsWith("cpu=")))
       blockers.push({
         pid: null,
         cmd: null,
@@ -360,6 +388,10 @@ export async function waitForIdle(
     const entry = {
       at: look.at,
       quiet,
+      needed: now.looks,
+      serverReport: look.activity.why
+        ? `${look.activity.state}: ${look.activity.why}`
+        : look.activity.state,
       cpu: look.cpu,
       cgroupCpuDelta: look.cgroupCpuDelta,
       eventsAgeSec:
@@ -372,13 +404,19 @@ export async function waitForIdle(
     looks.push(entry);
     onLook?.(entry, quiet);
     prev = look;
-    if (quiet >= cfg.quietLooks)
+    if (quiet >= now.looks)
       return { idle: true, looks, waitedS: round1((Date.now() - started) / 1000) };
     if (looks.length >= looksLimit)
       return { idle: false, looks, waitedS: round1((Date.now() - started) / 1000) };
   }
   return { idle: false, looks, waitedS: round1((Date.now() - started) / 1000), timedOut: true };
 }
+
+/** The CPU budget is set for one full look; a shorter window gets its share, with a floor for noise. */
+const cpuBudget = (cfg, windowMs) =>
+  windowMs >= cfg.lookMs
+    ? cfg.cpuBudgetS
+    : Math.min(cfg.cpuBudgetS, Math.max(0.15, cfg.cpuBudgetS * (windowMs / cfg.lookMs)));
 
 /** A short window check right before the restart: lock, tools, events, and CPU over windowMs. ignoreLock: the runner holds the lock itself. */
 export async function quickIdleCheck(
@@ -391,7 +429,6 @@ export async function quickIdleCheck(
   await sleep(windowMs);
   const second = takeLook(cfg, first, { ignoreLock, orphanSince });
   if (!second.serverRunning) return { idle: false, reasons: ["server-not-running"] };
-  const scaled = Math.max(0.15, cfg.cpuBudgetS * (windowMs / cfg.lookMs));
-  const reasons = busyReasons(second, { ...cfg, cpuBudgetS: scaled });
+  const reasons = busyReasons(second, { ...cfg, cpuBudgetS: cpuBudget(cfg, windowMs) });
   return { idle: reasons.length === 0, reasons, look: second };
 }

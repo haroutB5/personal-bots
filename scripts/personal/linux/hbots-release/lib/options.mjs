@@ -26,6 +26,7 @@ export const OPTIONS = {
   "verify-live": { type: "boolean" },
   "stable-seconds": { type: "string" },
   "max-wait-hours": { type: "string" },
+  "ignore-server-report": { type: "boolean" },
   "legacy-no-evidence": { type: "boolean" },
   "write-pins": { type: "boolean" },
   help: { type: "boolean" },

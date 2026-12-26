@@ -132,10 +132,11 @@ function lastStartOffset(file, release) {
 function planTable(cfg, a, skipBackup, guardSeconds) {
   const stable = Number(a["stable-seconds"] ?? cfg.stableSeconds);
   const looks = cfg.quietLooks * (cfg.lookMs / 1000);
+  const reported = cfg.reportLooks * (cfg.reportLookMs / 1000);
   const rows = [
     [
-      `idle gate: ${cfg.quietLooks} quiet looks ${cfg.lookMs / 1000} s apart (fixed; waits longer while busy or a build holds the lock)`,
-      looks,
+      `idle gate: ${cfg.reportLooks} quiet looks ${cfg.reportLookMs / 1000} s apart when the server reports idle, else ${cfg.quietLooks} looks ${cfg.lookMs / 1000} s apart (longer while busy or a build holds the lock)`,
+      Math.min(reported, looks),
       looks,
     ],
     ["heavy-job lock taken, seal re-verify, quick idle check", 4, 10],
@@ -174,6 +175,7 @@ async function main() {
   const { values: a } = NodeUtil.parseArgs({ options: OPTIONS, strict: true });
   const cfg = loadConfig();
   cfg.notifyThread = String(a["notify-thread"] ?? "").trim();
+  cfg.ignoreServerReport = a["ignore-server-report"] === true;
   if (a.help) {
     console.log(
       NodeFS.readFileSync(new URL(import.meta.url), "utf8")
@@ -377,7 +379,7 @@ async function main() {
       const lock = heavyLockHeld(cfg.heavyLock);
       result.heavyLockHeld = lock.held;
       note(
-        `Idle look now: ${result.idleLook}; heavy-job lock ${lock.held ? `HELD (${lock.holder})` : "free"} (a real run needs ${cfg.quietLooks} quiet looks ${cfg.lookMs / 1000} s apart and waits while the lock is held).`,
+        `Idle look now: ${result.idleLook}; heavy-job lock ${lock.held ? `HELD (${lock.holder})` : "free"} (server report: ${idle.look?.activity.why ?? idle.look?.activity.state ?? "none"}; a real run waits while the lock is held).`,
       );
       const active = testActiveRelease(cfg, a, { allowTarget: true });
       result.activeRelease = active;
@@ -515,7 +517,7 @@ async function main() {
           note(
             entry.busyReason
               ? `busy ${entry.busyReason}`
-              : `quiet ${quiet}/${cfg.quietLooks} cpu=${entry.cpu}s`,
+              : `quiet ${quiet}/${entry.needed} cpu=${entry.cpu}s (server report: ${entry.serverReport})`,
           );
         },
       });
