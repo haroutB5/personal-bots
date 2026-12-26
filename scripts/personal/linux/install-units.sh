@@ -119,6 +119,7 @@ done
 # DevOps places it by hand.
 DROPINS=(
   "hbots-no-swap.conf:hbots.service.d/50-no-swap.conf"
+  "hbots-fast-recovery.conf:hbots.service.d/80-fast-recovery.conf"
 )
 for entry in "${DROPINS[@]}"; do
   source="$SYSTEMD_DIR/${entry%%:*}"

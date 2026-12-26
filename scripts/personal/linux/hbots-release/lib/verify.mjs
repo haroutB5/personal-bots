@@ -34,11 +34,21 @@ async function http(url, { method = "GET", timeoutMs = 15_000 } = {}) {
   }
 }
 
-export async function waitAlive(cfg, release, timeoutMs) {
+/** `watch` (restarts.mjs) ends the wait at the first crash instead of after the whole timeout. */
+export async function waitAlive(cfg, release, timeoutMs, watch = null) {
   const deadline = Date.now() + timeoutMs;
+  let nextCheck = 0;
   do {
+    if (watch && Date.now() >= nextCheck) {
+      const crashed = watch.check();
+      if (crashed) throw new Error(crashed);
+      nextCheck = Date.now() + 1000;
+    }
     const state = liveState(cfg);
-    if (state && String(state.release) === release) return state;
+    if (state && String(state.release) === release) {
+      watch?.pin(state);
+      return state;
+    }
     await sleep(250);
   } while (Date.now() < deadline);
   return null;
@@ -65,6 +75,7 @@ export async function checksA(cfg, a, ctx, result, note) {
   const deadline = Date.now() + cfg.startTimeoutMs;
   let ready = false;
   do {
+    if (ctx.crashed) throw new Error(ctx.crashed);
     const st = readJson(cfg.serverJson);
     if (String(st?.release) === a.release && (await http(`${base}/version.txt`)).status === 200) {
       ready = true;
@@ -286,8 +297,20 @@ export async function postActivation(cfg, a, names, ctx, stableSec, result, timi
       String(stableSec),
     ],
   };
+  let smokeChild = null;
+  const lookForCrash = () => {
+    if (!ctx.watch || ctx.crashed) return;
+    ctx.crashed = ctx.watch.check();
+    if (!ctx.crashed) return;
+    note(`CRASH seen: ${ctx.crashed}`);
+    smokeChild?.kill("SIGTERM");
+  };
+  const crashTimer = setInterval(lookForCrash, 1000);
   const smokeRun = runAsync(cfg.node, smoke.args, {
     timeoutMs: 20 * 60_000,
+    onSpawn: (child) => {
+      smokeChild = child;
+    },
     env: { ...process.env, HOME: cfg.test ? NodePath.dirname(cfg.home) : process.env.HOME },
   });
   let aError = null;
@@ -302,6 +325,7 @@ export async function postActivation(cfg, a, names, ctx, stableSec, result, timi
   timings["post.checks-A-during-smoke"] = round1((Date.now() - t0) / 1000);
   const t1 = Date.now();
   const smokeResult = await smokeRun;
+  clearInterval(crashTimer);
   timings["post.smoke-remaining-wait"] = round1((Date.now() - t1) / 1000);
   for (const line of `${smokeResult.out}\n${smokeResult.err}`.trim().split("\n"))
     note(`smoke ${line}`);
@@ -329,6 +353,12 @@ export async function postActivation(cfg, a, names, ctx, stableSec, result, timi
         .slice(0, 2)
         .join(" | ")
         .trim() || `smoke exit ${smokeResult.code}`;
+  }
+  // Last look after every other check, so a crash in the final second is not missed either.
+  lookForCrash();
+  if (ctx.crashed) {
+    out.smokeExit = out.smokeExit || 1;
+    out.error = ctx.crashed;
   }
   return out;
 }

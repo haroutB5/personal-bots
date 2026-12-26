@@ -8,6 +8,7 @@ const LOCAL = [
   "lib/dbcheck.mjs",
   "lib/fixture.mjs",
   "lib/idle.mjs",
+  "lib/restarts.mjs",
   "lib/backup.mjs",
   "lib/seal.mjs",
   "lib/gateScope.mjs",

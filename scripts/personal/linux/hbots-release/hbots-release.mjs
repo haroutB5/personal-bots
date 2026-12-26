@@ -40,6 +40,7 @@ import {
   writeManifest,
 } from "./lib/backup.mjs";
 import { compactDatabase, compactDiskPlan, liveDatabaseName } from "./lib/compact.mjs";
+import { watchStart } from "./lib/restarts.mjs";
 import { postActivation, waitAlive } from "./lib/verify.mjs";
 import { liveLine, sendReleaseNotice, updateAppSheet } from "./lib/sheet.mjs";
 
@@ -242,6 +243,8 @@ async function main() {
     try {
       setCurrent(cfg, a.rollback);
       markUpdateRestart(cfg, note);
+      // A crash loop can have used up the unit's start limit, which would refuse this restart too.
+      systemctl(["reset-failed", cfg.unit]);
       const restarted = systemctl(["restart", cfg.unit]);
       result.rollbackExit = restarted.code;
       note(
@@ -249,7 +252,9 @@ async function main() {
       );
       if (restarted.code !== 0)
         throw new Error(`systemctl restart failed: ${restarted.out.slice(0, 200)}`);
-      const state = await waitAlive(cfg, a.rollback, cfg.startTimeoutMs);
+      // One crash is allowed here: there is nothing left to roll back to, and smoke still wants a stable server.
+      const watch = watchStart(cfg, { allowed: 1 });
+      const state = await waitAlive(cfg, a.rollback, cfg.startTimeoutMs, watch);
       if (!state) throw new Error("server did not come back on the rollback release in time");
       const smoke = await runAsync(
         cfg.node,
@@ -656,7 +661,8 @@ async function main() {
       if (restarted.code !== 0)
         throw new Error(`systemctl restart failed: ${restarted.out.slice(0, 300)}`);
     }
-    const state = await waitAlive(cfg, a.release, cfg.startTimeoutMs);
+    const watch = watchStart(cfg);
+    const state = await waitAlive(cfg, a.release, cfg.startTimeoutMs, watch);
     timings.restart = round1((Date.now() - restart0) / 1000);
     if (!state)
       throw new Error(
@@ -688,12 +694,14 @@ async function main() {
       logByte,
       restartExit: result.restartExit,
       skipStartupMarker: false,
+      watch,
     };
     const stable = Number(a["stable-seconds"] ?? cfg.stableSeconds);
     const pa = await step("post.activation (smoke + checks)", () =>
       postActivation(cfg, a, names, vctx, stable, result, timings, note),
     );
     result.smokeExit = pa.smokeExit;
+    result.serverCrashed = vctx.crashed ?? null;
     if (pa.error) result.error = pa.error;
     if (pa.smokeExit !== 0) {
       save();

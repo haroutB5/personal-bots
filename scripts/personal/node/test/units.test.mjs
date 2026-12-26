@@ -89,7 +89,7 @@ const installInTempHome = (args) => {
   return { home, result, calls: read(calls), read };
 };
 
-NodeTest.test("install places the no-swap drop-in for hbots.service", () => {
+NodeTest.test("install places the no-swap and fast-recovery drop-ins for hbots.service", () => {
   const { home, result, calls, read } = installInTempHome(["--no-enable"]);
   try {
     NodeAssert.equal(result.status, 0, result.stderr);
@@ -102,6 +102,11 @@ NodeTest.test("install places the no-swap drop-in for hbots.service", () => {
         "MemorySwapMax=0\n",
     );
     NodeAssert.match(result.stdout, new RegExp(`wrote ${dropIn}`));
+    const recovery = NodePath.join(
+      home,
+      ".config/systemd/user/hbots.service.d/80-fast-recovery.conf",
+    );
+    NodeAssert.match(read(recovery), /^LimitCORE=0:infinity\nRestartSec=5$/m);
     NodeAssert.equal(
       read(NodePath.join(home, ".config/systemd/user/hbots.service.d/20-runtime-path.conf")),
       null,
