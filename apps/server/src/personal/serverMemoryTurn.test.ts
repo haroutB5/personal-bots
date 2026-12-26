@@ -174,7 +174,7 @@ async function startServer() {
     };
 
     /** Sends one owner message and waits for its run to end. */
-    const send = async (threadId: string, text: string) => {
+    const send = async (threadId: string, text: string, expected = "completed") => {
       await call("orchestration.dispatchCommand", {
         type: "message.dispatch",
         commandId: NodeCrypto.randomUUID(),
@@ -199,7 +199,7 @@ async function startServer() {
         const runs: Array<{ status: string }> = projection.runs ?? [];
         const ended = ["completed", "failed", "interrupted", "cancelled"];
         if (runs.length > 0 && runs.every((run) => ended.includes(run.status))) {
-          expect(runs.at(-1)?.status).toBe("completed");
+          expect(runs.at(-1)?.status).toBe(expected);
           return;
         }
       }
@@ -230,6 +230,16 @@ async function startServer() {
         .findLast((prompt) => prompt.includes(text));
     };
 
+    const write = (sql: string, ...params: Array<string>) => {
+      const database = new NodeSqlite.DatabaseSync(NodePath.join(root, "userdata/statev2.sqlite"));
+      try {
+        database.exec("PRAGMA busy_timeout = 5000");
+        database.prepare(sql).run(...params);
+      } finally {
+        database.close();
+      }
+    };
+
     const query = (sql: string, ...params: Array<string>) => {
       const database = new NodeSqlite.DatabaseSync(NodePath.join(root, "userdata/statev2.sqlite"), {
         readOnly: true,
@@ -241,17 +251,47 @@ async function startServer() {
       }
     };
 
-    const write = (sql: string, ...params: Array<string>) => {
-      const database = new NodeSqlite.DatabaseSync(NodePath.join(root, "userdata/statev2.sqlite"));
-      try {
-        database.exec("PRAGMA busy_timeout = 5000");
-        database.prepare(sql).run(...params);
-      } finally {
-        database.close();
-      }
+    /** Releases the chat's provider session, as two idle minutes do. */
+    const release = async (threadId: string) => {
+      const session = query(
+        `SELECT provider_session_id AS id FROM orchestration_v2_projection_provider_threads
+         WHERE thread_id = ?`,
+        threadId,
+      )[0]!.id as string;
+      await call("orchestration.dispatchCommand", {
+        type: "provider-session.detach",
+        commandId: NodeCrypto.randomUUID(),
+        threadId,
+        providerSessionId: session,
+      });
+      const open = () =>
+        query(
+          `SELECT status FROM orchestration_v2_projection_provider_sessions
+           WHERE provider_session_id = ? AND status NOT IN ('stopped', 'error')`,
+          session,
+        );
+      for (let attempt = 0; attempt < 100 && open().length > 0; attempt++) await sleep(100);
+      expect(open()).toEqual([]);
+    };
+
+    /** Writes the transcript the real CLI keeps, without which a session cannot be resumed. */
+    const keepTranscript = (threadId: string) => {
+      const native = query(
+        `SELECT json_extract(payload_json, '$.nativeThreadRef.nativeId') AS id
+         FROM orchestration_v2_projection_provider_threads WHERE thread_id = ?`,
+        threadId,
+      )[0]!.id as string;
+      const project = NodePath.join(root, "homes/claudeAgent/projects/test");
+      NodeFS.mkdirSync(project, { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(project, `${native}.jsonl`),
+        `${JSON.stringify({ type: "user", message: { role: "user", content: "hello" } })}\n`,
+      );
     };
 
     return {
+      release,
+      keepTranscript,
       write,
       openChat,
       send,
@@ -355,5 +395,28 @@ describe.skipIf(process.platform === "win32")("a bot turn on the running server"
     );
     await server.send(chat, "after-broken-marker");
     expect(server.promptHolding("after-broken-marker")).toContain(RULE);
+  });
+
+  const REMINDER = "saved preferences listed earlier in this chat still apply unchanged";
+
+  it("only reminds a chat whose released session resumes the same thread", async () => {
+    const chat = await server.openChat();
+    await server.send(chat, "before-release-marker");
+    server.keepTranscript(chat);
+    await server.release(chat);
+    await server.send(chat, "after-release-marker");
+    const prompt = server.promptHolding("after-release-marker");
+    expect(prompt).toContain(REMINDER);
+    expect(prompt).not.toContain(RULE);
+  });
+
+  it("sends the list to the new thread when a released one cannot be resumed", async () => {
+    const chat = await server.openChat();
+    await server.send(chat, "before-loss-marker");
+    await server.release(chat);
+    await server.send(chat, "lost-marker");
+    expect(server.promptHolding("lost-marker")).toContain(RULE);
+    await server.send(chat, "after-loss-marker");
+    expect(server.promptHolding("after-loss-marker")).toContain(REMINDER);
   });
 });

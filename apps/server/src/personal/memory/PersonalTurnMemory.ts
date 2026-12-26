@@ -22,7 +22,7 @@ const CONNECT_WAIT = "30 seconds";
 
 export class PersonalTurnMemory extends Context.Service<
   PersonalTurnMemory,
-  Pick<Memory, "contextForThread" | "confirmPreferencesSent"> & {
+  Pick<Memory, "contextForThread" | "confirmPreferencesSent" | "forgetPreferencesSent"> & {
     readonly connect: (memory: Memory) => Effect.Effect<void>;
   }
 >()("t3/personal/memory/PersonalTurnMemory") {}
@@ -37,17 +37,19 @@ export const make = Effect.gen(function* () {
         Effect.die(new Error("Personal memory was never connected to the turn context.")),
     }),
   );
+  const whenConnected = (use: (service: Memory) => Effect.Effect<void>) =>
+    Effect.flatMap(Deferred.isDone(connected), (done) =>
+      done ? Effect.flatMap(memory, use) : Effect.void,
+    );
   return PersonalTurnMemory.of({
     connect: (service) => Deferred.succeed(connected, service).pipe(Effect.asVoid),
     contextForThread: (input) =>
       Effect.flatMap(memory, (service) => service.contextForThread(input)),
-    // Nothing was listed for a turn if memory never answered, so there is nothing to confirm.
-    confirmPreferencesSent: (threadId) =>
-      Effect.flatMap(Deferred.isDone(connected), (done) =>
-        done
-          ? Effect.flatMap(memory, (service) => service.confirmPreferencesSent(threadId))
-          : Effect.void,
-      ),
+    // Nothing was listed for a turn if memory never answered, so there is nothing to record.
+    confirmPreferencesSent: (threadId, nativeThread) =>
+      whenConnected((service) => service.confirmPreferencesSent(threadId, nativeThread)),
+    forgetPreferencesSent: (threadId) =>
+      whenConnected((service) => service.forgetPreferencesSent(threadId)),
   });
 });
 

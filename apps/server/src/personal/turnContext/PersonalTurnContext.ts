@@ -64,6 +64,8 @@ export type ActiveSession = {
   readonly provider: ProviderDriverKind;
   readonly providerInstanceId?: ProviderInstanceId | null | undefined;
   readonly createdAt: DateTime.Utc;
+  /** The provider conversation the turn is meant for, when it is known already. */
+  readonly nativeThread?: string | undefined;
 };
 
 export interface PreparedPersonalTurn {
@@ -72,7 +74,12 @@ export interface PreparedPersonalTurn {
   readonly memoryBlock: string | undefined;
   readonly memoryPreferencesBlock: string | undefined;
   readonly callContext: string;
-  readonly onSent: (delivery: "full" | "reduced" | "none" | undefined) => Effect.Effect<void>;
+  readonly onSent: (
+    delivery: "full" | "reduced" | "none" | undefined,
+    nativeThread?: string | undefined,
+  ) => Effect.Effect<void>;
+  /** The provider dropped the prompt: what it held must be sent again. */
+  readonly onDropped: Effect.Effect<void>;
 }
 
 /** The personal half of a provider session, read once when the session opens. */
@@ -103,6 +110,8 @@ export interface PersonalTurnContextShape {
     readonly driver?: string | undefined;
     readonly freshSession: boolean;
     readonly activeSession: ActiveSession | undefined;
+    /** False when the prompt will go without this context: no memory is looked up. */
+    readonly sendsContext?: boolean | undefined;
   }) => Effect.Effect<PreparedPersonalTurn>;
 }
 
@@ -117,7 +126,7 @@ export const makePersonalTurnContext = (deps: {
   readonly personalMemory: Option.Option<
     Pick<
       PersonalMemoryService.PersonalMemoryService["Service"],
-      "contextForThread" | "confirmPreferencesSent"
+      "contextForThread" | "confirmPreferencesSent" | "forgetPreferencesSent"
     >
   >;
   readonly personalExternalMcp?: Option.Option<
@@ -243,8 +252,15 @@ export const makePersonalTurnContext = (deps: {
           session === undefined
             ? undefined
             : {
-                key: `${session.providerInstanceId ?? session.provider}:${session.createdAt}`,
+                // The native thread holds what was sent across sessions (an idle
+                // release, a resume); without one, only the live session does.
+                key:
+                  session.nativeThread ??
+                  `${session.providerInstanceId ?? session.provider}:${session.createdAt}`,
                 fresh: input.freshSession,
+                ...(session.nativeThread === undefined
+                  ? {}
+                  : { nativeThread: session.nativeThread }),
               },
       });
       const block = context.block?.trim() ?? "";
@@ -290,13 +306,16 @@ export const makePersonalTurnContext = (deps: {
 
   const prepareTurn: PersonalTurnContextShape["prepareTurn"] = (input) =>
     Effect.gen(function* () {
-      const memory = yield* memoryForTurn({
-        threadId: input.threadId,
-        query: input.text,
-        messageId: input.messageId,
-        freshSession: input.freshSession,
-        activeSession: input.activeSession,
-      });
+      const memory =
+        input.sendsContext === false
+          ? undefined
+          : yield* memoryForTurn({
+              threadId: input.threadId,
+              query: input.text,
+              messageId: input.messageId,
+              freshSession: input.freshSession,
+              activeSession: input.activeSession,
+            });
       const callSummaries = yield* deps.voiceCalls
         .summariesForTurn({
           threadId: input.threadId,
@@ -327,7 +346,12 @@ export const makePersonalTurnContext = (deps: {
         memoryBlock: memoryContext,
         memoryPreferencesBlock: memory?.preferencesBlock,
         callContext,
-        onSent: (delivery) =>
+        onDropped: Effect.suspend(() =>
+          Option.isSome(deps.personalMemory)
+            ? deps.personalMemory.value.forgetPreferencesSent(input.threadId)
+            : Effect.void,
+        ),
+        onSent: (delivery, nativeThread) =>
           Effect.gen(function* () {
             if (delivery === "none") return;
             if (packedCallContext.callIds.length > 0) {
@@ -349,7 +373,7 @@ export const makePersonalTurnContext = (deps: {
                 );
             }
             if (Option.isSome(deps.personalMemory)) {
-              yield* deps.personalMemory.value.confirmPreferencesSent(input.threadId);
+              yield* deps.personalMemory.value.confirmPreferencesSent(input.threadId, nativeThread);
             }
           }),
       };

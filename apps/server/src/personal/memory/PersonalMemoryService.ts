@@ -208,11 +208,19 @@ export class PersonalMemoryService extends Context.Service<
       /** The message that starts this turn: left out of the recent turns read for context. */
       readonly messageId?: string | undefined;
       /**
-       * The provider session this turn runs in. Given: the full preference
-       * list is sent once per session and again only when it changed, after
-       * the chat was compacted, or every few turns. Absent: always in full.
+       * What holds what this turn is sent: the provider's own conversation
+       * (`nativeThread`, also the key) or, before there is one, the live
+       * session. Given: the full preference list is sent once to it and again
+       * only when it changed, after the chat was compacted or rolled back, or
+       * every few turns. Absent: always in full.
        */
-      readonly session?: { readonly key: string; readonly fresh: boolean } | undefined;
+      readonly session?:
+        | {
+            readonly key: string;
+            readonly fresh: boolean;
+            readonly nativeThread?: string | undefined;
+          }
+        | undefined;
     }) => Effect.Effect<{
       readonly block: string | null;
       /**
@@ -271,9 +279,15 @@ export class PersonalMemoryService extends Context.Service<
      * thread, with its preferences in front of the prompt: only now does that
      * session count as having the preference list (or one more reminder turn).
      * A send that failed, or that went without the block, leaves the full list
-     * due.
+     * due. `nativeThread` is the conversation the prompt went into: when it is
+     * not the one a reminder was built for, the full list is due again.
      */
-    readonly confirmPreferencesSent: (threadId: ThreadId) => Effect.Effect<void>;
+    readonly confirmPreferencesSent: (
+      threadId: ThreadId,
+      nativeThread?: string | undefined,
+    ) => Effect.Effect<void>;
+    /** The provider dropped a prompt it had taken: the full list is due again. */
+    readonly forgetPreferencesSent: (threadId: ThreadId) => Effect.Effect<void>;
     /** Stores a labelled summary of a completed task (idempotent per task). */
     readonly saveTaskSummary: (task: PersonalTask) => Effect.Effect<void>;
     /** Saves task summaries as tasks complete. */
@@ -314,6 +328,7 @@ export const make = Effect.gen(function* () {
     rulesUsage: retrieval.rulesUsage,
     preferencesForBot: retrieval.preferencesForBot,
     confirmPreferencesSent: retrieval.confirmPreferencesSent,
+    forgetPreferencesSent: retrieval.forgetPreferencesSent,
     saveTaskSummary: persistence.saveTaskSummary,
     start: persistence.start,
   } satisfies PersonalMemoryService["Service"];

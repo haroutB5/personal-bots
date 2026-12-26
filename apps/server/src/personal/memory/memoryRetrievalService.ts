@@ -306,12 +306,34 @@ export const makeMemoryRetrieval = (
 
   const confirmPreferencesSent: PersonalMemoryService["Service"]["confirmPreferencesSent"] = (
     threadId,
+    nativeThread,
   ) =>
     Effect.sync(() => {
       const pending = pendingSent.get(threadId);
       if (pending === undefined) return;
       pendingSent.delete(threadId);
-      sentPreferences.set(threadId, pending);
+      const { nativeThread: meantFor, ...sent } = pending;
+      // A reminder relies on what the conversation already holds. Gone into another one (the
+      // resume fell back), it has no list there.
+      if (sent.turns > 0 && meantFor !== undefined && meantFor !== nativeThread) {
+        sentPreferences.delete(threadId);
+        return;
+      }
+      const sessionKey = nativeThread ?? sent.sessionKey;
+      sentPreferences.set(threadId, { ...sent, sessionKey });
+      // A first turn is built before its conversation exists: its apps move to it too.
+      const sticky = stickyApps.get(threadId);
+      if (sticky?.sessionKey === sent.sessionKey) {
+        stickyApps.set(threadId, { ...sticky, sessionKey });
+      }
+    });
+
+  const forgetPreferencesSent: PersonalMemoryService["Service"]["forgetPreferencesSent"] = (
+    threadId,
+  ) =>
+    Effect.sync(() => {
+      pendingSent.delete(threadId);
+      sentPreferences.delete(threadId);
     });
 
   /** Whether the provider compacted this chat since `sinceIso` (its context may have lost the list). */
@@ -645,9 +667,10 @@ export const makeMemoryRetrieval = (
     input: Parameters<PersonalMemoryService["Service"]["contextForThread"]>[0],
   ) =>
     Effect.gen(function* () {
-      // Whatever an earlier build left unconfirmed is stale from here on, and a
-      // build that fails below must not leave it to be confirmed by this turn.
-      pendingSent.delete(input.threadId);
+      // A build still unconfirmed means its send failed or was stopped, and what reached the
+      // conversation is unknown: the list is due in full. Cleared first, so that a build that
+      // fails below leaves nothing to be confirmed by this turn.
+      if (pendingSent.delete(input.threadId)) sentPreferences.delete(input.threadId);
       const botId = yield* botForThread(input.threadId);
       if (Option.isNone(botId)) return { block: null, memoryIds: [] };
       const scope = { botId: botId.value, projectId: input.projectId };
@@ -817,9 +840,11 @@ export const makeMemoryRetrieval = (
       // Recorded only once the send succeeds (confirmPreferencesSent): a turn
       // that never reached the provider must not mark the list as given.
       if (input.session !== undefined) {
-        pendingSent.set(
-          input.threadId,
-          (repeat || delta) && previous !== undefined
+        pendingSent.set(input.threadId, {
+          ...(input.session.nativeThread === undefined
+            ? {}
+            : { nativeThread: input.session.nativeThread }),
+          ...((repeat || delta) && previous !== undefined
             ? {
                 ...previous,
                 setKey,
@@ -834,8 +859,8 @@ export const makeMemoryRetrieval = (
                 sentAt: nowIso,
                 turns: 0,
                 notes: nextNotes,
-              },
-        );
+              }),
+        });
       } else pendingSent.delete(input.threadId);
 
       const sentPreferenceEntries = repeat || delta ? [] : listed;
@@ -1153,6 +1178,7 @@ export const makeMemoryRetrieval = (
     similar: asRead(similar),
     confirmPreferencesSent,
     contextForThread,
+    forgetPreferencesSent,
     turnContext: asRead(turnContext),
     rulesForApps: asRead(rulesForApps),
     rulesUsage: asRead(rulesUsage),

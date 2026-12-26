@@ -288,7 +288,10 @@ export const makeMemoryCore = () =>
        */
       stickyApps: new Map<string, { readonly sessionKey: string; readonly slugs: Set<string> }>(),
       /** What the last built turn would record, kept until its send succeeds. */
-      pendingSent: new Map<string, SentPreferences>(),
+      pendingSent: new Map<
+        string,
+        SentPreferences & { readonly nativeThread?: string | undefined }
+      >(),
     };
 
     return {

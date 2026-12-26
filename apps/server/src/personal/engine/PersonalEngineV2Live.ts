@@ -958,6 +958,11 @@ const make = Effect.gen(function* () {
       FROM orchestration_v2_projection_turn_items
       WHERE thread_id = ${input.threadId} AND type = 'compaction'
         AND updated_at > ${input.since}
+      UNION ALL
+      SELECT 1 AS "found"
+      FROM orchestration_v2_projection_runs
+      WHERE thread_id = ${input.threadId} AND status = 'rolled_back'
+        AND completed_at > ${input.since}
       LIMIT 1
     `.pipe(
       Effect.map((rows) => rows.length > 0),

@@ -44,6 +44,7 @@ const turnContext = (input: {
       memoryPreferencesBlock: undefined,
       callContext: "",
       onSent: input.onSent ?? (() => Effect.void),
+      onDropped: Effect.void,
     }),
 });
 
@@ -178,7 +179,7 @@ describe("ProviderLaunchHooks", () => {
       expect(turn.rewrite(other)).toBe(other);
       expect(turn.context).toBe("MEMORY");
       expect(turn.carriesContext).toBe(true);
-      yield* turn.onSent;
+      yield* turn.onSent(undefined);
       expect(sent).toEqual(["sent"]);
     }),
   );
@@ -212,7 +213,7 @@ describe("ProviderLaunchHooks", () => {
         projectionStore: noRecords,
       });
       const turn = yield* hooks.prepareTurn(turnInput());
-      yield* turn.onSent;
+      yield* turn.onSent(undefined);
       expect(turn.carriesContext).toBe(false);
     }),
   );

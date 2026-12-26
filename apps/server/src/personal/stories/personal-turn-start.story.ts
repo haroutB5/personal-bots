@@ -32,6 +32,7 @@ const personalTurnContext: PersonalTurnContextShape = {
       memoryPreferencesBlock: undefined,
       callContext: "",
       onSent: () => Effect.void,
+      onDropped: Effect.void,
     }),
 };
 

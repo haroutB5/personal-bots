@@ -81,7 +81,10 @@ import {
 } from "./BackgroundCompaction.ts";
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
-import { ProviderLaunchHooks } from "../personal/providerHooks/ProviderLaunchHooks.ts";
+import {
+  nativeThreadKey,
+  ProviderLaunchHooks,
+} from "../personal/providerHooks/ProviderLaunchHooks.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
 import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
@@ -1901,18 +1904,29 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const launchTurn = yield* launchHooks.prepareTurn({
-        threadId: projection.thread.id,
-        runId: run.id,
-        message,
-        freshContext: run.freshContext === true,
-        // The broken native thread is replaced inside a session that may still be live.
-        lostNativeThread: brokenNativeThread,
-        session: session.providerSession,
-        maxInputChars: PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-        driver: session.driver,
-      });
       const slashCommand = isSlashCommandMessage(providerMessage);
+      // A native command and a provider's own wake send none of the context built for the turn,
+      // so nothing in it (saved rules, call summaries) is looked up or marked as delivered.
+      const sendsContext =
+        !slashCommand &&
+        !isCompactionCommandMessage(providerMessage) &&
+        !(message.createdBy === "agent" && message.creationSource === "provider");
+      // Built again when the turn moves to another native thread, which holds none of it.
+      const prepareLaunch = (lostNativeThread: boolean) =>
+        launchHooks.prepareTurn({
+          threadId: projection.thread.id,
+          runId: run.id,
+          message,
+          freshContext: run.freshContext === true,
+          // The broken native thread is replaced inside a session that may still be live.
+          lostNativeThread,
+          ...(lostNativeThread ? {} : { nativeThread: nativeThreadKey(providerThread) }),
+          sendsContext,
+          session: session.providerSession,
+          maxInputChars: PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+          driver: session.driver,
+        });
+      let launchTurn = yield* prepareLaunch(brokenNativeThread);
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
@@ -2870,6 +2884,7 @@ export const layer: Layer.Layer<
           effectiveHandoffs = withRecoveryHandoff(handoff);
           resumeFellBack = true;
           recoveryTurnItem = handoffTurnItem;
+          launchTurn = yield* prepareLaunch(true);
           return resumed.success;
         }
         if (resumed._tag === "Success") {
@@ -3020,6 +3035,7 @@ export const layer: Layer.Layer<
         effectiveHandoffs = withRecoveryHandoff(handoff);
         resumeFellBack = true;
         recoveryTurnItem = handoffTurnItem;
+        launchTurn = yield* prepareLaunch(true);
         return replacement;
       });
       const loadedProviderThread = yield* loadProviderThread;
@@ -3514,11 +3530,9 @@ export const layer: Layer.Layer<
           yield* inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
-              // A native command and a provider's own wake send none of the context built above,
-              // so nothing in it (saved rules, call summaries) may be marked as delivered.
-              const providerWake =
-                message.createdBy === "agent" && message.creationSource === "provider";
-              if (!compact && !slashCommand && !providerWake) yield* launchTurn.onSent;
+              if (!compact && sendsContext) {
+                yield* launchTurn.onSent(nativeThreadKey(targetThread));
+              }
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(
@@ -3661,6 +3675,7 @@ export const layer: Layer.Layer<
           if (!recoveryWrite.committed) return undefined;
           resumeFellBack = true;
           effectiveHandoffs = withRecoveryHandoff(handoff);
+          launchTurn = yield* prepareLaunch(true);
           deliveryTarget = {
             providerThread: recoveredThread,
             budget: freshContext.budget,
@@ -3733,9 +3748,9 @@ export const layer: Layer.Layer<
         loadWorktreeHandoffTool: runControls.loadWorktreeHandoffTool,
         loadDroppedInlineHandoffs: () =>
           inlineDeliveryLock.withPermits(1)(
-            Effect.sync(() => {
+            Effect.suspend(() => {
               promptDroppedOnTerminal = true;
-              return inlineDeliveredHandoffs;
+              return Effect.as(launchTurn.onDropped, inlineDeliveredHandoffs);
             }),
           ),
         loadUnsettledWork: runControls.loadUnsettledWork,

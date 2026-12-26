@@ -13,6 +13,7 @@ import {
   type OrchestrationMessageContext,
   PERSONAL_EXTERNAL_MCP_ROUTE_PREFIX,
   type ProviderDriverKind,
+  type ProviderThreadId,
   type ProviderInstanceId,
   type RunId,
   type ThreadId,
@@ -73,6 +74,13 @@ export interface PrepareTurnInput {
   /** The provider thread this turn goes to is a replacement: it holds nothing sent before. */
   readonly lostNativeThread?: boolean;
   /**
+   * The provider's own conversation this turn is meant for ({@link nativeThreadKey}),
+   * as recorded before it is loaded. Absent for a new one.
+   */
+  readonly nativeThread?: string | undefined;
+  /** False for a prompt that carries none of the context built here (a native command, a wake). */
+  readonly sendsContext?: boolean;
+  /**
    * The open session this turn is sent on, not the record from before it: what
    * the turn gives a session (the saved rules) is remembered under this one.
    */
@@ -87,6 +95,18 @@ export interface PrepareTurnInput {
   readonly driver?: ProviderDriverKind | undefined;
 }
 
+/**
+ * The provider's own conversation behind a provider thread: it keeps what
+ * earlier turns put in it, across the processes that serve it.
+ */
+export const nativeThreadKey = (thread: {
+  readonly id: ProviderThreadId;
+  readonly nativeThreadRef: { readonly nativeId?: string | null | undefined } | null;
+}): string | undefined => {
+  const nativeId = thread.nativeThreadRef?.nativeId;
+  return nativeId === null || nativeId === undefined ? undefined : `${thread.id}:${nativeId}`;
+};
+
 export interface PreparedTurnLaunch {
   /** The prompt message with its text rewritten, when it is the message the run answers. */
   readonly rewrite: <M extends { readonly id: MessageId; readonly text: string }>(message: M) => M;
@@ -94,8 +114,13 @@ export interface PreparedTurnLaunch {
   readonly context: string;
   /** True when the prompt carries hook context, so it needs the delivery wrapper. */
   readonly carriesContext: boolean;
-  /** Bookkeeping once the provider took the full prompt. Never fails. */
-  readonly onSent: Effect.Effect<void>;
+  /**
+   * Bookkeeping once the provider took the full prompt, with the conversation it
+   * went into ({@link nativeThreadKey}). Never fails.
+   */
+  readonly onSent: (nativeThread: string | undefined) => Effect.Effect<void>;
+  /** The provider dropped that prompt after all. Never fails. */
+  readonly onDropped: Effect.Effect<void>;
 }
 
 export interface ProviderLaunchHooksShape {
@@ -114,7 +139,8 @@ const noPreparedTurn: PreparedTurnLaunch = {
   rewrite: (message) => message,
   context: "",
   carriesContext: false,
-  onSent: Effect.void,
+  onSent: () => Effect.void,
+  onDropped: Effect.void,
 };
 
 export const noProviderLaunchHooks: ProviderLaunchHooksShape = {
@@ -257,7 +283,9 @@ export const makePersonalProviderLaunchHooks = (deps: {
         context: input.message.context,
         ...(input.driver === undefined ? {} : { driver: input.driver }),
         freshSession: input.freshContext || input.lostNativeThread === true,
+        ...(input.sendsContext === false ? { sendsContext: false } : {}),
         activeSession: {
+          ...(input.nativeThread === undefined ? {} : { nativeThread: input.nativeThread }),
           provider: input.session.driver,
           providerInstanceId: input.session.providerInstanceId,
           createdAt: input.session.createdAt,
@@ -267,6 +295,16 @@ export const makePersonalProviderLaunchHooks = (deps: {
         input.freshContext && isFreshTaskTurn(input.message.context)
           ? yield* taskChatHandoff(input, turn)
           : undefined;
+      const bookkeeping = (effect: Effect.Effect<void>) =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("personal turn delivery bookkeeping failed", {
+              threadId: input.threadId,
+              runId: input.runId,
+              cause,
+            }),
+          ),
+        );
       const extraContext = turn.extraContext ?? "";
       const context = [handoff ?? "", extraContext].filter((part) => part !== "").join("\n\n");
       return {
@@ -280,15 +318,8 @@ export const makePersonalProviderLaunchHooks = (deps: {
         // Personal turn context (memory, call summaries, the task chat tail) is part of the
         // prompt, so it needs the same wrapper as a handoff.
         carriesContext: handoff !== undefined || extraContext.length > 0,
-        onSent: turn.onSent("full").pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("personal turn delivery bookkeeping failed", {
-              threadId: input.threadId,
-              runId: input.runId,
-              cause,
-            }),
-          ),
-        ),
+        onSent: (nativeThread) => bookkeeping(turn.onSent("full", nativeThread)),
+        onDropped: bookkeeping(turn.onDropped),
       } satisfies PreparedTurnLaunch;
     });
 

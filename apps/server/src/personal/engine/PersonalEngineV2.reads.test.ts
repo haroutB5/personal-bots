@@ -453,6 +453,25 @@ describe("PersonalEngineV2 reads", () => {
         });
         expect(compacted).toBe(true);
 
+        // A rollback takes turns, and what they were sent, out of the conversation too.
+        const sql = yield* SqlClient.SqlClient;
+        const lostSince = (since: string) =>
+          engine.compactedSince({ threadId: ThreadId.make("thread-2"), since });
+        expect(yield* lostSince("2026-11-06T09:00:00.000Z")).toBe(false);
+        yield* insertRun({
+          threadId: "thread-2",
+          runId: "run-undone",
+          ordinal: 1,
+          status: "rolled_back",
+          requestedAt: "2026-11-06T09:30:00.000Z",
+        });
+        yield* sql`
+          UPDATE orchestration_v2_projection_runs SET completed_at = '2026-11-06T10:00:00.000Z'
+          WHERE run_id = 'run-undone'
+        `;
+        expect(yield* lostSince("2026-11-06T09:00:00.000Z")).toBe(true);
+        expect(yield* lostSince("2026-11-06T11:00:00.000Z")).toBe(false);
+
         const byId = yield* engine.activitiesByIds({
           threadId: ThreadId.make("thread-1"),
           ids: ["item-1", "missing"],

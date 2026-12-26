@@ -453,7 +453,7 @@ export interface PersonalEngineShape {
     readonly threadId: ThreadId;
     readonly turnId: TurnId;
   }) => Effect.Effect<TurnId | null, PersonalEngineError>;
-  /** Whether the provider compacted this chat after `since`. */
+  /** Whether this chat's context was compacted or rolled back after `since`. */
   readonly compactedSince: (input: {
     readonly threadId: ThreadId;
     readonly since: string;

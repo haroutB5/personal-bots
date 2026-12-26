@@ -443,6 +443,44 @@ it.effect("Fable follow-up (1.60.21): a failed send leaves the full list due on 
   }).pipe(Effect.provide(TestLayer)),
 );
 
+it.effect("a reminder that lands in another native thread leaves the full list due", () =>
+  Effect.gen(function* () {
+    yield* linkThreads;
+    const memory = yield* PersonalMemoryService;
+    yield* savePreference("Reply in short plain sentences.");
+    /** One turn built for `meantFor` whose prompt went into `wentTo`. */
+    const turn = (meantFor: string | undefined, wentTo: string) =>
+      memory
+        .contextForThread({
+          threadId: THREAD_A,
+          query: "hello",
+          record: false,
+          session:
+            meantFor === undefined
+              ? { key: "live-1", fresh: false }
+              : { key: meantFor, fresh: false, nativeThread: meantFor },
+        })
+        .pipe(
+          Effect.tap(() => memory.confirmPreferencesSent(THREAD_A, wentTo)),
+          Effect.map((context) => context.block ?? ""),
+        );
+    const FULL = "Reply in short plain sentences.";
+
+    // A new chat has no native thread yet: what it was sent is filed under the one it got.
+    expect(yield* turn(undefined, "native-1")).toContain(FULL);
+    expect(yield* turn("native-1", "native-1")).not.toContain(FULL);
+    // Built for native-1, delivered to a replacement: that one holds no list.
+    expect(yield* turn("native-1", "native-2")).not.toContain(FULL);
+    expect(yield* turn("native-2", "native-2")).toContain(FULL);
+    // A full list is where it was delivered, whatever the turn was built for.
+    expect(yield* turn("native-3", "native-4")).toContain(FULL);
+    expect(yield* turn("native-4", "native-4")).not.toContain(FULL);
+    // A prompt the provider dropped after taking it was never read.
+    yield* memory.forgetPreferencesSent(THREAD_A);
+    expect(yield* turn("native-4", "native-4")).toContain(FULL);
+  }).pipe(Effect.provide(TestLayer)),
+);
+
 it.effect("a block with preferences and notes also offers the preferences alone", () =>
   Effect.gen(function* () {
     yield* linkThreads;
