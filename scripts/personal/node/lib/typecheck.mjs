@@ -1,4 +1,4 @@
-// Lean typecheck: run a package's tsc in shards so the peak RAM stays low.
+// Lean typecheck: run a package's tsc with one checker so the peak RAM stays bounded.
 //
 // The server program (3,000 files, 3.1M types) peaks at 6.3-6.9 GiB with tsc 7's
 // default 4 checkers. Checked in shards of tsconfig.typecheck-*.json, one at a
@@ -17,15 +17,27 @@ export function findShards(dir) {
     .sort();
 }
 
-// Lean is the default; HBOTS_TYPECHECK=full is the kill switch back to one plain tsc run.
+// Lean is the default: the package's own tsconfig.json as one program, one checker, with
+// incremental state so an unchanged tree checks in seconds. HBOTS_TYPECHECK=shards runs the
+// tsconfig.typecheck-*.json shards one at a time (lower peak RAM, about 5x the CPU: shared
+// sources are checked once per shard). HBOTS_TYPECHECK=full is the old single `tsc --noEmit`.
+export const BUILD_INFO = "tsconfig.typecheck-all.tsbuildinfo";
+
 export function leanSettings(env) {
   const mode = (env.HBOTS_TYPECHECK ?? "lean").trim().toLowerCase();
-  if (mode === "full") return { lean: false, env: {}, args: [] };
-  if (mode !== "lean") throw new Error(`HBOTS_TYPECHECK must be lean or full, got "${mode}"`);
+  if (mode === "full") return { lean: false, sharded: false, env: {}, args: [] };
+  if (mode !== "lean" && mode !== "shards")
+    throw new Error(`HBOTS_TYPECHECK must be lean, shards or full, got "${mode}"`);
   const checkers = (env.HBOTS_TYPECHECK_CHECKERS ?? "1").trim();
   if (!/^[1-9][0-9]?$/.test(checkers)) throw new Error("HBOTS_TYPECHECK_CHECKERS must be 1-99");
-  // A caller's own GOGC wins (Go reads it at start-up).
-  return { lean: true, env: env.GOGC ? {} : { GOGC: "25" }, args: ["--checkers", checkers] };
+  const sharded = mode === "shards";
+  return {
+    lean: true,
+    sharded,
+    // A caller's own GOGC wins (Go reads it at start-up).
+    env: sharded && !env.GOGC ? { GOGC: "25" } : {},
+    args: ["--checkers", checkers],
+  };
 }
 
 // A fresh install hoists the TypeScript apps/marketing ranges on (6.0.3) into
@@ -123,7 +135,8 @@ export function runTypecheck({
     const r = NodeChildProcess.spawnSync(tsc, ["--noEmit"], { cwd, stdio: "inherit" });
     return r.status ?? 1;
   }
-  const shards = findShards(cwd);
+  const shards = settings.sharded ? findShards(cwd) : [];
+  const single = shards.length ? [] : ["--incremental", "--tsBuildInfoFile", BUILD_INFO];
   const projects = shards.length ? shards : ["tsconfig.json"];
   if (shards.length) {
     const full = listFiles(run, "tsconfig.json");
@@ -152,7 +165,7 @@ export function runTypecheck({
   let exit = 0;
   for (const project of projects) {
     const t0 = Date.now();
-    const r = run(["--noEmit", "--pretty", "false", "-p", project, ...settings.args]);
+    const r = run(["--noEmit", "--pretty", "false", "-p", project, ...settings.args, ...single]);
     for (const block of splitBlocks(`${r.stdout}${r.stderr}`)) {
       if (seen.has(block)) continue;
       seen.add(block);

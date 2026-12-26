@@ -216,6 +216,9 @@ function serverEnv(name, root, schedulersOff) {
     PERSONAL_SEED_MODEL: "claude-sonnet-5-5",
     FAKE_CLAUDE_PID_DIR: NodePath.join(root, "fake-pids"),
     T3CODE_PERSONAL_BROWSER_HEADLESS: "1",
+    // The desktop stop chord is one global key binding. A throwaway server that
+    // arms it also removes it on shutdown, taking the live server's with it.
+    PB_DESKTOP_LINUX_STOP_CHORD: "off",
     T3CODE_AUTO_CONNECT: "false",
     T3CODE_ENVIRONMENT_LABEL: `throwaway ${name}`,
     GROK_HOME: NodePath.join(root, "homes", "grok"),

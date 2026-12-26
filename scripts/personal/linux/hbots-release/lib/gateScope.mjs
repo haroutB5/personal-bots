@@ -35,6 +35,7 @@ import {
   SERVER_GATE_DIRS,
   fsReader,
   gitReader,
+  isServerGateTest,
   selectServerTests,
   selectServerTestsDetailed,
 } from "./serverTestSelect.mjs";
@@ -167,13 +168,15 @@ const E2E_RESILIENCE_INPUTS = [
   "packages/client-runtime/",
   "packages/personal-client/",
   "scripts/personal/e2e/",
+  "scripts/personal/node/e2e-lanes.mjs",
   "scripts/personal/node/e2e-smoke.mjs",
   "scripts/personal/testing/",
 ];
 
 // One row per check. `inputs` and `except` are prefixes, exact paths, or
 // prefixes with one `*` segment. `select` names the selector that fills args.
-// `whole` lists inputs that run the check whole instead of selected.
+// `whole` lists inputs that run the check whole instead of selected; `neverWhole` the
+// ones that never do, whatever WHOLE_TRIGGERS says.
 export const CHECKS = {
   "server-tests": {
     inputs: [
@@ -228,6 +231,7 @@ export const CHECKS = {
       "apps/web/",
       PKGS,
       "scripts/personal/e2e/",
+      "scripts/personal/node/e2e-lanes.mjs",
       "scripts/personal/node/e2e-smoke.mjs",
       "scripts/personal/testing/",
     ],
@@ -252,7 +256,12 @@ export const CHECKS = {
       "scripts/personal/idle-classification-",
       "scripts/personal/dsh-runtime/",
       "scripts/personal/release-runner/",
+      // The planner's own tests plan over the real server tree: a new server test or import
+      // can break them (47f8f7880927 went out with a wrong expected count).
+      "apps/server/",
     ],
+    // A server config or manifest says nothing about these tools: the planner tests are enough.
+    neverWhole: ["apps/server/"],
     select: "releaseTools@1",
   },
 };
@@ -401,6 +410,14 @@ function selectE2e({ changedPaths }) {
 
 const RELEASE_TOOL_GROUPS = [
   {
+    prefix: "apps/server/",
+    tests: [
+      "scripts/personal/linux/hbots-release/tests/gate-scope.test.mjs",
+      "scripts/personal/linux/hbots-release/tests/golden-selection.test.mjs",
+      "scripts/personal/linux/hbots-release/tests/planner-replay.test.mjs",
+    ],
+  },
+  {
     prefix: "scripts/personal/linux/hbots-release/",
     tests: ["scripts/personal/linux/hbots-release/tests"],
   },
@@ -408,6 +425,7 @@ const RELEASE_TOOL_GROUPS = [
     prefix: "scripts/personal/linux/dev-team-tools/",
     tests: [
       "scripts/personal/linux/dev-team-tools/tools.test.mjs",
+      "scripts/personal/linux/dev-team-tools/gate-runner.test.mjs",
       "scripts/personal/linux/dev-team-tools/linux-ports.test.mjs",
     ],
   },
@@ -416,6 +434,7 @@ const RELEASE_TOOL_GROUPS = [
     tests: [
       "scripts/personal/linux/hbots-release/tests",
       "scripts/personal/linux/dev-team-tools/tools.test.mjs",
+      "scripts/personal/linux/dev-team-tools/gate-runner.test.mjs",
       "scripts/personal/linux/dev-team-tools/linux-ports.test.mjs",
     ],
   },
@@ -462,6 +481,8 @@ const NOT_A_READ_NAME = new Set([
   "index.js",
 ]);
 const NOT_A_READ_DIR = new Set([
+  "server",
+  "src",
   "scripts",
   "personal",
   "linux",
@@ -519,9 +540,7 @@ function selectReleaseTools({ reader, changedPaths }) {
 // plan never looks as if it ran a changed test that nothing ran.
 const GATE_TEST_RULES = [
   // server-tests
-  (file) =>
-    SERVER_GATE_DIRS.some((dir) => file.startsWith(`apps/server/${dir}/`)) &&
-    /\.test\.tsx?$/.test(file),
+  (file) => isServerGateTest(file) || SERVER_ALWAYS.some((test) => file === `apps/server/${test}`),
   // web-tests: the unit project, so no .browser.test files
   (file) =>
     !/\.browser\.test\./.test(file) &&
@@ -531,8 +550,11 @@ const GATE_TEST_RULES = [
       file === "apps/web/src/components/chat/providerIconUtils.test.ts"),
   // hbots-mobile: vite.config.ts includes src and scripts .test.ts
   (file) => /^apps\/hbots-mobile\/(?:src|scripts)\/.+\.test\.ts$/.test(file),
-  // personal-client: no vite config, so every test file of the package
-  (file) => file.startsWith("packages/personal-client/") && /\.test\.tsx?$/.test(file),
+  // personal-client: no vite config, so every test file of the package; and beside it the
+  // packages under it, from the repo root
+  (file) =>
+    /^packages\/(?:personal-client|contracts|shared|client-runtime)\//.test(file) &&
+    /\.test\.tsx?$/.test(file),
   (file) => KOTLIN_TEST.test(file),
 ];
 
@@ -637,7 +659,10 @@ export function planChecks(paths, options = {}) {
       };
     if (!row.select)
       return { id, mode: "whole", reason: `${id} inputs changed: ${listed(hits[id])}` };
-    const infra = hits[id].filter((file) => forcesWhole(file) || row.whole?.includes(file));
+    const infra = hits[id].filter(
+      (file) =>
+        (forcesWhole(file) && !matchesAny(file, row.neverWhole ?? [])) || row.whole?.includes(file),
+    );
     if (infra.length)
       return {
         id,

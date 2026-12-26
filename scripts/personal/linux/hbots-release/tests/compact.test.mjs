@@ -1,12 +1,12 @@
 // --compact-db tests: a fixture statev2.sqlite with deleted rows (a freelist) and a message search index,
 // driven through the real runner and a throwaway systemd unit. Nothing here touches the live hbots data.
-import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
 import { makeEnv, sleep } from "./env.mjs";
+import { test } from "./shard.mjs";
 
 const TERMINAL = [
   "live_verified",
@@ -80,6 +80,13 @@ async function waitResult(env, timeoutMs = 180_000) {
     try {
       const j = env.result();
       if (TERMINAL.includes(j.status) && j.mode === "run") {
+        // The backup is checked in the background after "live_verified": under load that can
+        // take longer than the pause below.
+        for (const until = Date.now() + 30_000; Date.now() < until; await sleep(200)) {
+          const r = env.result();
+          if (r.status !== "live_verified" || !r.backupPath || r.backupVerified !== undefined)
+            break;
+        }
         await sleep(600);
         return env.result();
       }
@@ -91,128 +98,117 @@ async function waitResult(env, timeoutMs = 180_000) {
 
 const fileOf = (env, name) => NodePath.join(env.home, "dev", "userdata", name);
 
-NodeTest.test(
-  "--compact-db shrinks the stopped statev2 database, keeps integrity and leaves state.sqlite untouched",
-  async () => {
-    const env = await compactEnv();
+test("--compact-db shrinks the stopped statev2 database, keeps integrity and leaves state.sqlite untouched", async () => {
+  const env = await compactEnv();
+  try {
+    const statev2 = fileOf(env, "statev2.sqlite");
+    const statev1Hash = sha256(fileOf(env, "state.sqlite"));
+    const beforeBytes = NodeFS.statSync(statev2).size;
+    const launched = env.launch(null, ["--compact-db"]);
+    NodeAssert.equal(launched.status, 0, launched.stdout + launched.stderr);
+    const j = await waitResult(env);
+    NodeAssert.equal(j.status, "live_verified", j.error);
+    NodeAssert.equal(j.backupExit, 0);
+    NodeAssert.equal(j.backupVerified, true);
+    NodeAssert.equal(j.compact.flag, true);
+    NodeAssert.equal(j.compact.database, "statev2.sqlite");
+    NodeAssert.equal(j.compact.exit, 0);
+    NodeAssert.equal(j.compact.ok, true);
+    NodeAssert.equal(j.compact.check, "quick_check");
+    NodeAssert.equal(j.compact.checkResult, "ok");
+    NodeAssert.equal(typeof j.compact.seconds, "number");
+    NodeAssert.ok(j.compact.seconds >= 0);
+    NodeAssert.ok(j.compact.beforeBytes >= beforeBytes);
+    NodeAssert.ok(
+      j.compact.afterBytes < j.compact.beforeBytes / 2,
+      `${j.compact.beforeBytes} -> ${j.compact.afterBytes}`,
+    );
+    NodeAssert.equal(NodeFS.statSync(statev2).size, j.compact.afterBytes);
+    NodeAssert.equal(sha256(fileOf(env, "state.sqlite")), statev1Hash, "state.sqlite untouched");
+    NodeAssert.ok(j.timings["backup.stopped-window"] >= j.compact.seconds);
+
+    const db = new NodeSqlite.DatabaseSync(statev2, { readOnly: true });
     try {
-      const statev2 = fileOf(env, "statev2.sqlite");
-      const statev1Hash = sha256(fileOf(env, "state.sqlite"));
-      const beforeBytes = NodeFS.statSync(statev2).size;
-      const launched = env.launch(null, ["--compact-db"]);
-      NodeAssert.equal(launched.status, 0, launched.stdout + launched.stderr);
-      const j = await waitResult(env);
-      NodeAssert.equal(j.status, "live_verified", j.error);
-      NodeAssert.equal(j.backupExit, 0);
-      NodeAssert.equal(j.backupVerified, true);
-      NodeAssert.equal(j.compact.flag, true);
-      NodeAssert.equal(j.compact.database, "statev2.sqlite");
-      NodeAssert.equal(j.compact.exit, 0);
-      NodeAssert.equal(j.compact.ok, true);
-      NodeAssert.equal(j.compact.check, "quick_check");
-      NodeAssert.equal(j.compact.checkResult, "ok");
-      NodeAssert.equal(typeof j.compact.seconds, "number");
-      NodeAssert.ok(j.compact.seconds >= 0);
-      NodeAssert.ok(j.compact.beforeBytes >= beforeBytes);
-      NodeAssert.ok(
-        j.compact.afterBytes < j.compact.beforeBytes / 2,
-        `${j.compact.beforeBytes} -> ${j.compact.afterBytes}`,
-      );
-      NodeAssert.equal(NodeFS.statSync(statev2).size, j.compact.afterBytes);
-      NodeAssert.equal(sha256(fileOf(env, "state.sqlite")), statev1Hash, "state.sqlite untouched");
-      NodeAssert.ok(j.timings["backup.stopped-window"] >= j.compact.seconds);
-
-      const db = new NodeSqlite.DatabaseSync(statev2, { readOnly: true });
-      try {
-        const one = (sql) => Object.values(db.prepare(sql).get())[0];
-        NodeAssert.equal(Number(one("PRAGMA auto_vacuum")), 2);
-        NodeAssert.ok(
-          Number(one("PRAGMA freelist_count")) < Number(one("PRAGMA page_count")) * 0.01,
-        );
-        const verdicts = db
-          .prepare("PRAGMA integrity_check")
-          .all()
-          .map((row) => Object.values(row)[0]);
-        NodeAssert.deepEqual(verdicts, ["ok"]);
-        const hits = db
-          .prepare(
-            "SELECT rowid FROM orchestration_v2_message_search WHERE orchestration_v2_message_search MATCH 'needle' ORDER BY rowid",
-          )
-          .all()
-          .map((row) => Number(row.rowid));
-        NodeAssert.equal(hits.length, 2, "search index holds the assistant and user messages");
-      } finally {
-        db.close();
-      }
+      const one = (sql) => Object.values(db.prepare(sql).get())[0];
+      NodeAssert.equal(Number(one("PRAGMA auto_vacuum")), 2);
+      NodeAssert.ok(Number(one("PRAGMA freelist_count")) < Number(one("PRAGMA page_count")) * 0.01);
+      const verdicts = db
+        .prepare("PRAGMA integrity_check")
+        .all()
+        .map((row) => Object.values(row)[0]);
+      NodeAssert.deepEqual(verdicts, ["ok"]);
+      const hits = db
+        .prepare(
+          "SELECT rowid FROM orchestration_v2_message_search WHERE orchestration_v2_message_search MATCH 'needle' ORDER BY rowid",
+        )
+        .all()
+        .map((row) => Number(row.rowid));
+      NodeAssert.equal(hits.length, 2, "search index holds the assistant and user messages");
     } finally {
-      env.stop();
+      db.close();
     }
-  },
-);
+  } finally {
+    env.stop();
+  }
+});
 
-NodeTest.test(
-  "--compact-db skips with a reason when free disk is below the database plus 2 GB",
-  async () => {
-    const env = await compactEnv();
-    try {
-      env.overrides.HBOTS_RELEASE_TEST_COMPACT_FREE_BYTES = "1024";
-      const statev2 = fileOf(env, "statev2.sqlite");
-      const beforeHash = sha256(statev2);
-      const launched = env.launch(null, ["--compact-db"]);
-      NodeAssert.equal(launched.status, 0, launched.stdout + launched.stderr);
-      const j = await waitResult(env);
-      NodeAssert.equal(j.status, "live_verified", j.error);
-      NodeAssert.equal(j.compact.skipped, true);
-      NodeAssert.match(j.compact.reason, /not enough free disk for VACUUM/);
-      NodeAssert.equal(j.compact.exit, undefined);
-      NodeAssert.equal(j.compact.freeBytes, 1024);
-      NodeAssert.ok(j.compact.neededBytes > j.compact.beforeBytes);
-      NodeAssert.equal(sha256(statev2), beforeHash, "the database was not rewritten");
-      NodeAssert.match(
-        NodeFS.readFileSync(
-          NodePath.join(env.home, "logs", `restart-${env.targetVersion}.log`),
-          "utf8",
-        ),
-        /compact skipped: .*not enough free disk/,
-      );
-    } finally {
-      env.stop();
-    }
-  },
-);
+test("--compact-db skips with a reason when free disk is below the database plus 2 GB", async () => {
+  const env = await compactEnv();
+  try {
+    env.overrides.HBOTS_RELEASE_TEST_COMPACT_FREE_BYTES = "1024";
+    const statev2 = fileOf(env, "statev2.sqlite");
+    const beforeHash = sha256(statev2);
+    const launched = env.launch(null, ["--compact-db"]);
+    NodeAssert.equal(launched.status, 0, launched.stdout + launched.stderr);
+    const j = await waitResult(env);
+    NodeAssert.equal(j.status, "live_verified", j.error);
+    NodeAssert.equal(j.compact.skipped, true);
+    NodeAssert.match(j.compact.reason, /not enough free disk for VACUUM/);
+    NodeAssert.equal(j.compact.exit, undefined);
+    NodeAssert.equal(j.compact.freeBytes, 1024);
+    NodeAssert.ok(j.compact.neededBytes > j.compact.beforeBytes);
+    NodeAssert.equal(sha256(statev2), beforeHash, "the database was not rewritten");
+    NodeAssert.match(
+      NodeFS.readFileSync(
+        NodePath.join(env.home, "logs", `restart-${env.targetVersion}.log`),
+        "utf8",
+      ),
+      /compact skipped: .*not enough free disk/,
+    );
+  } finally {
+    env.stop();
+  }
+});
 
-NodeTest.test(
-  "--compact-db restores the verified backup byte for byte when VACUUM fails, and the release continues",
-  async () => {
-    const env = await compactEnv();
-    try {
-      env.overrides.HBOTS_RELEASE_TEST_COMPACT_FAIL = "after-vacuum";
-      const statev2 = fileOf(env, "statev2.sqlite");
-      const launched = env.launch(null, ["--compact-db"]);
-      NodeAssert.equal(launched.status, 0, launched.stdout + launched.stderr);
-      const j = await waitResult(env);
-      NodeAssert.equal(j.status, "live_verified", j.error);
-      NodeAssert.equal(j.compact.ok, false);
-      NodeAssert.notEqual(j.compact.exit, 0);
-      NodeAssert.match(j.compact.error, /forced compact failure after VACUUM/);
-      NodeAssert.equal(j.compact.restored, true);
-      NodeAssert.equal(j.compact.restoreVerified, true);
-      NodeAssert.equal(j.compact.restoreSha256, j.compact.backupSha256);
-      NodeAssert.equal(sha256(statev2), j.compact.backupSha256);
-      NodeAssert.equal(NodeFS.statSync(statev2).size, j.compact.restoreBytes);
-      NodeAssert.ok(
-        j.compact.afterVacuumBytes < j.compact.beforeBytes,
-        "VACUUM ran before the forced failure",
-      );
-      const backupFile = NodePath.join(j.compact.backupPath, "statev2.sqlite");
-      NodeAssert.equal(sha256(backupFile), j.compact.backupSha256, "the backup copy is unchanged");
-    } finally {
-      env.stop();
-    }
-  },
-);
+test("--compact-db restores the verified backup byte for byte when VACUUM fails, and the release continues", async () => {
+  const env = await compactEnv();
+  try {
+    env.overrides.HBOTS_RELEASE_TEST_COMPACT_FAIL = "after-vacuum";
+    const statev2 = fileOf(env, "statev2.sqlite");
+    const launched = env.launch(null, ["--compact-db"]);
+    NodeAssert.equal(launched.status, 0, launched.stdout + launched.stderr);
+    const j = await waitResult(env);
+    NodeAssert.equal(j.status, "live_verified", j.error);
+    NodeAssert.equal(j.compact.ok, false);
+    NodeAssert.notEqual(j.compact.exit, 0);
+    NodeAssert.match(j.compact.error, /forced compact failure after VACUUM/);
+    NodeAssert.equal(j.compact.restored, true);
+    NodeAssert.equal(j.compact.restoreVerified, true);
+    NodeAssert.equal(j.compact.restoreSha256, j.compact.backupSha256);
+    NodeAssert.equal(sha256(statev2), j.compact.backupSha256);
+    NodeAssert.equal(NodeFS.statSync(statev2).size, j.compact.restoreBytes);
+    NodeAssert.ok(
+      j.compact.afterVacuumBytes < j.compact.beforeBytes,
+      "VACUUM ran before the forced failure",
+    );
+    const backupFile = NodePath.join(j.compact.backupPath, "statev2.sqlite");
+    NodeAssert.equal(sha256(backupFile), j.compact.backupSha256, "the backup copy is unchanged");
+  } finally {
+    env.stop();
+  }
+});
 
-NodeTest.test("without --compact-db nothing runs and the database is not rewritten", async () => {
+test("without --compact-db nothing runs and the database is not rewritten", async () => {
   const env = await compactEnv();
   try {
     const statev2 = fileOf(env, "statev2.sqlite");
@@ -235,7 +231,7 @@ NodeTest.test("without --compact-db nothing runs and the database is not rewritt
   }
 });
 
-NodeTest.test("--dry-run with --compact-db plans the step and the forced backup", async () => {
+test("--dry-run with --compact-db plans the step and the forced backup", async () => {
   const env = await compactEnv();
   try {
     const r = env.runner("--dry-run", ["--compact-db"]);
@@ -254,7 +250,7 @@ NodeTest.test("--dry-run with --compact-db plans the step and the forced backup"
   }
 });
 
-NodeTest.test("the runner-side compact helper never opens a database itself", () => {
+test("the runner-side compact helper never opens a database itself", () => {
   const src = NodeFS.readFileSync(
     NodePath.join(NodePath.dirname(new URL(import.meta.url).pathname), "..", "lib", "compact.mjs"),
     "utf8",
@@ -262,25 +258,22 @@ NodeTest.test("the runner-side compact helper never opens a database itself", ()
   NodeAssert.doesNotMatch(src, /node:sqlite|DatabaseSync|better-sqlite3/);
 });
 
-NodeTest.test(
-  "--compact-db forces the pre-restart backup when the migration level is unchanged",
-  async () => {
-    const env = await compactEnv({ migrateTo: 113 });
-    try {
-      const statev2 = fileOf(env, "statev2.sqlite");
-      const beforeBytes = NodeFS.statSync(statev2).size;
-      const launched = env.launch(null, ["--compact-db"]);
-      NodeAssert.equal(launched.status, 0, launched.stdout + launched.stderr);
-      const j = await waitResult(env);
-      NodeAssert.equal(j.status, "live_verified", j.error);
-      NodeAssert.equal(j.backupSkipped, false);
-      NodeAssert.equal(j.backupExit, 0);
-      NodeAssert.match(j.backupDecision, /--compact-db/);
-      NodeAssert.equal(j.compact.exit, 0);
-      NodeAssert.ok(j.compact.beforeBytes >= beforeBytes);
-      NodeAssert.ok(j.compact.afterBytes < j.compact.beforeBytes);
-    } finally {
-      env.stop();
-    }
-  },
-);
+test("--compact-db forces the pre-restart backup when the migration level is unchanged", async () => {
+  const env = await compactEnv({ migrateTo: 113 });
+  try {
+    const statev2 = fileOf(env, "statev2.sqlite");
+    const beforeBytes = NodeFS.statSync(statev2).size;
+    const launched = env.launch(null, ["--compact-db"]);
+    NodeAssert.equal(launched.status, 0, launched.stdout + launched.stderr);
+    const j = await waitResult(env);
+    NodeAssert.equal(j.status, "live_verified", j.error);
+    NodeAssert.equal(j.backupSkipped, false);
+    NodeAssert.equal(j.backupExit, 0);
+    NodeAssert.match(j.backupDecision, /--compact-db/);
+    NodeAssert.equal(j.compact.exit, 0);
+    NodeAssert.ok(j.compact.beforeBytes >= beforeBytes);
+    NodeAssert.ok(j.compact.afterBytes < j.compact.beforeBytes);
+  } finally {
+    env.stop();
+  }
+});

@@ -1,7 +1,6 @@
 // Fixture tests for the Linux release runner. Run: node --NodeTest.test --NodeTest.test-concurrency=1 tests/
 // Wrapped by the heavy-job lock: bash dev-team/tools/heavy-job.sh --label hbots-release-tests -- node --NodeTest.test ...
 // Each case builds its own throwaway world (tests/env.mjs); nothing touches the live hbots service or data.
-import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -21,6 +20,7 @@ import {
   ROOT,
   spawn,
 } from "./env.mjs";
+import { test } from "./shard.mjs";
 import { prepared } from "./prepare.mjs";
 
 // Child reports and the generated child test live in scratch. Fixtures use the harness defaults
@@ -54,6 +54,13 @@ async function waitResult(env, timeoutMs = 120_000) {
     try {
       const j = env.result();
       if (TERMINAL.includes(j.status) && j.mode === "run") {
+        // The backup is checked in the background after "live_verified": under load that can
+        // take longer than the pause below.
+        for (const until = Date.now() + 30_000; Date.now() < until; await sleep(200)) {
+          const r = env.result();
+          if (r.status !== "live_verified" || !r.backupPath || r.backupVerified !== undefined)
+            break;
+        }
         await sleep(600); // notice and final save
         return env.result();
       }
@@ -99,7 +106,7 @@ async function waitFor(fn, timeoutMs = 60_000) {
   throw new Error("timed out waiting for the fixture");
 }
 
-const CHILD_SCRIPT = NodePath.join(SCRATCH, "fixture-child.mjs");
+const CHILD_SCRIPT = NodePath.join(SCRATCH, `fixture-child-${process.pid}.mjs`);
 const envUrl = (file) => NodeURL.pathToFileURL(NodePath.join(ROOT, file)).href;
 NodeFS.writeFileSync(
   CHILD_SCRIPT,
@@ -148,21 +155,26 @@ function runChild(mode, info) {
   });
 }
 
-const REAPER_SPIN_SCRIPT = NodePath.join(SCRATCH, "fixture-reaper-spin.mjs");
+const REAPER_SPIN_SCRIPT = NodePath.join(SCRATCH, `fixture-reaper-spin-${process.pid}.mjs`);
 NodeFS.writeFileSync(
   REAPER_SPIN_SCRIPT,
   `import * as NodeFS from "node:fs";
 import { reapOrphans } from ${JSON.stringify(envUrl("tests/env.mjs"))};
-const end = Date.now() + Number(process.argv[2]);
+// Spins until its test writes the stop file, however slow the machine is; the limit is only
+// there so that it cannot outlive a test that died.
+const [stopFile, report] = process.argv.slice(2);
+const end = Date.now() + 300_000;
 const removed = [];
-while (Date.now() < end) {
+let looks = 0;
+while (Date.now() < end && !NodeFS.existsSync(stopFile)) {
   for (const p of reapOrphans().removed) removed.push(p);
+  if (++looks === 1) console.log("spinning");
 }
-NodeFS.writeFileSync(process.argv[3], JSON.stringify(removed));
+NodeFS.writeFileSync(report, JSON.stringify({ looks, removed }));
 `,
 );
 
-NodeTest.test("prepare, guards-only and dry-run pass and do not restart the server", async (t) => {
+test("prepare, guards-only and dry-run pass and do not restart the server", async (t) => {
   const env = await prepared(t);
   try {
     const pid = env.serverJson().pid;
@@ -202,116 +214,107 @@ NodeTest.test("prepare, guards-only and dry-run pass and do not restart the serv
   }
 });
 
-NodeTest.test(
-  "dry-run --verify-live checks a release that is already live, read-only",
-  async (t) => {
-    const env = await prepared(t);
-    try {
-      // make the target the live release the way a finished run would have
-      NodeFS.writeFileSync(NodePath.join(env.home, "releases", "current.txt"), `${env.release}\n`);
-      sh("systemctl", ["--user", "restart", env.unit]);
-      await sleep(1500);
-      const pid = env.serverJson().pid;
-      const r = env.runner("--dry-run", ["--verify-live"]);
-      NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
-      NodeAssert.match(r.stdout, /Smoke PASSED|smoke .*PASSED/);
-      NodeAssert.equal(env.serverJson().pid, pid, "verify-live must not restart");
-    } finally {
-      env.stop();
-    }
-  },
-);
+test("dry-run --verify-live checks a release that is already live, read-only", async (t) => {
+  const env = await prepared(t);
+  try {
+    // make the target the live release the way a finished run would have
+    NodeFS.writeFileSync(NodePath.join(env.home, "releases", "current.txt"), `${env.release}\n`);
+    sh("systemctl", ["--user", "restart", env.unit]);
+    await sleep(1500);
+    const pid = env.serverJson().pid;
+    const r = env.runner("--dry-run", ["--verify-live"]);
+    NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
+    NodeAssert.match(r.stdout, /Smoke PASSED|smoke .*PASSED/);
+    NodeAssert.equal(env.serverJson().pid, pid, "verify-live must not restart");
+  } finally {
+    env.stop();
+  }
+});
 
-NodeTest.test(
-  "full cycle through the launcher: ARMED, detached runner survives the restart, result JSON, notice, sheet",
-  async (t) => {
-    const env = await prepared(t);
-    try {
-      const before = env.serverJson().pid;
-      const r = env.launch(null);
-      NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
-      NodeAssert.match(r.stdout, /^ARMED status=/m);
-      const j = await waitResult(env);
-      NodeAssert.equal(j.status, "live_verified", j.error);
-      NodeAssert.equal(j.verifiedAt != null && j.activatedAt != null && j.idleAt != null, true);
-      NodeAssert.equal(j.restartExit, 0);
-      NodeAssert.equal(j.smokeExit, 0);
-      NodeAssert.equal(j.liveVersion, env.targetVersion);
-      NodeAssert.equal(j.backupSkipped, true);
-      NodeAssert.ok(j.timings.armToVerified > 0 && j.timings.restartToVerified > 0);
-      NodeAssert.ok(j.selfStats.peakRssMb > 0 && j.selfStats.cpuSeconds >= 0);
-      NodeAssert.notEqual(env.serverJson().pid, before);
-      NodeAssert.equal(env.serverJson().release, env.release);
-      NodeAssert.equal(
-        NodeFS.readFileSync(NodePath.join(env.home, "releases", "current.txt"), "utf8").trim(),
-        env.release,
-      );
-      NodeAssert.ok(
-        NodeFS.existsSync(NodePath.join(env.home, "dev", "runtime", "desktop-update-restart")),
-        "tunnel marker written",
-      );
-      const notes = env.notices();
-      NodeAssert.equal(notes.length, 1);
-      NodeAssert.equal(notes[0][notes[0].indexOf("--outcome") + 1], "live");
-      NodeAssert.equal(notes[0][notes[0].indexOf("--thread-id") + 1], env.thread);
-      NodeAssert.match(
-        NodeFS.readFileSync(env.sheet, "utf8"),
-        new RegExp(`\\*\\*v${env.targetVersion.replace(/\./g, "\\.")}\\*\\* live since`),
-      );
-      NodeAssert.match(
-        NodeFS.readFileSync(env.history, "utf8"),
-        new RegExp(`\\*\\*v${env.baselineVersion.replace(/\./g, "\\.")}\\*\\*`),
-      );
-      // the heavy-job lock is free again
-      NodeAssert.equal(sh("flock", ["-n", NodePath.join(env.tmp, "heavy.lock"), "true"]).status, 0);
-      // a leftover waiter unit must not remain
-      const units = sh("systemctl", [
-        "--user",
-        "list-units",
-        "--all",
-        "--plain",
-        "--no-legend",
-        `${env.runnerPrefix}-run-*`,
-      ]).stdout.trim();
-      NodeAssert.equal(units, "");
-    } finally {
-      env.stop();
-    }
-  },
-);
+test("full cycle through the launcher: ARMED, detached runner survives the restart, result JSON, notice, sheet", async (t) => {
+  const env = await prepared(t);
+  try {
+    const before = env.serverJson().pid;
+    const r = env.launch(null);
+    NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
+    NodeAssert.match(r.stdout, /^ARMED status=/m);
+    const j = await waitResult(env);
+    NodeAssert.equal(j.status, "live_verified", j.error);
+    NodeAssert.equal(j.verifiedAt != null && j.activatedAt != null && j.idleAt != null, true);
+    NodeAssert.equal(j.restartExit, 0);
+    NodeAssert.equal(j.smokeExit, 0);
+    NodeAssert.equal(j.liveVersion, env.targetVersion);
+    NodeAssert.equal(j.backupSkipped, true);
+    NodeAssert.ok(j.timings.armToVerified > 0 && j.timings.restartToVerified > 0);
+    NodeAssert.ok(j.selfStats.peakRssMb > 0 && j.selfStats.cpuSeconds >= 0);
+    NodeAssert.notEqual(env.serverJson().pid, before);
+    NodeAssert.equal(env.serverJson().release, env.release);
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(env.home, "releases", "current.txt"), "utf8").trim(),
+      env.release,
+    );
+    NodeAssert.ok(
+      NodeFS.existsSync(NodePath.join(env.home, "dev", "runtime", "desktop-update-restart")),
+      "tunnel marker written",
+    );
+    const notes = env.notices();
+    NodeAssert.equal(notes.length, 1);
+    NodeAssert.equal(notes[0][notes[0].indexOf("--outcome") + 1], "live");
+    NodeAssert.equal(notes[0][notes[0].indexOf("--thread-id") + 1], env.thread);
+    NodeAssert.match(
+      NodeFS.readFileSync(env.sheet, "utf8"),
+      new RegExp(`\\*\\*v${env.targetVersion.replace(/\./g, "\\.")}\\*\\* live since`),
+    );
+    NodeAssert.match(
+      NodeFS.readFileSync(env.history, "utf8"),
+      new RegExp(`\\*\\*v${env.baselineVersion.replace(/\./g, "\\.")}\\*\\*`),
+    );
+    // the heavy-job lock is free again
+    NodeAssert.equal(sh("flock", ["-n", NodePath.join(env.tmp, "heavy.lock"), "true"]).status, 0);
+    // a leftover waiter unit must not remain
+    const units = sh("systemctl", [
+      "--user",
+      "list-units",
+      "--all",
+      "--plain",
+      "--no-legend",
+      `${env.runnerPrefix}-run-*`,
+    ]).stdout.trim();
+    NodeAssert.equal(units, "");
+  } finally {
+    env.stop();
+  }
+});
 
-NodeTest.test(
-  "forced smoke failure rolls the binary back, restarts the old release, sends a rolled_back notice",
-  async (t) => {
-    const env = await prepared(t);
-    try {
-      env.flag(`fail-smoke-${env.release}`);
-      const r = env.launch(null);
-      NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
-      const j = await waitResult(env);
-      NodeAssert.equal(j.status, "rolled_back", j.error);
-      NodeAssert.equal(j.rollbackExit, 0);
-      NodeAssert.equal(j.rollbackSmokeExit, 0);
-      NodeAssert.equal(env.serverJson().release, env.rollback);
-      NodeAssert.equal(
-        NodeFS.readFileSync(NodePath.join(env.home, "releases", "current.txt"), "utf8").trim(),
-        env.rollback,
-      );
-      const n = env.notices()[0];
-      NodeAssert.equal(n[n.indexOf("--outcome") + 1], "rolled_back");
-      NodeAssert.equal(n[n.indexOf("--rollback-release") + 1], env.rollback);
-      NodeAssert.match(
-        NodeFS.readFileSync(env.sheet, "utf8"),
-        new RegExp(`\\*\\*v${env.baselineVersion.replace(/\./g, "\\.")}\\*\\*`),
-        "sheet unchanged",
-      );
-    } finally {
-      env.stop();
-    }
-  },
-);
+test("forced smoke failure rolls the binary back, restarts the old release, sends a rolled_back notice", async (t) => {
+  const env = await prepared(t);
+  try {
+    env.flag(`fail-smoke-${env.release}`);
+    const r = env.launch(null);
+    NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
+    const j = await waitResult(env);
+    NodeAssert.equal(j.status, "rolled_back", j.error);
+    NodeAssert.equal(j.rollbackExit, 0);
+    NodeAssert.equal(j.rollbackSmokeExit, 0);
+    NodeAssert.equal(env.serverJson().release, env.rollback);
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(env.home, "releases", "current.txt"), "utf8").trim(),
+      env.rollback,
+    );
+    const n = env.notices()[0];
+    NodeAssert.equal(n[n.indexOf("--outcome") + 1], "rolled_back");
+    NodeAssert.equal(n[n.indexOf("--rollback-release") + 1], env.rollback);
+    NodeAssert.match(
+      NodeFS.readFileSync(env.sheet, "utf8"),
+      new RegExp(`\\*\\*v${env.baselineVersion.replace(/\./g, "\\.")}\\*\\*`),
+      "sheet unchanged",
+    );
+  } finally {
+    env.stop();
+  }
+});
 
-NodeTest.test("a startup error in the log fails the extended checks and rolls back", async (t) => {
+test("a startup error in the log fails the extended checks and rolls back", async (t) => {
   const env = await prepared(t, { target: { badLog: true } });
   try {
     const r = env.launch(null);
@@ -324,7 +327,7 @@ NodeTest.test("a startup error in the log fails the extended checks and rolls ba
   }
 });
 
-NodeTest.test("rollback that also fails its smoke is reported as rollback_failed", async (t) => {
+test("rollback that also fails its smoke is reported as rollback_failed", async (t) => {
   const env = await prepared(t);
   try {
     env.flag(`fail-smoke-${env.release}`);
@@ -339,81 +342,75 @@ NodeTest.test("rollback that also fails its smoke is reported as rollback_failed
   }
 });
 
-NodeTest.test(
-  "idle wait: recent event-log activity delays the restart; no restart while busy",
-  async (t) => {
-    const env = await prepared(t);
-    try {
-      const events = NodePath.join(
-        env.home,
-        "dev",
-        "userdata",
-        "logs",
-        "provider",
-        "events.thread.log",
-      );
-      const pid = env.serverJson().pid;
-      let busy = true;
-      const toucher = (async () => {
-        while (busy) {
-          NodeFS.writeFileSync(events, `${Date.now()}\n`);
-          await sleep(300);
-        }
-      })();
-      const t0 = Date.now();
-      const r = env.launch(null);
-      NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
-      await sleep(6000);
-      NodeAssert.equal(env.serverJson().pid, pid, "still on the old server while events are fresh");
-      NodeAssert.equal(env.result().status, "waiting_for_idle");
-      busy = false;
-      await toucher;
-      const j = await waitResult(env);
-      NodeAssert.equal(j.status, "live_verified", j.error);
-      NodeAssert.ok(
-        j.idleLooks.some((l) => l.busyReason?.includes("events=")),
-        "busy looks are recorded",
-      );
-      NodeAssert.ok(Date.parse(j.activatedAt) - t0 > 6000);
-    } finally {
-      env.stop();
-    }
-  },
-);
+test("idle wait: recent event-log activity delays the restart; no restart while busy", async (t) => {
+  const env = await prepared(t);
+  try {
+    const events = NodePath.join(
+      env.home,
+      "dev",
+      "userdata",
+      "logs",
+      "provider",
+      "events.thread.log",
+    );
+    const pid = env.serverJson().pid;
+    let busy = true;
+    const toucher = (async () => {
+      while (busy) {
+        NodeFS.writeFileSync(events, `${Date.now()}\n`);
+        await sleep(300);
+      }
+    })();
+    const t0 = Date.now();
+    const r = env.launch(null);
+    NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
+    await sleep(6000);
+    NodeAssert.equal(env.serverJson().pid, pid, "still on the old server while events are fresh");
+    NodeAssert.equal(env.result().status, "waiting_for_idle");
+    busy = false;
+    await toucher;
+    const j = await waitResult(env);
+    NodeAssert.equal(j.status, "live_verified", j.error);
+    NodeAssert.ok(
+      j.idleLooks.some((l) => l.busyReason?.includes("events=")),
+      "busy looks are recorded",
+    );
+    NodeAssert.ok(Date.parse(j.activatedAt) - t0 > 6000);
+  } finally {
+    env.stop();
+  }
+});
 
-NodeTest.test(
-  "busy tools: only the server's cgroup counts, never a sibling Chromium scope",
-  async (t) => {
-    const env = await makeEnv();
-    t.after(() => env.stop());
-    const scope = `chromium-fixture-${env.port}`;
-    let scoped;
-    try {
-      // one process inside the unit's cgroup (the server's child), one outside in its own scope
-      env.start({ child: "sleep 301" });
-      scoped = spawn(
-        "systemd-run",
-        ["--user", "--scope", "--quiet", "--collect", `--unit=${scope}`, "--", "sleep", "302"],
-        { stdio: "ignore" },
-      );
-      await sleep(1500);
-      const { loadConfig } = await import("../lib/config.mjs");
-      const { takeLook } = await import("../lib/idle.mjs");
-      const look = takeLook(loadConfig(env.processEnv()), null);
-      NodeAssert.equal(look.serverRunning, true);
-      NodeAssert.match(look.cgDir, new RegExp(env.unit.replaceAll(".", "\\.")));
-      const cmds = look.toolProcs.map((p) => p.cmd).join("\n");
-      NodeAssert.match(cmds, /sleep 301/, "a process in hbots.service's cgroup is hbots work");
-      NodeAssert.doesNotMatch(cmds, /sleep 302/, "a process in its own scope is not hbots work");
-    } finally {
-      scoped?.kill("SIGTERM");
-      sh("systemctl", ["--user", "stop", `${scope}.scope`]);
-      env.stop();
-    }
-  },
-);
+test("busy tools: only the server's cgroup counts, never a sibling Chromium scope", async (t) => {
+  const env = await makeEnv();
+  t.after(() => env.stop());
+  const scope = `chromium-fixture-${env.port}`;
+  let scoped;
+  try {
+    // one process inside the unit's cgroup (the server's child), one outside in its own scope
+    env.start({ child: "sleep 301" });
+    scoped = spawn(
+      "systemd-run",
+      ["--user", "--scope", "--quiet", "--collect", `--unit=${scope}`, "--", "sleep", "302"],
+      { stdio: "ignore" },
+    );
+    await sleep(1500);
+    const { loadConfig } = await import("../lib/config.mjs");
+    const { takeLook } = await import("../lib/idle.mjs");
+    const look = takeLook(loadConfig(env.processEnv()), null);
+    NodeAssert.equal(look.serverRunning, true);
+    NodeAssert.match(look.cgDir, new RegExp(env.unit.replaceAll(".", "\\.")));
+    const cmds = look.toolProcs.map((p) => p.cmd).join("\n");
+    NodeAssert.match(cmds, /sleep 301/, "a process in hbots.service's cgroup is hbots work");
+    NodeAssert.doesNotMatch(cmds, /sleep 302/, "a process in its own scope is not hbots work");
+  } finally {
+    scoped?.kill("SIGTERM");
+    sh("systemctl", ["--user", "stop", `${scope}.scope`]);
+    env.stop();
+  }
+});
 
-NodeTest.test("waiting for idle tells Harout on the desktop and in his chat, once", async (t) => {
+test("waiting for idle tells Harout on the desktop and in his chat, once", async (t) => {
   const env = await makeEnv({ constants: { WAITING_ALERT_MINUTES: "0" } });
   t.after(() => env.stop());
   const bin = NodePath.join(env.tmp, "fakebin");
@@ -457,6 +454,8 @@ NodeTest.test("waiting for idle tells Harout on the desktop and in his chat, onc
     NodeAssert.match(toast, /--app-name=omarchy-action/);
     NodeAssert.match(toast, /hbots 9\.9\.1 release is waiting \(0 min\): /);
     NodeAssert.doesNotMatch(toast, /; .*; .*; /, "the toast names one blocker, not a pid dump");
+    // The runner saves its result after both messages are out.
+    await waitFor(() => env.result()?.waitingAlert);
     const result = env.result();
     NodeAssert.equal(result.waitingAlert.minutes, 0);
     NodeAssert.match(result.waitingAlert.noticeFile, /-waiting-\d+-0\.json$/);
@@ -475,35 +474,29 @@ NodeTest.test("waiting for idle tells Harout on the desktop and in his chat, onc
   }
 });
 
-NodeTest.test(
-  "heavy-job lock: waits while another job holds it, never restarts mid-build",
-  async (t) => {
-    const env = await prepared(t);
-    try {
-      const lock = NodePath.join(env.tmp, "heavy.lock");
-      NodeFS.writeFileSync(lock, "pid=0 label=fixture-build\n");
-      const holder = spawn("flock", ["-n", lock, "sleep", "8"], { stdio: "ignore" }); // a process this NodeTest.test started
-      await sleep(500);
-      const pid = env.serverJson().pid;
-      const t0 = Date.now();
-      env.launch(null);
-      await sleep(5000);
-      NodeAssert.equal(env.serverJson().pid, pid, "no restart while the lock is held");
-      NodeAssert.match(JSON.stringify(env.result().idleLooks ?? []), /heavy-lock/);
-      holder.kill("SIGTERM");
-      const j = await waitResult(env);
-      NodeAssert.equal(j.status, "live_verified", j.error);
-      NodeAssert.ok(
-        Date.parse(j.activatedAt) - t0 > 5000,
-        "activated only after the lock was freed",
-      );
-    } finally {
-      env.stop();
-    }
-  },
-);
+test("heavy-job lock: waits while another job holds it, never restarts mid-build", async (t) => {
+  const env = await prepared(t);
+  try {
+    const lock = NodePath.join(env.tmp, "heavy.lock");
+    NodeFS.writeFileSync(lock, "pid=0 label=fixture-build\n");
+    const holder = spawn("flock", ["-n", lock, "sleep", "8"], { stdio: "ignore" }); // a process this NodeTest.test started
+    await sleep(500);
+    const pid = env.serverJson().pid;
+    const t0 = Date.now();
+    env.launch(null);
+    await sleep(5000);
+    NodeAssert.equal(env.serverJson().pid, pid, "no restart while the lock is held");
+    NodeAssert.match(JSON.stringify(env.result().idleLooks ?? []), /heavy-lock/);
+    holder.kill("SIGTERM");
+    const j = await waitResult(env);
+    NodeAssert.equal(j.status, "live_verified", j.error);
+    NodeAssert.ok(Date.parse(j.activatedAt) - t0 > 5000, "activated only after the lock was freed");
+  } finally {
+    env.stop();
+  }
+});
 
-NodeTest.test("the runner waits for both heavy-job slots", async (t) => {
+test("the runner waits for both heavy-job slots", async (t) => {
   const env = await prepared(t);
   const heavy = NodePath.join(ROOT, "..", "dev-team-tools", "heavy-job.sh");
   const base = NodePath.join(env.tmp, "heavy");
@@ -552,55 +545,48 @@ NodeTest.test("the runner waits for both heavy-job slots", async (t) => {
   NodeAssert.equal(unitLoaded(env.unit), false, "heavy-slot fixture unit stopped");
 });
 
-NodeTest.test(
-  "a fixture stops and is removed after a passing, failing or prepare-failed test",
-  async () => {
-    for (const mode of ["pass", "fail", "prepare-fail"]) {
-      const info = NodePath.join(
-        SCRATCH,
-        `info-${process.pid}-${mode}-${NodeCrypto.randomBytes(3).toString("hex")}.json`,
-      );
-      const r = runChild(mode, info);
-      if (mode === "pass") NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
-      else NodeAssert.notEqual(r.status, 0, `${mode} child must fail`);
+test("a fixture stops and is removed after a passing, failing or prepare-failed test", async () => {
+  for (const mode of ["pass", "fail", "prepare-fail"]) {
+    const info = NodePath.join(
+      SCRATCH,
+      `info-${process.pid}-${mode}-${NodeCrypto.randomBytes(3).toString("hex")}.json`,
+    );
+    const r = runChild(mode, info);
+    if (mode === "pass") NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
+    else NodeAssert.notEqual(r.status, 0, `${mode} child must fail`);
+    NodeAssert.equal(
+      NodeFS.existsSync(info),
+      true,
+      `${mode}: child did not report its fixture\n${r.stdout}${r.stderr}`,
+    );
+    const j = JSON.parse(NodeFS.readFileSync(info, "utf8"));
+    NodeAssert.equal(j.record.schema, 1);
+    NodeAssert.equal(j.record.unit, j.unit);
+    NodeAssert.equal(j.record.dir, j.dir);
+    NodeAssert.equal(j.record.ownerPid, j.ownerPid);
+    NodeAssert.equal(typeof j.record.ownerStart, "string");
+    NodeAssert.equal(NodeFS.existsSync(j.dir), false, `${mode}: fixture dir ${j.dir} removed`);
+    NodeAssert.equal(
+      NodeFS.existsSync(j.unitFile),
+      false,
+      `${mode}: unit file ${j.unitFile} removed`,
+    );
+    NodeAssert.equal(unitLoaded(j.unit), false, `${mode}: unit ${j.unit} stopped`);
+    NodeAssert.equal(await pidGone(j.serverPid), true, `${mode}: server pid ${j.serverPid} gone`);
+    if (mode === "pass") {
+      NodeAssert.match(j.unitText, /RuntimeMaxSec=900/, "unit has a hard runtime ceiling");
+      NodeAssert.doesNotMatch(j.unitText, /CPUAccounting/, "the ignored accounting switch is gone");
       NodeAssert.equal(
-        NodeFS.existsSync(info),
-        true,
-        `${mode}: child did not report its fixture\n${r.stdout}${r.stderr}`,
+        NodePath.dirname(j.unitFile),
+        RUNTIME_UNIT_DIR,
+        "unit file lives in the runtime dir",
       );
-      const j = JSON.parse(NodeFS.readFileSync(info, "utf8"));
-      NodeAssert.equal(j.record.schema, 1);
-      NodeAssert.equal(j.record.unit, j.unit);
-      NodeAssert.equal(j.record.dir, j.dir);
-      NodeAssert.equal(j.record.ownerPid, j.ownerPid);
-      NodeAssert.equal(typeof j.record.ownerStart, "string");
-      NodeAssert.equal(NodeFS.existsSync(j.dir), false, `${mode}: fixture dir ${j.dir} removed`);
-      NodeAssert.equal(
-        NodeFS.existsSync(j.unitFile),
-        false,
-        `${mode}: unit file ${j.unitFile} removed`,
-      );
-      NodeAssert.equal(unitLoaded(j.unit), false, `${mode}: unit ${j.unit} stopped`);
-      NodeAssert.equal(await pidGone(j.serverPid), true, `${mode}: server pid ${j.serverPid} gone`);
-      if (mode === "pass") {
-        NodeAssert.match(j.unitText, /RuntimeMaxSec=900/, "unit has a hard runtime ceiling");
-        NodeAssert.doesNotMatch(
-          j.unitText,
-          /CPUAccounting/,
-          "the ignored accounting switch is gone",
-        );
-        NodeAssert.equal(
-          NodePath.dirname(j.unitFile),
-          RUNTIME_UNIT_DIR,
-          "unit file lives in the runtime dir",
-        );
-      }
-      NodeFS.rmSync(info, { force: true });
     }
-  },
-);
+    NodeFS.rmSync(info, { force: true });
+  }
+});
 
-NodeTest.test("the reaper removes a fixture left by a SIGKILLed test on the next run", async () => {
+test("the reaper removes a fixture left by a SIGKILLed test on the next run", async () => {
   const info = NodePath.join(
     SCRATCH,
     `info-killed-${process.pid}-${NodeCrypto.randomBytes(3).toString("hex")}.json`,
@@ -641,7 +627,7 @@ NodeTest.test("the reaper removes a fixture left by a SIGKILLed test on the next
   }
 });
 
-NodeTest.test("the reaper never touches a fixture whose owner is alive", () => {
+test("the reaper never touches a fixture whose owner is alive", () => {
   const cache = cacheRoot();
   const config = configUnitDir();
   NodeFS.mkdirSync(cache, { recursive: true });
@@ -698,7 +684,7 @@ NodeTest.test("the reaper never touches a fixture whose owner is alive", () => {
   }
 });
 
-NodeTest.test("a dry run lists orphan fixtures and stray unit files and removes nothing", () => {
+test("a dry run lists orphan fixtures and stray unit files and removes nothing", () => {
   const cache = cacheRoot();
   const config = configUnitDir();
   NodeFS.mkdirSync(cache, { recursive: true });
@@ -752,7 +738,7 @@ NodeTest.test("a dry run lists orphan fixtures and stray unit files and removes 
   }
 });
 
-NodeTest.test("a reaper never removes a live fixture that belongs to another cache", () => {
+test("a reaper never removes a live fixture that belongs to another cache", () => {
   const base = NodeFS.mkdtempSync(NodePath.join(SCRATCH, "cross-cache-"));
   const cacheA = NodePath.join(base, "cache-a");
   const cacheB = NodePath.join(base, "cache-b");
@@ -814,7 +800,7 @@ NodeTest.test("a reaper never removes a live fixture that belongs to another cac
   }
 });
 
-NodeTest.test("a record naming another dir's unit is ignored, the dir suffix decides", () => {
+test("a record naming another dir's unit is ignored, the dir suffix decides", () => {
   const cache = cacheRoot();
   const config = configUnitDir();
   NodeFS.mkdirSync(cache, { recursive: true });
@@ -852,26 +838,29 @@ NodeTest.test("a record naming another dir's unit is ignored, the dir suffix dec
   }
 });
 
-NodeTest.test("a spinning reaper never removes a fixture that is still being created", async () => {
+test("a spinning reaper never removes a fixture that is still being created", async (t) => {
   const report = NodePath.join(
     SCRATCH,
     `race-removed-${process.pid}-${NodeCrypto.randomBytes(3).toString("hex")}.json`,
   );
+  const stopFile = `${report}.stop`;
   const childEnv = { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;
-  const spin = spawn(process.execPath, [REAPER_SPIN_SCRIPT, "4000", report], {
+  const spin = spawn(process.execPath, [REAPER_SPIN_SCRIPT, stopFile, report], {
     env: childEnv,
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["ignore", "pipe", "pipe"],
   });
+  t.after(() => spin.kill());
   let stderr = "";
   spin.stderr.on("data", (d) => (stderr += d));
   const exited = new Promise((resolve) => spin.once("exit", resolve));
+  const spinning = new Promise((resolve) => spin.stdout.once("data", () => resolve(true)));
   const created = [];
   const errors = [];
-  const end = Date.now() + 2500;
-  let failure = null;
   try {
-    while (Date.now() < end) {
+    // A fixed number of fixtures while the reaper spins, not as many as fit in a time.
+    NodeAssert.ok(await Promise.race([spinning, exited.then(() => false)]), stderr);
+    for (let index = 0; index < 5; index += 1) {
       let env;
       try {
         env = await makeEnv({ name: "race" });
@@ -882,27 +871,25 @@ NodeTest.test("a spinning reaper never removes a fixture that is still being cre
         if (env) env.stop();
       }
     }
-  } catch (e) {
-    failure = e;
+  } finally {
+    NodeFS.writeFileSync(stopFile, "");
+    await exited;
+    NodeFS.rmSync(stopFile, { force: true });
   }
-  await exited;
-  if (failure) throw failure;
   NodeAssert.deepEqual(errors, [], `makeEnv errors: ${errors.join("; ")}`);
-  NodeAssert.ok(created.length >= 3, `only ${created.length} fixtures made`);
-  if (NodeFS.existsSync(report)) {
-    const removed = JSON.parse(NodeFS.readFileSync(report, "utf8"));
-    NodeAssert.deepEqual(
-      removed.filter((p) => created.includes(p)),
-      [],
-      `the reaper removed in-flight fixtures\n${stderr}`,
-    );
-    NodeFS.rmSync(report, { force: true });
-  } else {
-    NodeAssert.fail(`the spinning reaper did not report\n${stderr}`);
-  }
+  NodeAssert.equal(created.length, 5);
+  NodeAssert.ok(NodeFS.existsSync(report), `the spinning reaper did not report\n${stderr}`);
+  const { looks, removed } = JSON.parse(NodeFS.readFileSync(report, "utf8"));
+  NodeFS.rmSync(report, { force: true });
+  NodeAssert.ok(looks > 1, `the reaper looked ${looks} times while fixtures were made`);
+  NodeAssert.deepEqual(
+    removed.filter((p) => created.includes(p)),
+    [],
+    `the reaper removed in-flight fixtures\n${stderr}`,
+  );
 });
 
-NodeTest.test("importing the harness outside node --test prints no test summary", () => {
+test("importing the harness outside node --test prints no test summary", () => {
   const childEnv = { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;
   const r = sh(
@@ -918,7 +905,7 @@ NodeTest.test("importing the harness outside node --test prints no test summary"
   NodeAssert.doesNotMatch(r.stdout + r.stderr, /tests 0/);
 });
 
-NodeTest.test("the fixture harness refuses to load under Vitest", () => {
+test("the fixture harness refuses to load under Vitest", () => {
   const r = sh(
     process.execPath,
     [
@@ -931,50 +918,46 @@ NodeTest.test("the fixture harness refuses to load under Vitest", () => {
   NodeAssert.match(r.stderr, /node --test, not Vitest/);
 });
 
-NodeTest.test(
-  "big release: stopped-server backup, background check of the copy, retention keeps 3",
-  async (t) => {
-    const env = await prepared(t, { migrateTo: 114 }, (e) => {
-      for (const name of [
-        "20260101-000001",
-        "20260101-000002",
-        "20260101-000003",
-        "20260101-000004",
-      ]) {
-        const d = NodePath.join(e.home, "backups", name);
-        NodeFS.mkdirSync(d, { recursive: true });
-        NodeFS.writeFileSync(NodePath.join(d, "backup.json"), "{}");
-      }
-    });
-    try {
-      const g = env.runner("--guards-only");
-      NodeAssert.equal(g.status, 0, g.stdout + g.stderr);
-      NodeAssert.match(g.stdout, /Fixture backup proof passed/);
-      const r = env.launch(null);
-      NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
-      const j = await waitResult(env);
-      NodeAssert.equal(j.status, "live_verified", j.error);
-      NodeAssert.equal(j.backupExit, 0);
-      NodeAssert.equal(j.backupVerified, true);
-      NodeAssert.equal(j.backupMaxMigration, 113);
-      NodeAssert.ok(j.backupPath && NodeFS.existsSync(NodePath.join(j.backupPath, "state.sqlite")));
-      const manifest = JSON.parse(
-        NodeFS.readFileSync(NodePath.join(j.backupPath, "backup.json"), "utf8"),
-      );
-      NodeAssert.equal(manifest.validation.ic, "ok");
-      NodeAssert.equal(
-        NodeFS.readdirSync(NodePath.join(env.home, "backups")).filter((n) =>
-          /^\d{8}-\d{6}$/.test(n),
-        ).length,
-        3,
-      );
-      NodeAssert.ok(j.timings["backup.stopped-window"] >= 0);
-      NodeAssert.match(NodeFS.readFileSync(env.sheet, "utf8"), /backup .*migration 113 -> 114/);
-    } finally {
-      env.stop();
+test("big release: stopped-server backup, background check of the copy, retention keeps 3", async (t) => {
+  const env = await prepared(t, { migrateTo: 114 }, (e) => {
+    for (const name of [
+      "20260101-000001",
+      "20260101-000002",
+      "20260101-000003",
+      "20260101-000004",
+    ]) {
+      const d = NodePath.join(e.home, "backups", name);
+      NodeFS.mkdirSync(d, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(d, "backup.json"), "{}");
     }
-  },
-);
+  });
+  try {
+    const g = env.runner("--guards-only");
+    NodeAssert.equal(g.status, 0, g.stdout + g.stderr);
+    NodeAssert.match(g.stdout, /Fixture backup proof passed/);
+    const r = env.launch(null);
+    NodeAssert.equal(r.status, 0, r.stdout + r.stderr);
+    const j = await waitResult(env);
+    NodeAssert.equal(j.status, "live_verified", j.error);
+    NodeAssert.equal(j.backupExit, 0);
+    NodeAssert.equal(j.backupVerified, true);
+    NodeAssert.equal(j.backupMaxMigration, 113);
+    NodeAssert.ok(j.backupPath && NodeFS.existsSync(NodePath.join(j.backupPath, "state.sqlite")));
+    const manifest = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(j.backupPath, "backup.json"), "utf8"),
+    );
+    NodeAssert.equal(manifest.validation.ic, "ok");
+    NodeAssert.equal(
+      NodeFS.readdirSync(NodePath.join(env.home, "backups")).filter((n) => /^\d{8}-\d{6}$/.test(n))
+        .length,
+      3,
+    );
+    NodeAssert.ok(j.timings["backup.stopped-window"] >= 0);
+    NodeAssert.match(NodeFS.readFileSync(env.sheet, "utf8"), /backup .*migration 113 -> 114/);
+  } finally {
+    env.stop();
+  }
+});
 
 async function stoppedBackup(databases) {
   const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hbots-release-dbs-"));
@@ -990,50 +973,47 @@ async function stoppedBackup(databases) {
 const sha256 = (file) =>
   NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(file)).digest("hex");
 
-NodeTest.test(
-  "stopped copy of a root with state.sqlite and statev2.sqlite copies and checks both",
-  async () => {
-    const { tmp, cfg, dest } = await stoppedBackup({ "state.sqlite": 113, "statev2.sqlite": 120 });
-    try {
-      const sizes = liveSizes(cfg);
+test("stopped copy of a root with state.sqlite and statev2.sqlite copies and checks both", async () => {
+  const { tmp, cfg, dest } = await stoppedBackup({ "state.sqlite": 113, "statev2.sqlite": 120 });
+  try {
+    const sizes = liveSizes(cfg);
+    NodeAssert.equal(
+      sizes.db,
+      NodeFS.statSync(NodePath.join(cfg.stateDir, "state.sqlite")).size +
+        NodeFS.statSync(NodePath.join(cfg.stateDir, "statev2.sqlite")).size,
+    );
+    const copied = copyStopped(cfg, dest, { allowSlow: true });
+    NodeAssert.deepEqual(
+      copied.map((f) => f.name),
+      ["state.sqlite", "statev2.sqlite"],
+    );
+    writeManifest(dest, {
+      schema: 1,
+      method: "stopped-reflink-copy",
+      files: copied,
+      validation: null,
+    });
+    const check = await verifyBackup(cfg, dest, 120);
+    NodeAssert.equal(check.mig, 120);
+    const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(dest, "backup.json"), "utf8"));
+    NodeAssert.deepEqual(Object.keys(manifest.databases), ["state.sqlite", "statev2.sqlite"]);
+    NodeAssert.equal(manifest.databases["state.sqlite"].mig, 113);
+    NodeAssert.equal(manifest.databases["statev2.sqlite"].mig, 120);
+    for (const name of ["state.sqlite", "statev2.sqlite"]) {
+      NodeAssert.equal(manifest.databases[name].ic, "ok");
+      NodeAssert.equal(manifest.databases[name].sha256, sha256(NodePath.join(dest, name)));
       NodeAssert.equal(
-        sizes.db,
-        NodeFS.statSync(NodePath.join(cfg.stateDir, "state.sqlite")).size +
-          NodeFS.statSync(NodePath.join(cfg.stateDir, "statev2.sqlite")).size,
+        manifest.databases[name].bytes,
+        NodeFS.statSync(NodePath.join(dest, name)).size,
       );
-      const copied = copyStopped(cfg, dest, { allowSlow: true });
-      NodeAssert.deepEqual(
-        copied.map((f) => f.name),
-        ["state.sqlite", "statev2.sqlite"],
-      );
-      writeManifest(dest, {
-        schema: 1,
-        method: "stopped-reflink-copy",
-        files: copied,
-        validation: null,
-      });
-      const check = await verifyBackup(cfg, dest, 120);
-      NodeAssert.equal(check.mig, 120);
-      const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(dest, "backup.json"), "utf8"));
-      NodeAssert.deepEqual(Object.keys(manifest.databases), ["state.sqlite", "statev2.sqlite"]);
-      NodeAssert.equal(manifest.databases["state.sqlite"].mig, 113);
-      NodeAssert.equal(manifest.databases["statev2.sqlite"].mig, 120);
-      for (const name of ["state.sqlite", "statev2.sqlite"]) {
-        NodeAssert.equal(manifest.databases[name].ic, "ok");
-        NodeAssert.equal(manifest.databases[name].sha256, sha256(NodePath.join(dest, name)));
-        NodeAssert.equal(
-          manifest.databases[name].bytes,
-          NodeFS.statSync(NodePath.join(dest, name)).size,
-        );
-      }
-      NodeAssert.equal(manifest.validation.mig, 120);
-    } finally {
-      NodeFS.rmSync(tmp, { recursive: true, force: true });
     }
-  },
-);
+    NodeAssert.equal(manifest.validation.mig, 120);
+  } finally {
+    NodeFS.rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
-NodeTest.test("stopped copy of a root with only state.sqlite checks it as before", async () => {
+test("stopped copy of a root with only state.sqlite checks it as before", async () => {
   const { tmp, cfg, dest } = await stoppedBackup({ "state.sqlite": 113 });
   try {
     const copied = copyStopped(cfg, dest, { allowSlow: true });
@@ -1053,7 +1033,7 @@ NodeTest.test("stopped copy of a root with only state.sqlite checks it as before
   }
 });
 
-NodeTest.test("stopped copy refuses a root with no database", async () => {
+test("stopped copy refuses a root with no database", async () => {
   const { tmp, cfg, dest } = await stoppedBackup({});
   try {
     NodeAssert.throws(() => copyStopped(cfg, dest, { allowSlow: true }), /no database/);
@@ -1062,7 +1042,7 @@ NodeTest.test("stopped copy refuses a root with no database", async () => {
   }
 });
 
-NodeTest.test("migration mismatch between flags and git source is refused", async (t) => {
+test("migration mismatch between flags and git source is refused", async (t) => {
   const env = await prepared(t, { migrateTo: 113 });
   try {
     const r = env.runner("--guards-only", ["--migration-after", "114"]);
@@ -1073,115 +1053,103 @@ NodeTest.test("migration mismatch between flags and git source is refused", asyn
   }
 });
 
-NodeTest.test(
-  "guards refuse: tampered artifact, missing notes, failed evidence, changed helper, wrong baseline, legacy flag in a real run",
-  async (t) => {
-    const env = await prepared(t);
-    try {
-      let r = env.runner("--guards-only", ["--rollback", "c".repeat(12)]);
-      NodeAssert.equal(r.status, 1, "seal made with another rollback");
-      env.flag("notes-fail");
-      r = env.runner("--guards-only");
-      NodeAssert.equal(r.status, 1);
-      NodeAssert.match(r.stdout, /check-release-notes exited 1/);
-      NodeFS.rmSync(NodePath.join(env.home, "flags", "notes-fail"));
-      env.flag("evidence-fail");
-      r = env.runner("--guards-only");
-      NodeAssert.equal(r.status, 1);
-      NodeAssert.match(r.stdout, /check-gate-evidence exited 1/);
-      NodeFS.rmSync(NodePath.join(env.home, "flags", "evidence-fail"));
-      r = env.runner(null, ["--legacy-no-evidence"]);
-      NodeAssert.equal(r.status, 2);
-      NodeAssert.match(r.stderr, /legacy-no-evidence/);
-      // a changed pinned tool
-      NodeFS.appendFileSync(NodePath.join(env.tools, "ops-common.mjs"), "\n// tampered\n");
-      r = env.runner("--guards-only");
-      NodeAssert.equal(r.status, 1);
-      NodeAssert.match(r.stdout, /differs from the pinned hash/);
-      // a changed artifact
-      env.writePins();
-      NodeFS.appendFileSync(
-        NodePath.join(env.home, "releases", env.release, "dist", "bin.mjs"),
-        "\n// changed after sealing\n",
-      );
-      r = env.runner("--guards-only");
-      NodeAssert.equal(r.status, 1);
-      NodeAssert.match(r.stdout, /not the sealed one/);
-      // the live baseline moved
-      NodeFS.writeFileSync(
-        NodePath.join(env.home, "releases", "current.txt"),
-        `${"d".repeat(12)}\n`,
-      );
-      r = env.runner("--dry-run");
-      NodeAssert.equal(r.status, 1);
-    } finally {
-      env.stop();
-    }
-  },
-);
-
-NodeTest.test(
-  "live database is never opened: dbcheck refuses live roots and non-backup folders",
-  () => {
-    const dbcheck = NodePath.join(ROOT, "lib", "dbcheck.mjs");
-    // Any file there will do; the old state.sqlite is gone and the live database is not worth the risk.
-    const live = "/home/harout/.personal-bots/dev/userdata/settings.json";
-    const r = sh(process.execPath, [dbcheck, live]);
+test("guards refuse: tampered artifact, missing notes, failed evidence, changed helper, wrong baseline, legacy flag in a real run", async (t) => {
+  const env = await prepared(t);
+  try {
+    let r = env.runner("--guards-only", ["--rollback", "c".repeat(12)]);
+    NodeAssert.equal(r.status, 1, "seal made with another rollback");
+    env.flag("notes-fail");
+    r = env.runner("--guards-only");
     NodeAssert.equal(r.status, 1);
-    NodeAssert.match(r.stderr, /refusing to open|under a live data root/);
-    const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hbots-dbcheck-"));
-    try {
-      const live = NodePath.join(tmp, "userdata");
-      NodeFS.mkdirSync(live);
-      makeFixtureDb(NodePath.join(live, "statev2.sqlite"), 1);
-      NodeFS.writeFileSync(NodePath.join(live, "backup.json"), "{}");
-      const v2 = sh(process.execPath, [dbcheck, NodePath.join(live, "statev2.sqlite")]);
-      NodeAssert.equal(v2.status, 1);
-      NodeAssert.match(v2.stderr, /under a live data root/);
-    } finally {
-      NodeFS.rmSync(tmp, { recursive: true, force: true });
-    }
-    for (const file of [
-      "idle.mjs",
-      "proc.mjs",
-      "verify.mjs",
-      "guards.mjs",
-      "seal.mjs",
-      "sheet.mjs",
-    ]) {
-      const src = NodeFS.readFileSync(NodePath.join(ROOT, "lib", file), "utf8");
-      NodeAssert.doesNotMatch(
-        src,
-        /node:sqlite|DatabaseSync|better-sqlite3/,
-        `${file} must not open a database`,
-      );
-    }
-  },
-);
+    NodeAssert.match(r.stdout, /check-release-notes exited 1/);
+    NodeFS.rmSync(NodePath.join(env.home, "flags", "notes-fail"));
+    env.flag("evidence-fail");
+    r = env.runner("--guards-only");
+    NodeAssert.equal(r.status, 1);
+    NodeAssert.match(r.stdout, /check-gate-evidence exited 1/);
+    NodeFS.rmSync(NodePath.join(env.home, "flags", "evidence-fail"));
+    r = env.runner(null, ["--legacy-no-evidence"]);
+    NodeAssert.equal(r.status, 2);
+    NodeAssert.match(r.stderr, /legacy-no-evidence/);
+    // a changed pinned tool
+    NodeFS.appendFileSync(NodePath.join(env.tools, "ops-common.mjs"), "\n// tampered\n");
+    r = env.runner("--guards-only");
+    NodeAssert.equal(r.status, 1);
+    NodeAssert.match(r.stdout, /differs from the pinned hash/);
+    // a changed artifact
+    env.writePins();
+    NodeFS.appendFileSync(
+      NodePath.join(env.home, "releases", env.release, "dist", "bin.mjs"),
+      "\n// changed after sealing\n",
+    );
+    r = env.runner("--guards-only");
+    NodeAssert.equal(r.status, 1);
+    NodeAssert.match(r.stdout, /not the sealed one/);
+    // the live baseline moved
+    NodeFS.writeFileSync(NodePath.join(env.home, "releases", "current.txt"), `${"d".repeat(12)}\n`);
+    r = env.runner("--dry-run");
+    NodeAssert.equal(r.status, 1);
+  } finally {
+    env.stop();
+  }
+});
 
-NodeTest.test(
-  "launcher refuses a second waiter, a wrong baseline and a missing seal",
-  async (t) => {
-    const env = await makeEnv();
-    t.after(() => env.stop());
-    try {
-      env.start();
-      env.target();
-      env.writePins();
-      let r = env.launch(null);
-      NodeAssert.equal(r.status, 1);
-      NodeAssert.match(r.stdout, /REFUSED .*No seal/);
-      env.runner("--prepare");
-      r = env.launch(null, ["--rollback", "e".repeat(12)]);
-      NodeAssert.equal(r.status, 1);
-      NodeAssert.match(r.stdout, /REFUSED .*expected the baseline/);
-    } finally {
-      env.stop();
-    }
-  },
-);
+test("live database is never opened: dbcheck refuses live roots and non-backup folders", () => {
+  const dbcheck = NodePath.join(ROOT, "lib", "dbcheck.mjs");
+  // Any file there will do; the old state.sqlite is gone and the live database is not worth the risk.
+  const live = "/home/harout/.personal-bots/dev/userdata/settings.json";
+  const r = sh(process.execPath, [dbcheck, live]);
+  NodeAssert.equal(r.status, 1);
+  NodeAssert.match(r.stderr, /refusing to open|under a live data root/);
+  const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hbots-dbcheck-"));
+  try {
+    const live = NodePath.join(tmp, "userdata");
+    NodeFS.mkdirSync(live);
+    makeFixtureDb(NodePath.join(live, "statev2.sqlite"), 1);
+    NodeFS.writeFileSync(NodePath.join(live, "backup.json"), "{}");
+    const v2 = sh(process.execPath, [dbcheck, NodePath.join(live, "statev2.sqlite")]);
+    NodeAssert.equal(v2.status, 1);
+    NodeAssert.match(v2.stderr, /under a live data root/);
+  } finally {
+    NodeFS.rmSync(tmp, { recursive: true, force: true });
+  }
+  for (const file of [
+    "idle.mjs",
+    "proc.mjs",
+    "verify.mjs",
+    "guards.mjs",
+    "seal.mjs",
+    "sheet.mjs",
+  ]) {
+    const src = NodeFS.readFileSync(NodePath.join(ROOT, "lib", file), "utf8");
+    NodeAssert.doesNotMatch(
+      src,
+      /node:sqlite|DatabaseSync|better-sqlite3/,
+      `${file} must not open a database`,
+    );
+  }
+});
 
-NodeTest.test("the runner sits outside the server's cgroup (survives its restart)", async (t) => {
+test("launcher refuses a second waiter, a wrong baseline and a missing seal", async (t) => {
+  const env = await makeEnv();
+  t.after(() => env.stop());
+  try {
+    env.start();
+    env.target();
+    env.writePins();
+    let r = env.launch(null);
+    NodeAssert.equal(r.status, 1);
+    NodeAssert.match(r.stdout, /REFUSED .*No seal/);
+    env.runner("--prepare");
+    r = env.launch(null, ["--rollback", "e".repeat(12)]);
+    NodeAssert.equal(r.status, 1);
+    NodeAssert.match(r.stdout, /REFUSED .*expected the baseline/);
+  } finally {
+    env.stop();
+  }
+});
+
+test("the runner sits outside the server's cgroup (survives its restart)", async (t) => {
   const env = await prepared(t);
   try {
     env.launch(null);

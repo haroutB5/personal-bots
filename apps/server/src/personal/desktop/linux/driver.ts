@@ -49,6 +49,7 @@ import {
   type SensitiveSite,
 } from "./browserWindows.ts";
 import { LinuxDesktopHelper } from "./helper.ts";
+import { createStopChordHold } from "./stopChord.ts";
 import { isModifierEntry, keysymName } from "./keyMap.ts";
 import {
   activeWindow,
@@ -228,6 +229,7 @@ export class LinuxDesktopDriver implements DesktopDriver {
   private events: NodeNet.Socket | null = null;
   private stopWatch: NodeFS.StatWatcher | null = null;
   private stopFile: string | null = null;
+  private stopHold: ReturnType<typeof createStopChordHold> | null = null;
   private overlayId: number | null = null;
   /** The notification id to replace, so a session never stacks banners. */
   private overlayReplaceId: number | null = null;
@@ -762,6 +764,9 @@ export class LinuxDesktopDriver implements DesktopDriver {
           for (const listener of this.killListeners) listener();
         });
       }
+      // Recorded before the bind, so a server leaving now keeps the key.
+      this.stopHold ??= createStopChordHold(dir);
+      this.stopHold.take();
       // Re-register on every config reload; it is runtime-only, never written
       // to hyprland.conf.
       const lua = `hl.bind("${STOP_CHORD}", function() hl.exec_cmd("touch ${file}") end)`;
@@ -1331,7 +1336,8 @@ export class LinuxDesktopDriver implements DesktopDriver {
       NodeFS.unwatchFile(this.stopFile);
       this.stopWatch = null;
     }
-    if (this.options.stopChord !== false) {
+    // Another running server may use the same global bind: the last one removes it.
+    if (this.stopHold?.release() === true) {
       void hyprctl(this.session, ["eval", `hl.unbind("${STOP_CHORD}")`], 3_000).catch(
         () => undefined,
       );

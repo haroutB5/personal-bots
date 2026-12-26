@@ -70,6 +70,10 @@ function fixture(extraEnv) {
   NodeFS.mkdirSync(NodePath.join(root, "e2e"));
   NodeFS.mkdirSync(NodePath.join(root, "tmp"));
   NodeFS.copyFileSync(SMOKE, NodePath.join(root, "node", "e2e-smoke.mjs"));
+  NodeFS.copyFileSync(
+    NodePath.join(HERE, "..", "e2e-lanes.mjs"),
+    NodePath.join(root, "node", "e2e-lanes.mjs"),
+  );
   NodeFS.writeFileSync(NodePath.join(root, "node", "throwaway.mjs"), FAKE_THROWAWAY);
   NodeFS.writeFileSync(NodePath.join(root, "e2e", "run.mjs"), FAKE_RUNNER);
   const log = NodePath.join(root, "throwaway.log");

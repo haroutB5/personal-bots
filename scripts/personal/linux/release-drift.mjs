@@ -41,8 +41,11 @@ const REQUIRED_TOOLS = [
   "build.sh",
   "check-gate-evidence.mjs",
   "check-release-notes.mjs",
+  "gate-canary.mjs",
   "gate-common.mjs",
   "gate-evidence.mjs",
+  "gate-file-reporter.mjs",
+  "gate-retry.mjs",
   "hbots-async-gates.mjs",
   "hbots-release-finish.sh",
   "hbots-release-livecheck.sh",
@@ -50,6 +53,7 @@ const REQUIRED_TOOLS = [
   "heavy-job.sh",
   "notify-release.mjs",
   "ops-common.mjs",
+  "pre-gate.mjs",
 ];
 export const DROP_INS = {
   "hbots-runtime-path.conf": "hbots.service.d/20-runtime-path.conf",

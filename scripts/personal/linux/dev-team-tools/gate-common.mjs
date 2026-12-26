@@ -31,6 +31,33 @@ export function gateScopeModule(repo) {
     return typeof m?.planChecks==='function'?m:null;
   } catch { return null }
 }
+// Which earlier results still hold is decided by the planner's own rules, so that code
+// lives beside the planner in the repo under test. A tree without it reuses nothing.
+export function resultReuseModule(repo) {
+  try {
+    const req=createRequire(path.join(repo,'package.json'));
+    const m=req(path.join(repo,'scripts/personal/linux/hbots-release/lib/resultReuse.mjs'));
+    return typeof m?.findReusable==='function'?m:null;
+  } catch { return null }
+}
+// Beside the heavy-job locks, so a test run with its own HEAVY_JOB_BASE has its own store.
+export const resultStoreDir=()=>process.env.GATE_RESULTS_DIR||path.join(path.dirname(process.env.HEAVY_JOB_BASE||'/home/harout/.personal-bots/run/omarchy-heavy'),'gate-results');
+export function reusedProblems(e,v) {
+  if(!(e.gates??[]).some(g=>g.reused?.length||g.commands?.some(c=>c.reusedFrom))) return [];
+  const m=resultReuseModule(v.repo);
+  if(!m) return ['the evidence reuses results, but this tree has no code to check them'];
+  try { return m.reuseProblems({evidence:e,repo:v.repo,sha:e.sha,dir:resultStoreDir()}) }
+  catch(err) { return [`cannot check the reused results: ${err.message}`] }
+}
+// A gate that passed only on a retry, or that the kernel spoiled, says so in full.
+export function attemptProblems(g) {
+  const problems=[],flaky=g.flaky??[],commands=g.commands??[];
+  if(flaky.some(f=>!f.file||!f.firstLog||!f.retryLog)||flaky.length>3) problems.push(`${g.id}: a retried test without both logs, or more than 3`);
+  if(commands.some(c=>c.firstExit)&&!flaky.length) problems.push(`${g.id}: a failed command reads as passed with no retry named`);
+  if(commands.some(c=>c.reusedFrom)&&!g.reused?.length) problems.push(`${g.id}: a reused command with no record named`);
+  if(g.suspect?.some(x=>x.final)) problems.push(`${g.id}: the kernel reported memory or disk errors during every attempt`);
+  return problems;
+}
 export function liveReleaseSha(releasesDir) {
   try { return fs.readFileSync(path.join(releasesDir,'current.txt'),'utf8').trim() } catch { return '' }
 }
@@ -171,7 +198,9 @@ export function validate(e,v) {
   for(const g of gates) {
     check(['skip','whole','selected',...(e.tier==='blocking'?['deferred']:[])].includes(g.mode),`Gate ${g.id} has no plan mode`);
     check(gatePass(g,{skipAllowed}),`Gate failed: ${g.id}`);
+    errors.push(...attemptProblems(g));
   }
+  errors.push(...reusedProblems(e,v));
   check(e.ok===true,'Evidence says FAIL');
   if(v.commit){
     try {

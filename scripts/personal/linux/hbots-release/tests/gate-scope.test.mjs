@@ -8,12 +8,16 @@ import * as NodeChildProcess from "node:child_process";
 import { CHECKS, classifyPath, commandsFor, planChecks } from "../lib/gateScope.mjs";
 import { fsReader, gitReader } from "../lib/serverTestSelect.mjs";
 import { planEvidenceProblems } from "../lib/seal.mjs";
+import { cachedReader } from "./plannerReplay.mjs";
 
 const ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const REPO = NodePath.resolve(ROOT, "../../../..");
 const SCRATCH = NodePath.join(REPO, ".tmp");
 NodeFS.mkdirSync(SCRATCH, { recursive: true });
 const GATES_JSON = NodePath.join(REPO, "scripts/personal/node/gates-linux.scoped.json");
+
+// The checkout read once, with one import graph, for the plans over the real tree.
+const TREE = cachedReader(fsReader(REPO));
 
 const git = (repo, ...args) => {
   const result = NodeChildProcess.spawnSync("git", ["-C", repo, ...args], {
@@ -144,7 +148,7 @@ NodeTest.test("every tracked path classifies", () => {
 });
 
 NodeTest.test(
-  "the 1.67.20 replay selects 47 server tests, 42 by imports and 5 by a literal mention",
+  "the 1.67.20 replay selects the server tests its changes reach, by import and by name",
   () => {
     const base = "d8a0c8f571267663ea5995d82240699ee6e557d9";
     const head = "a72547da6f6c7ecf7e1ee6a07aa68ac5430370aa";
@@ -156,28 +160,14 @@ NodeTest.test(
     const scope = planChecks(paths, { reader: gitReader(REPO, git(REPO, "rev-parse", "HEAD")) });
     const plan = planOf(scope, "server-tests");
     NodeAssert.equal(plan.mode, "selected");
-    // 28 by the import graph (since 1.67.70 the laptop health tests and the goal keeper's
-    // import PersonalPushService or quietHours, which the 1.67.20 diff changed: 21 before;
-    // since 1.67.72 src/personal/socketFrames.integration.test.ts builds the whole server.ts;
-    // by 1.67.85 PersonalToolRegistrations.test.ts and PersonalBotService.test.ts reach it
-    // through their imports too, neither naming a changed path; since the 1.68.0 upstream
-    // merge the workflow toolkit handlers, the v2 runtime layer and the provider adapter
-    // infrastructure tests do as well; since phase 3 step 2 (1.68.3) the personal-bot MCP
-    // tests moved out of upstream's McpHttpServer.test.ts into
-    // src/personal/__tests__/mcp/McpHttpServer.test.ts, whose imports reach it; since the
-    // 6303 upstream merge (1.68.4) six MCP and orchestration tests build their layers from
-    // testkit/McpToolkitSupport.ts, whose imports reach it too; since src/peer/handoff is a gate
-    // folder (after 1.68.15) ThreadHandoff.test.ts reaches it as well; since 1.68.18 the saved-rules
-    // turn test and the two session prewarm tests do too);
-    // reviewPrompts.ts names scripts/personal/app-version.txt,
-    // so the two claudeCodeReview tests that import it ride along since D5; since N2
-    // two tests that spawn or read a server entry (CodexManagedRuntime, PersonalBrowser)
-    // are reached through the entry's own imports. 063_DropUnusedV1Projections.test.ts
-    // names the release tools' lib folder to read dbcheck.mjs, so it is the fifth
-    // literal mention.
-    NodeAssert.equal(plan.args.length, 47);
+    // Named, not counted: an exact count over today's tree broke with every new test, and
+    // golden-selection.test.mjs already fails when a selection loses one. Reached by imports,
+    // by a server entry a test names (processRunner), or by a path a test reads as text (063).
+    // The upper bound: a small diff must not grow into most of the 750 files.
+    NodeAssert.ok(plan.args.length < 100, `${plan.args.length} tests selected`);
     NodeAssert.ok(plan.args.includes("src/personal/serverMemoryTurn.test.ts"));
     NodeAssert.ok(plan.args.includes("src/peer/handoff/ThreadHandoff.test.ts"));
+    NodeAssert.ok(plan.args.includes("src/processRunner.test.ts"));
     NodeAssert.ok(plan.args.includes("src/orchestration-v2/UsageLimitRecoveryWorker.test.ts"));
     NodeAssert.ok(plan.args.includes("src/personal/__tests__/mcp/McpHttpServer.test.ts"));
     NodeAssert.ok(plan.args.includes("src/personal/PersonalToolRegistrations.test.ts"));
@@ -196,18 +186,18 @@ NodeTest.test(
 // 1.68.15 shipped a new HandoffScratch.test.ts that no gate ran.
 NodeTest.test("a hand-over archive change runs every test that unpacks one", () => {
   const scope = planChecks(["apps/server/src/peer/handoff/HandoffScratch.ts"], {
-    reader: fsReader(REPO),
+    reader: TREE,
   });
   const { args } = planOf(scope, "server-tests");
   for (const name of ["HandoffScratch", "HandoffImport", "ThreadHandoff"])
     NodeAssert.ok(args.includes(`src/peer/handoff/${name}.test.ts`), name);
   const own = "apps/server/src/peer/handoff/HandoffScratch.test.ts";
-  NodeAssert.deepEqual(planChecks([own], { reader: fsReader(REPO) }).notRun, []);
+  NodeAssert.deepEqual(planChecks([own], { reader: TREE }).notRun, []);
 });
 
 NodeTest.test("a version-bump-only diff runs only hbots-mobile", () => {
   const scope = planChecks(["scripts/personal/app-version.txt", "apps/hbots-mobile/package.json"], {
-    reader: fsReader(REPO),
+    reader: TREE,
   });
   NodeAssert.deepEqual(running(scope), ["hbots-mobile"]);
   NodeAssert.equal(planOf(scope, "hbots-mobile").mode, "whole");
@@ -215,7 +205,7 @@ NodeTest.test("a version-bump-only diff runs only hbots-mobile", () => {
 
 NodeTest.test("a release-tools diff runs only release-tools", () => {
   const scope = planChecks(["scripts/personal/linux/hbots-release/lib/gateScope.mjs"], {
-    reader: fsReader(REPO),
+    reader: TREE,
   });
   NodeAssert.deepEqual(running(scope), ["release-tools"]);
   const plan = planOf(scope, "release-tools");
@@ -227,7 +217,7 @@ NodeTest.test("a release-tools diff runs only release-tools", () => {
 
 NodeTest.test("a literal path change selects its reader test", () => {
   const scope = planChecks(["apps/server/scripts/acp-mock-agent.ts"], {
-    reader: fsReader(REPO),
+    reader: TREE,
   });
   const plan = planOf(scope, "server-tests");
   NodeAssert.equal(plan.mode, "selected");
@@ -239,7 +229,7 @@ NodeTest.test("a Kotlin module change selects that module and its dependents", (
     [
       "apps/hbots-mobile/modules/hbots-updater/android/src/main/java/expo/modules/hbotsupdater/UpdateWorker.kt",
     ],
-    { reader: fsReader(REPO) },
+    { reader: TREE },
   );
   const plan = planOf(scope, "hbots-mobile-kotlin");
   NodeAssert.equal(plan.mode, "selected");
@@ -247,17 +237,14 @@ NodeTest.test("a Kotlin module change selects that module and its dependents", (
     ":hbots-notify:testDebugUnitTest",
     ":hbots-updater:testDebugUnitTest",
   ]);
-  const whole = planOf(
-    planChecks(["package.json"], { reader: fsReader(REPO) }),
-    "hbots-mobile-kotlin",
-  );
+  const whole = planOf(planChecks(["package.json"], { reader: TREE }), "hbots-mobile-kotlin");
   NodeAssert.equal(whole.mode, "whole");
   NodeAssert.ok(whole.args.includes(":hbots-camera:testDebugUnitTest"));
   NodeAssert.ok(whole.args.includes(":hbots-pageview:testDebugUnitTest"));
 });
 
 NodeTest.test("an unmapped path stops the plan", () => {
-  const scope = planChecks(["brand-new-area/file.ts"], { reader: fsReader(REPO) });
+  const scope = planChecks(["brand-new-area/file.ts"], { reader: TREE });
   NodeAssert.equal(scope.error, "unmapped");
   NodeAssert.deepEqual(scope.paths, ["brand-new-area/file.ts"]);
 });
@@ -509,7 +496,7 @@ NodeTest.test("a selected server set over 150 files runs every file in some lane
 
 NodeTest.test("a path a gate reads by name still runs the checks of its own area", () => {
   for (const file of ["apps/hbots-mobile/src/pairing.ts", "apps/hbots-mobile/src/dpop.ts"]) {
-    const scope = planChecks([file], { reader: fsReader(REPO) });
+    const scope = planChecks([file], { reader: TREE });
     const ran = running(scope);
     for (const id of ["server-tests", "hbots-mobile", "parity"])
       NodeAssert.ok(ran.includes(id), `${file} must run ${id}, ran ${ran.join(",")}`);
@@ -529,14 +516,14 @@ NodeTest.test("vitest setup and config files run the server tests whole", () => 
     "packages/shared/src/testing/xdgGlobalSetup.ts",
     "packages/contracts/package.json",
   ]) {
-    const plan = planOf(planChecks([file], { reader: fsReader(REPO) }), "server-tests");
+    const plan = planOf(planChecks([file], { reader: TREE }), "server-tests");
     NodeAssert.equal(plan.mode, "whole", file);
     NodeAssert.ok(plan.args.includes("src/personal"), file);
   }
   // an ordinary source file still selects.
   const plan = planOf(
     planChecks(["apps/server/src/personal/push/PersonalPushService.ts"], {
-      reader: fsReader(REPO),
+      reader: TREE,
     }),
     "server-tests",
   );
@@ -544,8 +531,7 @@ NodeTest.test("vitest setup and config files run the server tests whole", () => 
 });
 
 NodeTest.test("a file read by path selects its reader whatever its extension", () => {
-  const select = (file) =>
-    planOf(planChecks([file], { reader: fsReader(REPO) }), "server-tests").args;
+  const select = (file) => planOf(planChecks([file], { reader: TREE }), "server-tests").args;
   NodeAssert.ok(
     select("docs/user/t3-connect-troubleshooting.md").includes(
       "src/cloud/ConnectReachability.test.ts",
@@ -569,7 +555,7 @@ NodeTest.test("a file read by path selects its reader whatever its extension", (
 
 NodeTest.test("a server-only change runs the resilience journeys too", () => {
   const plan = planOf(
-    planChecks(["apps/server/src/persistence/Migrations.ts"], { reader: fsReader(REPO) }),
+    planChecks(["apps/server/src/persistence/Migrations.ts"], { reader: TREE }),
     "e2e",
   );
   NodeAssert.equal(plan.mode, "selected");
@@ -580,7 +566,7 @@ NodeTest.test("a server-only change runs the resilience journeys too", () => {
 
 NodeTest.test("a Kotlin module without unit tests is a stated skip, never an empty run", () => {
   const file = "apps/hbots-mobile/modules/hbots-window/android/src/main/java/x/Foo.kt";
-  const plan = planOf(planChecks([file], { reader: fsReader(REPO) }), "hbots-mobile-kotlin");
+  const plan = planOf(planChecks([file], { reader: TREE }), "hbots-mobile-kotlin");
   NodeAssert.equal(plan.mode, "skip");
   NodeAssert.match(plan.reason, /hbots-window has no unit tests/);
   const defs = JSON.parse(NodeFS.readFileSync(GATES_JSON, "utf8"));
@@ -591,7 +577,7 @@ NodeTest.test("a Kotlin module without unit tests is a stated skip, never an emp
   );
   const updater = planOf(
     planChecks(["apps/hbots-mobile/modules/hbots-updater/android/build.gradle"], {
-      reader: fsReader(REPO),
+      reader: TREE,
     }),
     "hbots-mobile-kotlin",
   );
@@ -639,6 +625,9 @@ NodeTest.test("files the root vite config imports or loads are toolchain", () =>
 
 NodeTest.test("the fs reader and the git reader select the same tests", () => {
   const head = git(REPO, "rev-parse", "HEAD");
+  // A fresh fs reader builds its own graph each time; the one git reader reuses
+  // its graph, so the comparison also covers that reuse.
+  const committed = gitReader(REPO, head);
   for (const file of [
     "apps/hbots-mobile/src/dpop.ts",
     "apps/hbots-mobile/src/pairing.ts",
@@ -647,15 +636,12 @@ NodeTest.test("the fs reader and the git reader select the same tests", () => {
     "apps/server/src/personal/push/PersonalPushService.ts",
   ]) {
     const fromFs = planOf(planChecks([file], { reader: fsReader(REPO) }), "server-tests").args;
-    const fromGit = planOf(
-      planChecks([file], { reader: gitReader(REPO, head) }),
-      "server-tests",
-    ).args;
+    const fromGit = planOf(planChecks([file], { reader: committed }), "server-tests").args;
     NodeAssert.deepEqual(fromFs, fromGit, file);
   }
   // dpop.ts is reached through vi.mock in a server test, so both readers select it
   const dpop = planOf(
-    planChecks(["apps/hbots-mobile/src/dpop.ts"], { reader: fsReader(REPO) }),
+    planChecks(["apps/hbots-mobile/src/dpop.ts"], { reader: TREE }),
     "server-tests",
   ).args;
   NodeAssert.ok(
@@ -695,8 +681,7 @@ NodeTest.test("a changed or added server test runs itself, a deleted one is neve
 });
 
 NodeTest.test("a changed test of the real tree selects itself", () => {
-  const select = (file) =>
-    planOf(planChecks([file], { reader: fsReader(REPO) }), "server-tests").args;
+  const select = (file) => planOf(planChecks([file], { reader: TREE }), "server-tests").args;
   for (const file of [
     "apps/server/src/personal/projects/projectText.test.ts",
     "apps/server/src/mcp/toolkits/bots/projectHandlers.test.ts",
@@ -706,8 +691,7 @@ NodeTest.test("a changed test of the real tree selects itself", () => {
 });
 
 NodeTest.test("a changed test or journey file of any selecting check selects itself", () => {
-  const read = (file) =>
-    planOf(planChecks([file], { reader: fsReader(REPO) }), "hbots-mobile-kotlin");
+  const read = (file) => planOf(planChecks([file], { reader: TREE }), "hbots-mobile-kotlin");
   const kotlin = read(
     "apps/hbots-mobile/modules/hbots-camera/android/src/test/java/expo/modules/hbotscamera/CameraTest.kt",
   );
@@ -719,13 +703,13 @@ NodeTest.test("a changed test or journey file of any selecting check selects its
     "scripts/personal/node/e2e-smoke.mjs",
     "scripts/personal/testing/seed.mjs",
   ]) {
-    const e2e = planOf(planChecks([file], { reader: fsReader(REPO) }), "e2e");
+    const e2e = planOf(planChecks([file], { reader: TREE }), "e2e");
     NodeAssert.equal(e2e.mode, "selected", file);
     NodeAssert.equal(e2e.args.length, 12, file);
   }
   const tools = planOf(
     planChecks(["scripts/personal/linux/hbots-release/tests/idle.test.mjs"], {
-      reader: fsReader(REPO),
+      reader: TREE,
     }),
     "release-tools",
   );
@@ -735,8 +719,7 @@ NodeTest.test("a changed test or journey file of any selecting check selects its
 NodeTest.test(
   "a changed server file read as text or behind a spawned entry selects the reader",
   () => {
-    const select = (file) =>
-      planOf(planChecks([file], { reader: fsReader(REPO) }), "server-tests").args;
+    const select = (file) => planOf(planChecks([file], { reader: TREE }), "server-tests").args;
     // bin.ts imports binMain.ts, and CodexManagedRuntime.test.ts spawns bin.ts
     NodeAssert.ok(
       select("apps/server/src/binMain.ts").includes("src/provider/CodexManagedRuntime.test.ts"),
@@ -979,14 +962,14 @@ NodeTest.test(
 // DocumentText.ts, which names bin.ts as its worker entry, so fewer tests reach it.
 NodeTest.test("N5: a change to bin.ts of the real tree selects 240 or more tests", () => {
   const args = planOf(
-    planChecks(["apps/server/src/bin.ts"], { reader: fsReader(REPO) }),
+    planChecks(["apps/server/src/bin.ts"], { reader: TREE }),
     "server-tests",
   ).args;
   NodeAssert.ok(args.length >= 240, `bin.ts selected ${args.length}`);
   NodeAssert.ok(args.includes("src/provider/CodexManagedRuntime.test.ts"));
 });
 
-NodeTest.test("N8: a 60,000 character run in a test plans in under one second", () => {
+NodeTest.test("N8: a 60,000 character run in a test plans in under one second of CPU", () => {
   withFixture((f) => {
     const src = NodePath.join(f.repo, "apps/server/src/personal/push");
     NodeFS.writeFileSync(
@@ -995,12 +978,13 @@ NodeTest.test("N8: a 60,000 character run in a test plans in under one second", 
     );
     const head = commit(f.repo, "a long run");
     const reader = gitReader(f.repo, head);
-    const started = Date.now();
+    // CPU time, so a busy machine does not count against it; unbounded, the search takes about 2 s.
+    const before = process.cpuUsage();
     const plan = planOf(
       planChecks(["apps/server/src/personal/push/PersonalPushService.ts"], { reader }),
       "server-tests",
     );
-    const took = Date.now() - started;
+    const took = process.cpuUsage(before).user / 1000;
     NodeAssert.ok(plan.args.includes("src/personal/push/blob.test.ts"));
     NodeAssert.ok(took < 1000, `planning took ${took} ms`);
   });
@@ -1030,31 +1014,34 @@ NodeTest.test("N7: vi.doMock, vi.importActual and vi.importMock name a dependenc
 NodeTest.test("B1: a changed test that no gate runs is listed as not run", () => {
   const scope = planChecks(
     [
-      "packages/shared/src/AgentScope.test.ts",
+      "packages/ssh/src/tunnel.test.ts",
       "apps/server/src/auth/EnvironmentAuth.test.ts",
       "apps/web/src/browserHistoryStore.browser.test.ts",
       "scripts/personal/e2e/page-errors.test.mjs",
-      // these four are run by a gate
+      // these seven are run by a gate
       "apps/server/src/personal/projects/projectText.test.ts",
       "apps/web/src/authBootstrap.test.ts",
       "packages/personal-client/src/bots/index.test.ts",
+      "packages/shared/src/AgentScope.test.ts",
+      "packages/contracts/src/server.test.ts",
+      "apps/server/src/testUtils/migrationTemplate.test.ts",
       "scripts/personal/linux/hbots-release/tests/idle.test.mjs",
       // a source file is not a test
       "packages/shared/src/AgentScope.ts",
     ],
-    { reader: fsReader(REPO) },
+    { reader: TREE },
   );
   NodeAssert.deepEqual(scope.notRun, [
-    "packages/shared/src/AgentScope.test.ts",
+    "packages/ssh/src/tunnel.test.ts",
     "apps/server/src/auth/EnvironmentAuth.test.ts",
     "apps/web/src/browserHistoryStore.browser.test.ts",
     "scripts/personal/e2e/page-errors.test.mjs",
   ]);
   // a toolchain change runs every check whole and still names the unrun test
-  const toolchain = planChecks(["package.json", "packages/shared/src/AgentScope.test.ts"], {
-    reader: fsReader(REPO),
+  const toolchain = planChecks(["package.json", "packages/ssh/src/tunnel.test.ts"], {
+    reader: TREE,
   });
-  NodeAssert.deepEqual(toolchain.notRun, ["packages/shared/src/AgentScope.test.ts"]);
+  NodeAssert.deepEqual(toolchain.notRun, ["packages/ssh/src/tunnel.test.ts"]);
 });
 
 NodeTest.test(
@@ -1086,5 +1073,25 @@ NodeTest.test(
       const json = JSON.parse(cli(f.repo, "--base", before, "--head", head, "--json").stdout);
       NodeAssert.deepEqual(json.notRun, [`${dir}/Fresh.test.ts`]);
     });
+  },
+);
+
+NodeTest.test(
+  "a server change runs the planner's own tests, and never every release tool test",
+  () => {
+    const planner = ["gate-scope", "golden-selection", "planner-replay"].map(
+      (name) => `scripts/personal/linux/hbots-release/tests/${name}.test.mjs`,
+    );
+    for (const file of [
+      "apps/server/src/personal/PersonalBotService.ts",
+      "apps/server/src/personal/Brand-new.test.ts",
+      "apps/server/package.json",
+      "apps/server/vite.config.ts",
+    ]) {
+      const plan = planOf(planChecks([file], { reader: TREE }), "release-tools");
+      NodeAssert.equal(plan.mode, "selected", file);
+      for (const test of planner) NodeAssert.ok(plan.args.includes(test), `${file}: ${test}`);
+      NodeAssert.ok(plan.args.length < 12, `${file} selects ${plan.args.length} files`);
+    }
   },
 );

@@ -21,10 +21,10 @@ Pass `scripts/personal/node/gates-linux.scoped.json` as `--gates-json` to the ne
 argument vector after `--`; use `bash -o pipefail -c '...'` for shell syntax.
 `--wait-seconds` defaults to 10800; timeout exits 75. All checkouts share the
 gate `/home/harout/.personal-bots/run/omarchy-heavy.lock` on this single-user
-laptop. A normal job takes that gate SHARED plus one of two EXCLUSIVE slot files
-(`omarchy-heavy-1.lock`, `-2.lock`), so two jobs run at once and the hbots
-server's cap probe sees the gate held either way; the release runner takes the
-gate EXCLUSIVE, so it waits for both jobs. A third job waits for a slot without
+laptop. A normal job takes that gate SHARED plus one of four EXCLUSIVE slot files
+(`omarchy-heavy-1.lock` to `-4.lock`; at most three hold an Android job), so
+four jobs run at once and the hbots server's cap probe sees the gate held either way; the release runner takes the
+gate EXCLUSIVE, so it waits for all of them. A fifth job waits for a slot without
 holding the gate, so it never starves a release. Each slot file carries its own
 holder line (pid, start, label, cwd, slot). Do not unlink the files: a job
 inherits the locked descriptors, preventing overlap even if its wrapper exits.
@@ -72,6 +72,38 @@ support isolated tests. Missing arguments fail immediately, never prompt.
 
 Run `node --test tools.test.mjs` for synthetic Git release, tamper, lock and
 staging-wrapper checks. These tests never touch the live database or server.
+
+## What a gate run does
+
+1. **Pre-gate** (`pre-gate.mjs`, about 40 s): parity, the planner's own tests, the
+   always-run server guards, the changed tests that fit in 20 s, and the machine itself
+   (temp folder, room, Brave, Android SDK). Every failure is listed at once, and with any
+   failure no gate starts. By hand:
+   `heavy-job.sh --label pre-gate -- node pre-gate.mjs --repo-root DIR [--base SHA]`.
+   `GATE_SKIP_PREFLIGHT=1` leaves it out.
+2. **Reuse** (`hbots-release/lib/resultReuse.mjs`): a pass from an earlier commit still holds
+   when the planner would skip that check for the change since then. Server tests are
+   decided per file, every other gate per job. Another command, toolchain, installed
+   packages, environment, kernel or gate tool, an unknown path, a dirty tree, a damaged
+   record or one older than 7 days means it runs. The seal works every claim out again.
+   - `shadow` (the default) looks up, runs everything and compares. `on` skips what holds, and
+     still runs up to 8 of those files as a check. `off` neither reads nor writes.
+   - Set it with `GATE_REUSE`, or with the word in `<store>/mode`. The store is
+     `gate-results` beside the heavy-job locks, or `GATE_RESULTS_DIR`.
+   - A failure where a pass was said to hold writes `<store>/DISABLED`. Reuse is then off
+     until someone has found out why and removed that file.
+   - `GATE_REUSE=shadow` on a full run is the nightly audit: nothing is skipped.
+3. **The gates**, side by side. Each job counts its measured cores and memory:
+   `GATE_CPU_BUDGET`, `GATE_MEM_BUDGET_MB` (14336) and `GATE_SERVER_LANES` (7) are the limits.
+4. **One retry** (`gate-retry.mjs`): at most 3 failed test files run alone once more. A pass
+   then reads FLAKY in the output, the notes, the evidence and `<store>/flakes.jsonl`, with
+   both logs. A second failure is a failure. Guards, ledgers, migrations, auth, typechecks and a
+   test the release itself changed get no second try.
+5. **The kernel log** (`gate-canary.mjs`): a job that ran while the kernel reported bad memory
+   or a bad disk is SUSPECT and runs again, pass or fail. A second time is a failure.
+
+A second run for the same release moves the first run's logs to
+`gate-evidence-logs/earlier-N`. `node --test gate-runner.test.mjs` proves each rule above.
 
 ## Ported Windows tools
 

@@ -12,17 +12,24 @@ import {
   splitBlocks,
 } from "../lib/typecheck.mjs";
 
-NodeTest.test("lean is the default: one checker and GOGC=25", () => {
+NodeTest.test("lean is the default: one program, one checker, Go's own GC pacing", () => {
   NodeAssert.deepEqual(leanSettings({}), {
     lean: true,
-    env: { GOGC: "25" },
+    sharded: false,
+    env: {},
     args: ["--checkers", "1"],
   });
 });
 
+NodeTest.test("HBOTS_TYPECHECK=shards keeps the low-memory shard run", () => {
+  const s = leanSettings({ HBOTS_TYPECHECK: "shards" });
+  NodeAssert.equal(s.sharded, true);
+  NodeAssert.deepEqual(s.env, { GOGC: "25" });
+});
+
 NodeTest.test("HBOTS_TYPECHECK=full is the kill switch back to plain tsc", () => {
   NodeAssert.equal(leanSettings({ HBOTS_TYPECHECK: "full" }).lean, false);
-  NodeAssert.throws(() => leanSettings({ HBOTS_TYPECHECK: "fast" }), /lean or full/);
+  NodeAssert.throws(() => leanSettings({ HBOTS_TYPECHECK: "fast" }), /lean, shards or full/);
 });
 
 NodeTest.test("a caller's GOGC and checker count win", () => {

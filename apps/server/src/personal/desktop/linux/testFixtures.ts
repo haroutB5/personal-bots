@@ -120,6 +120,7 @@ export function makeFakeWorld(workDir: string, binary?: string): FakeWorld {
   *"cursorpos"*) echo "100, 200" ;;
   *"instances -j"*) echo '[]' ;;
   *"version"*) echo '{"version":"0.56.2"}' ;;
+  eval*|*" eval "*) echo "$*" >> "${log}"; echo "ok" ;;
   *) echo "ok" ;;
 esac`,
   );

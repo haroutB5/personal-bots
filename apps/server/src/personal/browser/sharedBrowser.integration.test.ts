@@ -9,6 +9,7 @@ import * as NodeTimersPromises from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { makePlaywrightDriver } from "./driver.ts";
+import { OFFLINE_BRAVE_ARGS } from "./offlineBrave.testkit.ts";
 
 const BRAVE = process.env.HBOTS_TEST_BRAVE;
 
@@ -73,6 +74,7 @@ describe.skipIf(BRAVE === undefined)("shared attach against a throwaway headless
         "--no-first-run",
         "--no-default-browser-check",
         "--password-store=basic",
+        ...OFFLINE_BRAVE_ARGS,
         "about:blank",
       ],
       {

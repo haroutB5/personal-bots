@@ -46,6 +46,7 @@ import * as PersonalEngine from "../engine/PersonalEngine.ts";
 import * as PersonalLoginRepository from "../secrets/PersonalLoginRepository.ts";
 import { type DesktopDriver, DesktopHelperError, WindowsDesktopDriver } from "./DesktopHelper.ts";
 import { createLinuxDesktopDriver } from "./linux/driver.ts";
+import { stopChordEnabled } from "./linux/stopChord.ts";
 import {
   type DesktopClaimant,
   type DesktopHolderState,
@@ -1300,7 +1301,7 @@ export const layer = Layer.effect(
             createLinuxDesktopDriver({
               helperDir: linuxDir,
               tempDir: NodePath.join(linuxDir, "tmp"),
-              stopChord: process.env.PB_DESKTOP_LINUX_STOP_CHORD?.trim() !== "off",
+              stopChord: stopChordEnabled(config.baseDir, process.env),
               // The same sites the shared browser's sensitive-site pause uses:
               // saved logins the user marked sensitive, origins and labels only
               // (the full rows carry sealed passwords the guard never needs).

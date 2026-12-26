@@ -4,7 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn,spawnSync} from 'node:child_process';
-import {options,git,hash,gatePass,validate,gateScopeOf,gateScopeModule,gateDefsOf,treeState,treeChange,resolveCommit} from './gate-common.mjs';
+import {options,git,hash,gatePass,validate,gateScopeOf,gateScopeModule,gateDefsOf,treeState,treeChange,resolveCommit,resultReuseModule,resultStoreDir} from './gate-common.mjs';
+import {kernelProblems} from './gate-canary.mjs';
+import {filePassed,readFileResults,retryPassed,retryPlan,withFileResults} from './gate-retry.mjs';
+import {preGateLines,runPreGate} from './pre-gate.mjs';
 let v;
 try {v=options()} catch(e){console.error(e.message);process.exit(2)}
 const here=path.dirname(fileURLToPath(import.meta.url));
@@ -127,26 +130,31 @@ if(v['dry-run']){
   } catch(e){console.error(`FAIL: ${e.message}`);process.exit(2)}
 }
 const MAIN_LOCK=`${process.env.HEAVY_JOB_BASE||'/home/harout/.personal-bots/run/omarchy-heavy'}.lock`;
-// Gradle and the emulator share two exclusive Android slots (Harout, 29 Nov 2026: "Yes, allow
-// two"; guard 4 was one). The heavy-job android lane takes the same files: slot 1 is
-// `-android.lock`, slot 2 `-android-2.lock`, taken only while MemAvailable is at least
-// HEAVY_JOB_ANDROID_MIN_FREE_GB (default 8). HEAVY_JOB_ANDROID_SLOTS (1-2, default 2) limits them.
+// Gradle and the emulator share the exclusive Android slots of the heavy-job android lane and
+// take the same files: slot 1 is `-android.lock`, slots 2 and 3 `-android-2.lock` and
+// `-android-3.lock`, taken only while MemAvailable is at least HEAVY_JOB_ANDROID_MIN_FREE_GB
+// (default 8). HEAVY_JOB_ANDROID_SLOTS (1-3, default 3, as in heavy-job.sh) limits them.
 const ANDROID_BASE=process.env.HEAVY_JOB_BASE||'/home/harout/.personal-bots/run/omarchy-heavy';
-const ANDROID_LOCK=`${ANDROID_BASE}-android.lock`,ANDROID_LOCK_2=`${ANDROID_BASE}-android-2.lock`;
-// Runs a command holding one Android slot (fd 7, inherited by the command). Polls both slots;
-// gives up with exit 75 after 10800 s. $1,$2 slot files, $3 slot count, $4 min free GB, $5 command.
+const ANDROID_LOCKS=['','-2','-3'].map(n=>`${ANDROID_BASE}-android${n}.lock`);
+// Runs a command holding one Android slot (fd 7, inherited by the command). Polls the slots;
+// gives up with exit 75 after 10800 s. $1 command, $2 min free GB, then one slot file per slot.
 const ANDROID_SLOT_SCRIPT=`
 deadline=$((SECONDS+10800))
 free_gb(){ if [[ \${HEAVY_JOB_MEMFREE_OVERRIDE_GB:-} =~ ^[0-9]+$ ]]; then echo "$HEAVY_JOB_MEMFREE_OVERRIDE_GB"; else awk '/^MemAvailable:/ {print int($2/1048576)}' /proc/meminfo; fi; }
+command=$1 min_free=$2; shift 2
 while :; do
-  exec 7<>"$1"; if flock -n 7; then break; fi; exec 7>&-
-  if [[ $3 -gt 1 ]] && [[ $(free_gb) -ge $4 ]]; then exec 7<>"$2"; if flock -n 7; then break; fi; exec 7>&-; fi
+  first=1
+  for slot in "$@"; do
+    if [[ $first == 0 ]] && [[ $(free_gb) -lt $min_free ]]; then break; fi
+    first=0
+    exec 7<>"$slot"; if flock -n 7; then break 2; fi; exec 7>&-
+  done
   [[ $SECONDS -lt $deadline ]] || exit 75
   sleep 3
 done
-exec bash -o pipefail -c "$5"
+exec bash -o pipefail -c "$command"
 `;
-const androidSlots=()=>{const n=process.env.HEAVY_JOB_ANDROID_SLOTS;return n==='1'?'1':'2'};
+const androidSlots=()=>ANDROID_LOCKS.slice(0,/^[1-3]$/.test(process.env.HEAVY_JOB_ANDROID_SLOTS||'')?Number(process.env.HEAVY_JOB_ANDROID_SLOTS):3);
 const androidMinFree=()=>/^[0-9]+$/.test(process.env.HEAVY_JOB_ANDROID_MIN_FREE_GB||'')?process.env.HEAVY_JOB_ANDROID_MIN_FREE_GB:'8';
 const linkOf=(fd)=>{try{return fs.readlinkSync(`/proc/self/fd/${fd}`)}catch{return null}};
 const holdsGate=()=>linkOf(8)===MAIN_LOCK||linkOf(9)===MAIN_LOCK;
@@ -177,6 +185,9 @@ const ANDROID_SDK='/home/harout/Android/Sdk';
 // inherited GATE_ANDROID_BUILD made each of them start the real arm64 build (1.67.53).
 // Each gate gets its own TMPDIR on /tmp (tmpfs, not on the server tests' deny
 // list, not a git-ignored worktree folder: 1.67.5 and 1.67.19), removed after it.
+// GATE_TEMP_BASE moves it when /tmp is short of room; never to /dev (see pre-gate.mjs).
+const TEMP_BASE=process.env.GATE_TEMP_BASE||'/tmp';
+const gateTemp=()=>fs.mkdtempSync(path.join(TEMP_BASE,'hbots-gate-'));
 const gateEnv=(cwd,tmp)=>{
   const env={};
   for(const [key,value] of Object.entries(process.env)) if(!/^(?:T3CODE_|PERSONAL_|DSH_|PB_SECRET_|GATE_)/.test(key)) env[key]=value;
@@ -202,26 +213,34 @@ const CPU_BUDGET=intEnv('GATE_CPU_BUDGET',Math.max(1,Math.floor(CORES*0.6)),1);
 const MEM_RESERVE_MB=intEnv('GATE_MEM_RESERVE_MB',6144);
 const SWAP_BACKOFF_MB=intEnv('GATE_SWAP_BACKOFF_MB',512);
 const SWAP_WINDOW_MS=30_000;
-const SERVER_LANES=intEnv('GATE_SERVER_LANES',4,1);
+// The memory the running jobs may add up to: the run's own scope is killed at 16 GB.
+const MEM_BUDGET_MB=intEnv('GATE_MEM_BUDGET_MB',14_336,1024);
+const SERVER_LANES=intEnv('GATE_SERVER_LANES',7,1);
 const FAIL_FAST=process.env.GATE_FAIL_FAST==='1';
 // Retry a failed job once: on by default in the async tier, off before the release.
 const RETRY=(process.env.GATE_RETRY??(process.env.GATE_TIER==='async'?'1':'0'))==='1';
-// Rough cost per job, from the 1.67.49 and 1.67.50 runs: vitest without file
-// parallelism is one core; tsc is one core and the most memory; the vitest packages
-// with worker pools take three. Unknown gates count as one core and 1 GB.
+// Cost per job: the cores it keeps busy and its peak memory, measured on the laptop in
+// December 2026 (dev-team/plans/cicd-10x). A vitest pool is held to its cores through
+// VITEST_MAX_WORKERS. `jobs` is matched against the command, first hit wins; an unknown
+// gate counts as one core and 1 GB.
 const COST={
-  'server-tests':{cpu:1,mem:2048},
-  e2e:{cpu:2,mem:2560},
-  'web-tests':{cpu:3,mem:2048},
-  'hbots-mobile':{cpu:3,mem:2048},
+  'server-tests':{cpu:1,mem:1536},
+  // Four throwaway servers with a browser each.
+  e2e:{cpu:4,mem:5120},
+  'web-tests':{cpu:4,mem:4096},
+  'hbots-mobile':{cpu:1,mem:2048,jobs:[[/vp test/,{cpu:4,mem:3072}],[/tsc/,{cpu:1,mem:3072}],[/lint/,{cpu:2,mem:2048}]]},
   'hbots-mobile-kotlin':{cpu:2,mem:3072,android:true},
-  'server-tsc':{cpu:1,mem:3072},
-  'web-tsc':{cpu:1,mem:2048},
-  'personal-client':{cpu:1,mem:1536},
-  'release-tools':{cpu:1,mem:1024},
+  // One incremental program over the whole package: 7 GB at its peak, cold.
+  'server-tsc':{cpu:2,mem:7424},
+  'web-tsc':{cpu:1,mem:4096},
+  'personal-client':{cpu:1,mem:1536,jobs:[[/packages\/contracts/,{cpu:4,mem:4096}],[/vp test/,{cpu:2,mem:1536}]]},
+  'release-tools':{cpu:3,mem:3072},
   parity:{cpu:1,mem:1024},
 };
-const costOf=(id)=>COST[id]??{cpu:1,mem:1024};
+const costOf=(id,commands)=>{
+  const {jobs,...cost}=COST[id]??{cpu:1,mem:1024};
+  return {...cost,...(jobs?.find(([pattern])=>commands.some(c=>pattern.test(c)))?.[1]??{})};
+};
 // Longest single jobs first, so the critical path starts at once; the server-tests
 // chunks fill the gaps; the short whole gates come last.
 const PRIORITY=['e2e','release-tools','hbots-mobile-kotlin','server-tests','web-tests','hbots-mobile','server-tsc','personal-client','web-tsc','parity'];
@@ -240,27 +259,32 @@ const loadavg=()=>os.loadavg()[0];
 // the chunks is exactly the planned list, which is what the seal checks.
 const readJson=(file)=>{try{return JSON.parse(fs.readFileSync(file,'utf8'))}catch{return null}};
 const isolatedOf=(repo)=>{try{return fs.readFileSync(path.join(repo,'scripts/personal/node/server-isolated-tests.txt'),'utf8').split('\n').map(l=>l.replace(/#.*/,'').trim()).filter(Boolean)}catch{return []}};
-function chunkServerTests(args,{weights={},isolated=[],lanes=SERVER_LANES}={}){
+function chunkServerTests(args,{weights={},lanes=SERVER_LANES}={}){
   const n=args.length;
   if(n<=30||lanes<=1)return [args];
   const target=Math.min(40,Math.max(lanes,lanes*3,Math.ceil(n/60)));
   const count=Math.max(1,Math.min(target,Math.floor(n/8)));
   const weightOf=(file)=>Number(weights[`src/${file.replace(/^src\//,'')}`]??weights[file])||2;
-  const iso=new Set(isolated);
-  // A chunk of isolated files only would make the reuse run match nothing and fail,
-  // so chunks are built from ordinary files and the isolated ones are added after.
-  const plain=args.filter(f=>!iso.has(f)),alone=args.filter(f=>iso.has(f));
-  if(plain.length===0)return [args];
-  const bins=Array.from({length:Math.min(count,plain.length)},()=>({files:[],w:0}));
-  const place=(file)=>{const bin=bins.reduce((a,b)=>b.w<a.w?b:a);bin.files.push(file);bin.w+=weightOf(file)};
-  for(const file of [...plain].sort((a,b)=>weightOf(b)-weightOf(a)||(a<b?-1:1)))place(file);
-  for(const file of [...alone].sort((a,b)=>weightOf(b)-weightOf(a)||(a<b?-1:1)))place(file);
+  const bins=Array.from({length:count},()=>({files:[],w:0}));
+  for(const file of [...args].sort((a,b)=>weightOf(b)-weightOf(a)||(a<b?-1:1))){
+    const bin=bins.reduce((a,b)=>b.w<a.w?b:a);bin.files.push(file);bin.w+=weightOf(file);
+  }
   return bins.filter(b=>b.files.length).sort((a,b)=>b.w-a.w).map(b=>b.files.sort());
 }
 const GUARD_TOKEN=/^src\/\S+\.test\.ts$/;
-// The always-run guard files ride the first chunk only; the preflight runs them too.
+// The always-run guard files ride the first chunk only; the pre-gate runs them too.
 const stripGuards=(command)=>command.split(' ').filter(t=>!GUARD_TOKEN.test(t)).join(' ');
 const shellArg=(value)=>/^[A-Za-z0-9_./:@=+-]+$/.test(value)?value:`'${value.replaceAll("'",`'\\''`)}'`;
+
+// A second run for the same release used to write over the first one's logs, and with them
+// the only trace of a flaky test.
+const keepEarlierLogs=(dir,ids)=>{
+  const mine=fs.readdirSync(dir).filter(f=>/\.(?:log|jsonl)$/.test(f)&&(f.startsWith('pre-gate-')||ids.some(id=>f.startsWith(`${id}.`))));
+  if(!mine.length)return;
+  let n=1;while(fs.existsSync(path.join(dir,`earlier-${n}`)))n++;
+  fs.mkdirSync(path.join(dir,`earlier-${n}`));
+  for(const f of mine)fs.renameSync(path.join(dir,f),path.join(dir,`earlier-${n}`,f));
+};
 
 try {
   const sha=git(v.repo,'rev-parse','HEAD'), dirty=()=>git(v.repo,'status','--porcelain','--untracked-files=no');
@@ -290,30 +314,95 @@ try {
   const fanOutPromise=fanOutOf(v.repo,sha,scope).then((fan)=>{printFanOut(fan);return fan});
   let kept=[];
   if(v.merge){const old=JSON.parse(fs.readFileSync(v.file,'utf8'));if(old.sha!==sha||old.treeClean!==true||old.binSha256!==binHash)throw new Error('Cannot merge evidence from different/dirty tree or artifact');kept=old.gates.filter(g=>!wanted.includes(g.id))}
-  const logDir=path.join(v.dir,tierRun.tier==='async'?'gate-evidence-async-logs':'gate-evidence-logs');fs.mkdirSync(logDir,{recursive:true});
+  const logDir=path.join(v.dir,tierRun.tier==='async'?'gate-evidence-async-logs':'gate-evidence-logs');fs.mkdirSync(logDir,{recursive:true});keepEarlierLogs(logDir,wanted);
   const startedAt=new Date().toISOString(),t0=Date.now(),gates=[...kept],results=new Map();
   const notRunNow=(p)=>p.plan.mode==='skip'||p.plan.mode==='deferred';
   const skipped=new Map(plan.filter(notRunNow).map(p=>[p.def.id,{id:p.def.id,kind:p.def.kind,title:p.def.title??p.def.id,cwd:p.def.cwd??'.',mode:p.plan.mode,...(p.plan.mode==='deferred'?{deferredMode:p.plan.deferredMode}:{}),reason:p.plan.reason,baseSha:scope.baseSha,changedPaths:scope.changedPaths,seconds:0,commands:[]}]));
   const toRun=plan.filter(p=>!notRunNow(p));
-  const weights={...(readJson(path.join(v.repo,'apps/server/src/testUtils/shardWeights.json'))??{}),...(readJson(path.join(v.repo,'apps/server/src/testUtils/shardWeights.personal.json'))??{})};
-  const isolated=isolatedOf(v.repo);
+
+  // Results of earlier runs (lib/resultReuse.mjs of the tree under test). `shadow` looks up
+  // what still holds and runs everything anyway, so a wrong answer shows before it counts.
+  const reuseLib=resultReuseModule(v.repo),storeDir=resultStoreDir();
+  const serverDef=toRun.find(p=>p.def.id==='server-tests')?.def;
+  const serverCommand=stripGuards(String(serverDef?.commands?.[0]??'').replace('{args}',''));
+  const runId=`run-${startedAt.replace(/[^0-9]/g,'').slice(0,14)}-${sha.slice(0,12)}-${process.pid}`;
+  const reuse={mode:'off',disabled:null,why:null,server:new Map(),jobs:new Map(),checkedAgain:[]};
+  if(!reuseLib)reuse.why='this tree has no result reuse';
+  else {
+    Object.assign(reuse,reuseLib.reuseMode(storeDir));
+    const untracked=git(v.repo,'ls-files','--others','--exclude-standard','--','apps','packages','scripts','patches');
+    if(startDirty||untracked){reuse.mode='off';reuse.why=startDirty?'the tree has changes':`untracked files: ${untracked.split('\n').slice(0,3).join(', ')}`}
+    else if(!kernelProblems(Date.now()).available){reuse.mode='off';reuse.why='the kernel log cannot be read'}
+  }
+  if(reuse.mode!=='off'){
+    const env=gateEnv(v.repo,TEMP_BASE);
+    reuse.fingerprint=reuseLib.machineFingerprint({repo:v.repo,env,runnerFiles:['gate-evidence.mjs','gate-common.mjs','gate-canary.mjs','gate-retry.mjs','gate-file-reporter.mjs'].map(f=>path.join(here,f))});
+  }
+  const weights={...(readJson(path.join(v.repo,'apps/server/src/testUtils/shardWeights.json'))??{}),...(readJson(path.join(v.repo,'apps/server/src/testUtils/shardWeights.personal.json'))??{}),...(reuseLib?.recordedSeconds(storeDir)??{})};
+  const isolated=new Set(isolatedOf(v.repo));
+  const jobKeyOf=(d,commands)=>reuseLib.commandKey({gate:d.id,cwd:d.cwd??'.',commands});
 
   // Jobs per gate. A job is a command list run in order; the gate's jobs run in parallel.
+  const lanePattern=/(server-test-lane\.mjs) all\b/;
+  const asLane=(command,mode)=>command.replace(lanePattern,`$1 ${mode}`);
+  // Named server test files: chunks that share a worker, and chunks of the files that need
+  // their own. Every file is in exactly one, and the first carries the guards.
+  const serverChunks=(planned,template)=>{
+    // A guard that is also selected runs once, with the first chunk.
+    const guards=new Set(template.split(' ').filter(t=>GUARD_TOKEN.test(t))),files=planned.filter(f=>!guards.has(f));
+    const split=lanePattern.test(template);
+    const shared=split?files.filter(f=>!isolated.has(f)):files,alone=split?files.filter(f=>isolated.has(f)):[];
+    const chunks=[...(shared.length||!alone.length?chunkServerTests(shared,{weights}).map(part=>['all',part]):[]),...(alone.length?chunkServerTests(alone,{weights}).map(part=>['isolated',part]):[])];
+    // Guards go to a shared worker; a set of isolated files only gets one for them.
+    if(chunks[0][0]==='isolated'&&template!==stripGuards(template))chunks.unshift(['all',[]]);
+    return chunks.map(([mode,part],i)=>[asLane(i===0?template:stripGuards(template),mode).replaceAll('{args}',part.map(shellArg).join(' '))]);
+  };
   const jobsOf=(p)=>{
     const lanes=scopeModule.commandsFor(p.plan,p.def);
     if(p.def.id!=='server-tests')return lanes;
     const template=String((p.def.commands??[])[0]??'');
-    if(p.plan.mode==='selected'&&template.includes('{args}')&&lanes.length>0){
-      const chunks=chunkServerTests(p.plan.args,{weights,isolated});
-      if(chunks.length<=1)return lanes;
-      return chunks.map((files,i)=>[(i===0?template:stripGuards(template)).replaceAll('{args}',files.map(shellArg).join(' '))]);
+    if(!template.includes('{args}')||!lanes.length)return lanes;
+    if(p.plan.mode==='selected'||reuse.skipServer?.size){
+      const files=(p.plan.mode==='selected'?p.plan.args:reuse.allServer).filter(f=>!reuse.skipServer?.has(f));
+      if(p.plan.mode==='selected'&&files.length<=30&&!reuse.skipServer?.size)return lanes;
+      // With no file and no guard the command would name nothing, and vitest would run everything.
+      if(!files.length&&template===stripGuards(template)){const [file]=reuse.skipServer.keys();reuse.skipServer.delete(file);files.push(file)}
+      return serverChunks(files,template);
     }
-    // A whole run keeps its shard commands, cut into SERVER_LANES shards instead of two.
+    // A whole run keeps its shard commands, cut into SERVER_LANES shards instead of two, with
+    // the isolated files in a job of their own instead of at the end of every shard.
     if(p.plan.mode==='whole'&&Array.isArray(p.def.concurrent)&&lanes.length===2&&lanes.every(l=>l.length===1&&/--shard=\d+\/2\b/.test(l[0]))&&SERVER_LANES>2){
-      return Array.from({length:SERVER_LANES},(_,i)=>[(i===0?lanes[0][0]:lanes[1][0]).replace(/--shard=\d+\/2\b/,`--shard=${i+1}/${SERVER_LANES}`)]);
+      const split=lanes.every(l=>lanePattern.test(l[0]));
+      const shards=Array.from({length:SERVER_LANES},(_,i)=>{
+        const command=(i===0?lanes[0][0]:lanes[1][0]).replace(/--shard=\d+\/2\b/,`--shard=${i+1}/${SERVER_LANES}`);
+        return [split?asLane(command,'reuse'):command];
+      });
+      return split?[...shards,[asLane(lanes[0][0],'isolated').replace(/ ?--shard=\d+\/2\b/,'')]]:shards;
     }
     return lanes;
   };
+  if(reuse.mode!=='off'){
+    const serverPlan=toRun.find(p=>p.def.id==='server-tests');
+    const reader=scopeModule.gitReader(v.repo,sha);
+    reuse.allServer=reuseLib.allServerTests(reader);
+    const planned=!serverPlan?[]:serverPlan.plan.mode==='selected'?serverPlan.plan.args:reuse.allServer;
+    const jobs=toRun.filter(p=>p.def.id!=='server-tests').flatMap(p=>jobsOf(p).map(commands=>({key:jobKeyOf(p.def,commands),gate:p.def.id})));
+    const found=reuseLib.findReusable({dir:storeDir,repo:v.repo,sha,fingerprint:reuse.fingerprint,serverTests:planned,serverCommand,jobs,reader});
+    reuse.server=found.server;reuse.jobs=found.jobs;
+    if(reuse.mode==='on'){
+      // A few that would be skipped run all the same. One wrong answer turns reuse off.
+      const held=[...found.server.keys()].map(f=>[Math.random(),f]).sort((a,b)=>a[0]-b[0]).map(([,f])=>f);
+      reuse.checkedAgain=held.slice(0,Math.min(8,Math.ceil(held.length/20)));
+      reuse.skipServer=new Map([...found.server].filter(([f])=>!reuse.checkedAgain.includes(f)));
+    }
+    const froms=[...new Set([...found.server.values(),...found.jobs.values()].map(x=>x.sha.slice(0,12)))].join(', ');
+    console.log(`reuse (${reuse.mode}): ${found.server.size} of ${planned.length} server test files and ${found.jobs.size} of ${jobs.length} other jobs passed before and nothing they read has changed${froms?` (from ${froms})`:''}${reuse.mode==='shadow'?'; everything runs, to compare':reuse.checkedAgain.length?`; ${reuse.checkedAgain.length} of them run again as a check`:''}`);
+    if(reuse.disabled)console.log(`reuse is turned off: ${reuse.disabled.split('\n').at(-1)}; look into it, then remove ${path.join(storeDir,'DISABLED')}`);
+  } else console.log(`reuse (off)${reuse.why?`: ${reuse.why}`:''}`);
+  const record={schema:1,run:runId,version:v.version,sha,fingerprint:reuse.fingerprint,at:startedAt,server:{command:serverCommand,files:{}},jobs:{}};
+  const saveRecord=()=>{if(reuse.mode==='off'||(!Object.keys(record.server.files).length&&!Object.keys(record.jobs).length))return;try{reuseLib.writeRun(storeDir,record)}catch(e){console.warn(`warning: could not keep the results: ${e.message}`)}};
+  // A run whose tree moved proves nothing about the commit, so its results go.
+  const dropRecord=()=>{record.server.files={};record.jobs={};try{fs.rmSync(path.join(storeDir,`${runId}.json`),{force:true})}catch{}};
 
   const children=new Set();
   const killAll=(signal='SIGTERM')=>{for(const child of children){try{process.kill(-child.pid,signal)}catch{}}};
@@ -354,8 +443,8 @@ try {
     const next=(index)=>{
       if(index>=job.commands.length||job.aborted){fs.closeSync(fd);return resolve(done)}
       const command=job.commands[index];
-      // The Android lane: Gradle waits for a free slot (two at once, the second only with RAM to spare).
-      const argv=job.android?['bash','-c',ANDROID_SLOT_SCRIPT,'android-slot',ANDROID_LOCK,ANDROID_LOCK_2,androidSlots(),androidMinFree(),command]:['bash','-o','pipefail','-c',command];
+      // The Android lane: Gradle waits for a free slot (three at once, the later ones only with RAM to spare).
+      const argv=job.android?['bash','-c',ANDROID_SLOT_SCRIPT,'android-slot',command,androidMinFree(),...androidSlots()]:['bash','-o','pipefail','-c',withFileResults(command)??command];
       const child=spawn(argv[0],argv.slice(1),{cwd:job.cwd,env:job.env,stdio,detached:true});
       children.add(child);
       let settled=false;
@@ -378,14 +467,21 @@ try {
       const found=path.resolve(spawnSync('bash',['-c','command -v vp'],{cwd,env:probeEnv,encoding:'utf8'}).stdout.trim()||'.');
       if(found!==ownVp)throw new Error(`${d.id}: vp resolves to ${found}, expected ${ownVp}`);
     }
-    const lanes=jobsOf(p),cost=costOf(d.id);
+    const lanes=jobsOf(p);
     const run={p,cwd,jobs:[],left:lanes.length,started:null,finished:null};
     gateRuns.set(d.id,run);
     lanes.forEach((commands,i)=>{
-      const job={gate:d.id,index:i,commands,cwd,cpu:cost.cpu,mem:cost.mem,android:!!cost.android,
-        log:lanes.length===1?path.join(logDir,`${d.id}.log`):path.join(logDir,`${d.id}.${i+1}.log`),
-        needsPreflight:d.id==='server-tests',started:null,finished:null,result:null};
-      run.jobs.push(job);queue.push(job);
+      const cost=costOf(d.id,commands),key=reuse.mode!=='off'&&d.id!=='server-tests'?jobKeyOf(d,commands):null;
+      const base=path.join(logDir,lanes.length===1?d.id:`${d.id}.${i+1}`);
+      const job={gate:d.id,index:i,commands,cwd,cpu:cost.cpu,mem:cost.mem,android:!!cost.android,key,base,log:`${base}.log`,started:null,finished:null,result:null};
+      run.jobs.push(job);
+      const held=reuse.mode==='on'?reuse.jobs.get(key):null;
+      if(held){
+        job.reused={key,job:i+1,run:held.run,sha:held.sha,counts:held.counts??null,journeys:held.journeys??null};
+        job.started=job.finished=t0;job.result=commands.map(command=>({command,exit:0,reusedFrom:held.sha}));
+        fs.writeFileSync(job.log,`reused from ${held.sha} (${held.run}): this passed there and nothing it reads has changed since\n`);
+        run.left--;
+      } else queue.push(job);
     });
   }
   // Order by how long each gate took in the live release's own evidence (per lane for
@@ -408,29 +504,24 @@ try {
   queue.sort((a,b)=>keys.get(b.gate)-keys.get(a.gate)||rank(a.gate)-rank(b.gate)||a.index-b.index);
   if(lastSeconds.size)console.log(`order: ${[...keys].sort((a,b)=>b[1]-a[1]).map(([g,sec])=>`${g} ${sec.toFixed(0)} s`).join(', ')} (from the live release's evidence)`);
 
-  // Preflight (Opusito, 22 Nov, 1.67.49). server-tests always runs a few guard files
-  // (context budgets, migration registry, instruction coverage). A grown budget used to
-  // show up only after a 30-minute run. They run first, about a minute, beside the other
-  // gates; server-tests waits for them and a failure stops everything.
-  // GATE_SKIP_PREFLIGHT=1 turns it off.
-  const serverTests=toRun.find(p=>p.def.id==='server-tests');
-  let preflight={state:'none'};
-  if(serverTests&&process.env.GATE_SKIP_PREFLIGHT!=='1'&&tierRun.tier!=='async'){
-    const def=serverTests.def, first=String((def.commands??[])[0]??'');
-    const guards=first.split(/\s+/).filter(t=>GUARD_TOKEN.test(t));
-    if(guards.length&&first.includes('{args}')){
-      const cwd=path.resolve(v.repo,(def.cwd??'.').replaceAll('\\','/'));
-      const job={gate:'preflight',index:0,commands:[first.replace('{args}','')],cwd,cpu:1,mem:2048,android:false,log:path.join(logDir,'preflight-server-guards.log'),started:null,finished:null,result:null,preflight:true};
-      console.log(`preflight: ${guards.length} always-run server guard tests`);
-      preflight={state:'pending',job,guards:guards.length};
-      queue.unshift(job);
-    }
+  // Pre-gate: the ledgers, the planner's own tests, the server guards, the changed tests and
+  // the machine, all of them in under a minute, before any gate starts. These used to fail a
+  // run after ten to thirty minutes, one at a time. GATE_SKIP_PREFLIGHT=1 turns it off.
+  const preGate={state:'none'};
+  if(process.env.GATE_SKIP_PREFLIGHT!=='1'&&tierRun.tier!=='async'){
+    const done=await runPreGate({repo:v.repo,changedPaths:scope.changedPaths,guardCommand:toRun.some(p=>p.def.id==='server-tests')?serverDef?.commands?.[0]:null,plans:scope.plans,logDir,envOf:gateEnv,tempBase:TEMP_BASE,secondsOf:weights,
+      onChild:(child)=>{children.add(child);return ()=>children.delete(child)}});
+    preGate.state=done.ok?'pass':'fail';preGate.seconds=done.seconds;
+    preGate.checks=done.results.map(({id,ok,seconds,detail})=>({id,ok,seconds,...(detail?{detail}:{})}));
+    console.log(preGateLines(done).join('\n'));
+    if(!done.ok)throw new Error(`pre-gate: ${done.results.filter(r=>!r.ok).map(r=>r.id).join(', ')} failed, so no gate was started. Fix all of them, then gate. Raising a context budget needs Harout's OK.`);
   }
 
   checkStable('before the gates');
   const memStart=meminfo();
   const samples={minAvailMb:memStart.availMb,maxSwapDeltaMb:0,maxLoad:loadavg(),maxCpuInUse:0};
   let cpuInUse=0,memInUse=0,running=0,abortError=null,swapPaused=false;
+  const kernelSeen=[];
   const at=()=>(Date.now()-t0)/1000;
   // Swap that was used once stays used, so the back-off reads recent growth: the
   // rise over the last 30 s, not the rise since the run began (1.67.49 replay: a
@@ -459,16 +550,16 @@ try {
   // goes to android-build.json and a line under the waterfall.
   const bg={command:process.env.GATE_ANDROID_BUILD||'',after:(process.env.GATE_ANDROID_BUILD_AFTER||'preflight,hbots-mobile').split(',').map(x=>x.trim()).filter(Boolean),state:'off'};
   if(bg.command&&tierRun.tier!=='async'){bg.state='waiting';bg.log=path.join(logDir,'android-build.log')}
-  const anyFailed=()=>preflight.state==='fail'||[...results.values()].some(g=>!gatePass(g));
+  const anyFailed=()=>[...results.values()].some(g=>!gatePass(g));
   const bgReady=()=>bg.after.every(id=>{
-    if(id==='preflight')return preflight.state==='pass'||preflight.state==='none';
+    if(id==='preflight')return true;
     if(!toRun.some(p=>p.def.id===id))return true;
     const g=results.get(id);return Boolean(g&&gatePass(g));
   });
   const bgScope=()=>{try{const m=fs.readFileSync(`/proc/${bg.pid}/cgroup`,'utf8').match(/\/(heavy-job-\d+\.scope)$/m);return m&&m[1]!==ownScope()?m[1]:null}catch{return null}};
   const bgStart=()=>{
     bg.state='running';bg.started=Date.now();bg.startOffset=at();
-    const tmp=fs.mkdtempSync('/tmp/hbots-gate-');bg.tmp=tmp;
+    const tmp=gateTemp();bg.tmp=tmp;
     const fd=fs.openSync(bg.log,'w');
     const child=spawn('bash',['-o','pipefail','-c',bg.command],{cwd:v.repo,env:gateEnv(v.repo,tmp),detached:true,stdio:['ignore',fd,fd]});
     fs.closeSync(fd);
@@ -497,10 +588,69 @@ try {
     if(bg.state!=='waiting'&&bg.state!=='running')return;
     if(abortError)return bgKill(`the run is stopping (${abortError.message.split('\n')[0].slice(0,120)})`);
     if(anyFailed()){
-      const failed=preflight.state==='fail'?'preflight':[...results.values()].find(g=>!gatePass(g))?.id;
+      const failed=[...results.values()].find(g=>!gatePass(g))?.id;
       return bgKill(`gate ${failed} failed`);
     }
     if(bg.state==='waiting'&&bgReady())bgStart();
+  };
+  // Which server test files ran, which were taken from an earlier run, and any the plan
+  // named that vitest never reported: said aloud, so a file cannot drop out unseen.
+  const serverFiles=(run,g)=>{
+    const read=run.jobs.map(j=>readFileResults(j.files??''));
+    const ran=new Set(read.flatMap(r=>r.files.map(f=>f.file)));
+    // With files left out on purpose, a run that cannot say which ones it did proves nothing.
+    if(reuse.skipServer?.size&&!read.every(r=>r.complete)&&g.exit===0){g.exit=1;console.log('server-tests: FAIL, a run did not say which test files it finished')}
+    if(!ran.size)return;
+    g.counts.files=ran.size;
+    if(reuse.skipServer?.size){
+      g.reused=[...(g.reused??[]),...[...reuse.skipServer].map(([file,held])=>({file,run:held.run,sha:held.sha}))];
+      for(const held of reuse.skipServer.values())for(const k of ['passed','skipped'])g.counts[k]+=held.tests?.[k]??0;
+      g.counts.reusedFiles=reuse.skipServer.size;
+    }
+    const planned=run.p.plan.mode==='selected'?run.p.plan.args:reuse.allServer??[];
+    const silent=read.every(r=>r.complete)?planned.filter(f=>!ran.has(f)&&!reuse.skipServer?.has(f)):[];
+    if(silent.length){
+      g.unreported=silent;
+      // Named one by one they must run; a whole run is the base release's own folder list.
+      if((run.p.plan.mode==='selected'||reuse.skipServer?.size)&&g.exit===0)g.exit=1;
+      console.log(`server-tests: ${silent.length} planned files never ran: ${silent.slice(0,5).join(', ')}`);
+    }
+  };
+  // Keeps what passed for a later run, and compares it with what was kept before.
+  const keepResults=(run,g)=>{
+    if(reuse.mode==='off'||abortError)return;
+    const wrong=[];
+    for(const job of run.jobs){
+      if(job.reused||job.suspectFinal)continue;
+      if(g.id==='server-tests'){
+        const read=readFileResults(job.files),retried=new Set(job.flaky?.files.map(f=>f.file));
+        if(read.complete)for(const f of read.files)if(filePassed(f))record.server.files[f.file]={ms:f.ms,tests:f.tests};
+        for(const f of read.files)if(f.state==='failed'&&!retried.has(f.file)&&reuse.server.has(f.file))wrong.push([f.file,reuse.server.get(f.file)]);
+      } else if(!ok(job.result))wrong.push(...(reuse.jobs.has(job.key)?[[`job ${job.index+1}`,reuse.jobs.get(job.key)]]:[]));
+      else if(!job.flaky&&!job.retryOf&&(g.kind!=='e2e'||gatePass(g))){
+        const counts={passed:0,failed:0,skipped:0};
+        for(const f of readFileResults(job.files).files)for(const k of Object.keys(counts))counts[k]+=f.tests[k];
+        record.jobs[job.key]={gate:g.id,seconds:(job.finished-job.started)/1000,...(g.kind==='vitest'?{counts}:{}),...(g.kind==='e2e'?{journeys:g.journeys}:{})};
+      }
+    }
+    for(const [what,held] of wrong){
+      const why=`${g.id} ${what} failed at ${sha.slice(0,12)}, but its pass at ${held.sha.slice(0,12)} (${held.run}) was taken as still good`;
+      console.log(`reuse: WRONG, ${why}. Reuse is off until someone removes ${path.join(storeDir,'DISABLED')}`);
+      try{reuseLib.disableReuse(storeDir,why)}catch(e){console.warn(`warning: could not turn reuse off: ${e.message}`)}
+    }
+    if(g.flaky)try{
+      fs.mkdirSync(storeDir,{recursive:true});
+      for(const f of g.flaky)fs.appendFileSync(path.join(storeDir,'flakes.jsonl'),JSON.stringify({at:new Date().toISOString(),gate:g.id,file:f.file,error:f.error,sha,version:v.version,load:Number(loadavg().toFixed(1)),availMb:Math.round(meminfo().availMb),firstLog:f.firstLog,retryLog:f.retryLog})+'\n');
+    }catch(e){console.warn(`warning: could not log the flaky test: ${e.message}`)}
+    saveRecord();
+  };
+  const remarks=(g)=>{
+    const from=[...new Set((g.reused??[]).map(x=>x.sha.slice(0,12)))].join(', '),files=(g.reused??[]).filter(x=>x.file).length,jobs=(g.reused??[]).length-files;
+    return [
+      g.flaky?`; FLAKY: ${g.flaky.map(f=>f.file).join(', ')} failed, then passed alone`:'',
+      g.suspect?`; SUSPECT: run again after a kernel error`:'',
+      from?`; reused from ${from}: ${[files?`${files} test files`:'',jobs?`${jobs} of ${g.timing.jobs.length} jobs`:''].filter(Boolean).join(', ')}`:'',
+    ].join('');
   };
   const finalizeGate=(run)=>{
     const d=run.p.def;
@@ -517,33 +667,90 @@ try {
     const retries=run.jobs.filter(j=>j.retryOf).map(j=>({job:j.index+1,firstAttempt:j.retryOf.commands,firstLog:j.retryOf.log,firstSeconds:j.retryOf.seconds}));
     if(retries.length)g.retries=retries;
     if(commands.length===0)g.exit=1;
+    const reused=run.jobs.filter(j=>j.reused).map(j=>j.reused),flaky=run.jobs.flatMap(j=>j.flaky?.files??[]);
+    const suspect=run.jobs.flatMap(j=>[...(j.suspectOf?[{job:j.index+1,...j.suspectOf}]:[]),...(j.suspectFinal?[{job:j.index+1,final:true,lines:j.suspectFinal}]:[])]);
+    if(flaky.length)g.flaky=flaky;
+    if(suspect.length)g.suspect=suspect;
+    if(reused.length)g.reused=reused.map(({key,job,run,sha})=>({key,job,run,sha}));
     if(d.kind==='vitest'){
       const lines=text.split('\n').filter(l=>/^\s*Tests\s/.test(l));
       g.counts={passed:0,failed:0,skipped:0};
       for(const l of lines)for(const k of ['passed','failed','skipped'])g.counts[k]+=Number(l.match(new RegExp(`(\\d+)\\s+${k}`))?.[1]??0);
+      for(const {counts} of reused)for(const k of ['passed','failed','skipped'])g.counts[k]+=counts?.[k]??0;
+      // The tests that passed on their own retry; the first attempt's log still counts them as failed.
+      const again=run.jobs.reduce((n,j)=>n+(j.flaky?.failedTests??0),0);
+      if(again){g.counts.passed+=again;g.counts.failed-=again;g.counts.flaky=again}
+      if(d.id==='server-tests')serverFiles(run,g);
     } else if(d.kind==='e2e'){
       let summary={};for(const l of text.split('\n')){try{const x=JSON.parse(l);if(Array.isArray(x.journeys))summary=x}catch{}}
+      if(reused[0]?.journeys)summary={journeys:reused[0].journeys,failed:0};
       g.journeys=summary.journeys??[];g.counts={journeys:g.journeys.length,passed:g.journeys.filter(j=>j.ok===true).length,failed:summary.failed??1};
     }
     results.set(d.id,g);
-    console.log(`${g.id}: ${gatePass(g)?'PASS':'FAIL'} (exit ${g.exit}, ${g.seconds.toFixed(0)} s, ${run.jobs.length} job${run.jobs.length===1?'':'s'})`);
+    keepResults(run,g);
+    console.log(`${g.id}: ${gatePass(g)?'PASS':'FAIL'} (exit ${g.exit}, ${g.seconds.toFixed(0)} s, ${run.jobs.length} job${run.jobs.length===1?'':'s'})${remarks(g)}`);
     if(!gatePass(g)&&FAIL_FAST&&!abortError)abortError=new Error(`${g.id} failed and GATE_FAIL_FAST=1; the other gates were stopped`);
   };
+  // What a finished job means. In this order: the kernel spoiled it, so run it again; a few
+  // test files failed, so run those alone once; the async tier runs a failed job once more;
+  // otherwise the result stands.
+  const ok=(result)=>result.length>0&&result.every(c=>c.exit===0);
+  const runAgain=(run,job,name,extra)=>{
+    const kept=`${job.base}.${name}.log`;
+    for(const [from,to] of [[job.log,kept],[job.files,kept.replace(/\.log$/,'.files.jsonl')]])try{fs.renameSync(from,to)}catch{}
+    const again={...job,started:null,finished:null,result:null,...extra(kept)};
+    run.jobs[run.jobs.indexOf(job)]=again;queue.unshift(again);
+  };
+  const finishJob=(run,at)=>{run.left--;if(run.left===0){run.finished=at;finalizeGate(run)}};
+  const settle=(run,job)=>{
+    const kernel=kernelProblems(job.started,{known:job.suspectOf?.lines});
+    if(!kernel.available&&reuse.mode!=='off'){dropRecord();reuse.mode='off';reuse.why='the kernel log could not be read'}
+    if(kernel.lines.length){
+      kernelSeen.push({gate:job.gate,job:job.index+1,lines:kernel.lines});
+      console.log(`${job.gate} job ${job.index+1}: SUSPECT, the kernel reported a memory or disk error while it ran: ${kernel.lines[0]}`);
+    }
+    if(job.fileRetry){
+      const {first,files}=job.fileRetry,passed=!kernel.lines.length&&retryPassed({files,result:job.result,results:readFileResults(job.files)});
+      first.finished=job.finished;
+      if(passed){
+        const failedTests=files.reduce((n,f)=>n+f.tests.failed,0);
+        first.flaky={failedTests,files:files.map(f=>({file:f.file,tests:f.tests.failed,error:f.error??null,firstLog:first.log,retryLog:job.log}))};
+        first.result=first.result.map(c=>c.exit===0?c:{...c,exit:0,firstExit:c.exit});
+      }
+      console.log(`${job.gate} job ${job.index+1}: ${passed?`FLAKY, ${files.map(f=>f.file).join(', ')} failed and then passed alone`:'the failed files fail again, so the failure stands'}`);
+      return finishJob(run,job.finished);
+    }
+    if(kernel.lines.length&&!job.suspectOf)return runAgain(run,job,'suspect1',(log)=>({suspectOf:{log,exit:job.result.find(c=>c.exit!==0)?.exit??0,lines:kernel.lines}}));
+    if(kernel.lines.length){
+      job.suspectFinal=kernel.lines;
+      job.result=[...job.result,{command:'kernel log',exit:1}];
+      return finishJob(run,job.finished);
+    }
+    if(ok(job.result))return finishJob(run,job.finished);
+    const file=retryPlan({result:job.result,results:readFileResults(job.files),changed:(f)=>[f,path.posix.join(run.p.def.cwd??'.',f)].some(x=>scope.changedPaths.includes(x))});
+    if(file.command){
+      console.log(`${job.gate} job ${job.index+1}: ${file.files.map(f=>f.file).join(', ')} failed; running ${file.files.length===1?'it':'them'} alone once more`);
+      queue.unshift({...job,commands:[file.command],cpu:1,mem:2048,log:`${job.base}.retry.log`,started:null,finished:null,result:null,fileRetry:{first:job,files:file.files}});
+      return;
+    }
+    if(RETRY&&!job.retryOf){
+      // Async tier (Harout's guard 2): a failed job is run once more before anyone
+      // is alerted or anything rolls back. Both attempts stay in the evidence.
+      console.log(`retry ${job.gate} job ${job.index+1}: failed (exit ${job.result.find(c=>c.exit!==0)?.exit??1}); running it once more`);
+      return runAgain(run,job,'try1',(log)=>({retryOf:{log,commands:job.result,seconds:(job.finished-job.started)/1000}}));
+    }
+    if(readFileResults(job.files).files.length)console.log(`${job.gate} job ${job.index+1}: no retry, ${file.why}`);
+    finishJob(run,job.finished);
+  };
+  for(const run of gateRuns.values())if(run.left===0){run.started=run.finished=t0;finalizeGate(run)}
   await new Promise((resolveAll)=>{
     const runningOf=(gate)=>gateRuns.get(gate)?.jobs.filter(j=>j.started&&!j.finished).length??0;
-    // 'ok', 'cpu' (try a smaller job behind it) or 'mem' (stop starting for now).
-    // server-tests is the long pole and waits on preflight. While it waits, its lanes'
-    // CPU is held back so shorter gates cannot fill the budget and start it late (the
-    // 1.67.49 blocking replay: web-tests and hbots-mobile took 6 of 7 at 0 s).
-    const heldForServer=()=>{
-      if(preflight.state!=='pending')return 0;
-      const waiting=queue.filter(j=>j.needsPreflight).reduce((n,j)=>n+j.cpu,0);
-      return Math.min(waiting,SERVER_LANES,Math.max(0,CPU_BUDGET-2));
-    };
+    // 'ok', 'cpu' (no room for this one, try a smaller job behind it) or 'mem' (the machine
+    // is short of memory: stop starting for now).
     const fits=(job)=>{
       if(running===0)return 'ok';
       if(job.gate==='server-tests'&&runningOf('server-tests')>=SERVER_LANES)return 'cpu';
-      if(cpuInUse+job.cpu>CPU_BUDGET-(job.needsPreflight?0:heldForServer()))return 'cpu';
+      if(cpuInUse+job.cpu>CPU_BUDGET||memInUse+job.mem>MEM_BUDGET_MB)return 'cpu';
       const m=sample();
       const grew=recentSwapGrowth(m);
       if(grew>SWAP_BACKOFF_MB){if(!swapPaused){swapPaused=true;console.log(`scheduler: swap grew ${grew.toFixed(0)} MB in the last 30 s; no new job starts until it settles`)}return 'mem'}
@@ -558,6 +765,7 @@ try {
       bgCheck();
       if(abortError){
         for(const job of queue)job.aborted=true;
+        for(const run of gateRuns.values())for(const job of run.jobs)if(!job.finished)job.aborted=true;
         queue.length=0;
         if(running>0)killAll();
         if(running===0)return resolveAll();
@@ -565,7 +773,6 @@ try {
       }
       for(let i=0;i<queue.length;){
         const job=queue[i];
-        if(job.needsPreflight&&preflight.state==='pending'){i++;continue}
         const fit=fits(job);
         if(fit==='cpu'){i++;continue}
         if(fit==='mem')break;
@@ -577,11 +784,16 @@ try {
     const start=(job)=>{
       running++;cpuInUse+=job.cpu;memInUse+=job.mem;samples.maxCpuInUse=Math.max(samples.maxCpuInUse,cpuInUse);
       job.started=Date.now();
-      console.log(`start ${job.gate}${job.preflight?'':` job ${job.index+1}`} at ${at().toFixed(0)} s (cpu ${cpuInUse}/${CPU_BUDGET}, ${running} running, MemAvailable ${Math.round(meminfo().availMb)} MB)`);
+      console.log(`start ${job.gate} job ${job.index+1}${job.fileRetry?' (failed files again)':job.suspectOf?' (again, after a kernel error)':''} at ${at().toFixed(0)} s (cpu ${cpuInUse}/${CPU_BUDGET}, ${running} running, MemAvailable ${Math.round(meminfo().availMb)} MB)`);
       const run=gateRuns.get(job.gate);
       if(run&&!run.started)run.started=job.started;
-      const tmp=fs.mkdtempSync('/tmp/hbots-gate-');
+      const tmp=gateTemp();
       job.env=gateEnv(job.cwd,tmp);
+      job.files=job.log.replace(/\.log$/,'.files.jsonl');
+      fs.rmSync(job.files,{force:true});
+      job.env.HBOTS_FILE_RESULTS=job.files;
+      // A pool of test workers gets the cores it was counted for, not one per core.
+      if(job.commands.some(c=>/\bvp test run\b/.test(c)))job.env.VITEST_MAX_WORKERS??=String(job.cpu);
       if(job.android){
         // Gradle heap and workers capped for the suspected RAM fault (guard 4).
         job.env.GRADLE_OPTS=[job.env.GRADLE_OPTS,'-Dorg.gradle.jvmargs=-Xmx2g','-Dorg.gradle.workers.max=2'].filter(Boolean).join(' ');
@@ -590,25 +802,8 @@ try {
         job.finished=Date.now();job.result=result;
         running--;cpuInUse-=job.cpu;memInUse-=job.mem;
         try{fs.rmSync(tmp,{recursive:true,force:true})}catch(err){console.warn(`warning: could not remove ${tmp}: ${err.message}`)}
-        try{checkStable(`after ${job.gate}`)}catch(err){abortError??=err}
-        if(job.preflight){
-          const ok=result.length>0&&result.every(c=>c.exit===0);
-          preflight.state=ok?'pass':'fail';preflight.seconds=(job.finished-job.started)/1000;
-          if(ok)console.log(`preflight: PASS (${preflight.seconds.toFixed(0)} s)`);
-          else abortError??=new Error(`preflight: the always-run server guard tests fail (exit ${result.find(c=>c.exit!==0)?.exit??1}); see ${job.log}. Fix them before the full gate. Raising a context budget needs Harout's OK.`);
-        } else if(run&&!job.aborted&&RETRY&&!job.retryOf&&!(result.length>0&&result.every(c=>c.exit===0))){
-          // Async tier (Harout's guard 2): a failed job is run once more before anyone
-          // is alerted or anything rolls back. Both attempts stay in the evidence.
-          const first=`${job.log.replace(/\.log$/,'')}.try1.log`;
-          try{fs.renameSync(job.log,first)}catch{}
-          console.log(`retry ${job.gate} job ${job.index+1}: failed (exit ${result.find(c=>c.exit!==0)?.exit??1}); running it once more`);
-          const again={...job,started:null,finished:null,result:null,retryOf:{log:first,commands:result,seconds:(job.finished-job.started)/1000}};
-          run.jobs[run.jobs.indexOf(job)]=again;
-          queue.unshift(again);
-        } else if(run&&!job.aborted){
-          run.left--;
-          if(run.left===0){run.finished=job.finished;finalizeGate(run)}
-        }
+        try{checkStable(`after ${job.gate}`)}catch(err){dropRecord();abortError??=err}
+        if(!job.aborted&&!abortError)settle(run,job);
         pump();
       });
     };
@@ -622,7 +817,8 @@ try {
   clearInterval(sampler);
   sweepScope('end of run');
   if(abortError)throw abortError;
-  checkStable('after the gates');
+  try{checkStable('after the gates')}catch(err){dropRecord();throw err}
+  if(reuse.mode!=='off')try{reuseLib.pruneRuns(storeDir)}catch{}
   gates.push(...plan.map(p=>{
     const result=results.get(p.def.id)??skipped.get(p.def.id)??null;
     if(!result)return null;
@@ -643,14 +839,14 @@ try {
   // evidence and in the notes, so each handoff and LIVE-RECORD can show it.
   const rows=plan.map(p=>{
     const g=results.get(p.def.id);
-    return g?{id:p.def.id,mode:p.plan.mode,start:g.timing.startOffset,seconds:g.seconds,jobs:g.timing.jobs.length,pass:gatePass(g)}:{id:p.def.id,mode:p.plan.mode,start:0,seconds:0,jobs:0,pass:null};
+    return g?{id:p.def.id,mode:p.plan.mode,start:g.timing.startOffset,seconds:g.seconds,jobs:g.timing.jobs.length,pass:gatePass(g),...(g.flaky?{flaky:g.flaky.length}:{}),...(g.suspect?{suspect:true}:{}),...(g.reused?{reused:g.reused.length}:{})}:{id:p.def.id,mode:p.plan.mode,start:0,seconds:0,jobs:0,pass:null};
   });
-  if(preflight.state!=='none')rows.unshift({id:'preflight',mode:'guards',start:0,seconds:preflight.seconds??0,jobs:1,pass:preflight.state==='pass'});
+  if(preGate.state!=='none')rows.unshift({id:'pre-gate',mode:'checks',start:0,seconds:preGate.seconds??0,jobs:preGate.checks.length,pass:preGate.state==='pass'});
   const serialSeconds=rows.reduce((s,r)=>s+r.seconds,0);
   const timing={wallSeconds,serialSeconds,cpuBudget:CPU_BUDGET,cores:CORES,serverLanes:SERVER_LANES,memReserveMb:MEM_RESERVE_MB,minMemAvailableMb:Math.round(samples.minAvailMb),maxSwapGrowthMb:Math.round(samples.maxSwapDeltaMb),maxLoad1:Number(samples.maxLoad.toFixed(1)),maxCpuInUse:samples.maxCpuInUse,rows};
   const bar=(r)=>{const scale=60/Math.max(wallSeconds,1);const a=Math.round(r.start*scale),b=Math.max(r.seconds>0?1:0,Math.round(r.seconds*scale));return ' '.repeat(a)+'#'.repeat(b)};
   const waterfall=[`gate timing: ${wallSeconds.toFixed(0)} s wall, ${serialSeconds.toFixed(0)} s if serial; budget ${CPU_BUDGET} of ${CORES} cores, server lanes ${SERVER_LANES}; min MemAvailable ${timing.minMemAvailableMb} MB, swap growth ${timing.maxSwapGrowthMb} MB, peak load ${timing.maxLoad1}`,
-    ...rows.map(r=>`  ${r.id.padEnd(20)} ${r.mode.padEnd(8)} start ${r.start.toFixed(0).padStart(4)} s  ${r.seconds.toFixed(0).padStart(5)} s  ${String(r.jobs).padStart(2)} job${r.jobs===1?' ':'s'} ${r.mode==='skip'?'SKIP':r.mode==='deferred'?'DEFR':r.pass?'PASS':'FAIL'}  |${bar(r)}`)];
+    ...rows.map(r=>`  ${r.id.padEnd(20)} ${r.mode.padEnd(8)} start ${r.start.toFixed(0).padStart(4)} s  ${r.seconds.toFixed(0).padStart(5)} s  ${String(r.jobs).padStart(2)} job${r.jobs===1?' ':'s'} ${r.mode==='skip'?'SKIP':r.mode==='deferred'?'DEFR':r.pass?(r.flaky?'FLAKY':'PASS'):'FAIL'}  |${bar(r)}${r.reused?` (${r.reused} reused)`:''}${r.suspect?' (SUSPECT, run again)':''}`)];
   if(bg.state!=='off'){
     const r={start:bg.startOffset??0,seconds:bg.seconds??0};
     waterfall.push(`  ${'arm64 build (bg)'.padEnd(20)} ${'android'.padEnd(8)} start ${r.start.toFixed(0).padStart(4)} s  ${r.seconds.toFixed(0).padStart(5)} s   1 job  ${({pass:'PASS',fail:'FAIL',killed:'KILL'})[bg.state]??'NONE'}  |${bar(r)}`);
@@ -659,15 +855,15 @@ try {
   console.log(waterfall.join('\n'));
   fs.writeFileSync(path.join(logDir,'waterfall.txt'),waterfall.join('\n')+'\n');
   const endDirty=dirty();
-  const e={schema:1,version:v.version,release:v.release,sha,branch:git(v.repo,'branch','--show-current'),headAtStart:sha,headAtEnd:git(v.repo,'rev-parse','HEAD'),treeClean:!startDirty&&!endDirty,dirtyPaths:[...new Set((startDirty+'\n'+endDirty).split('\n').filter(Boolean))],stagedRelease:{...staged,dirty:staged.dirty==='true'},binSha256:binHash,startedAt,finishedAt:new Date().toISOString(),ok:true,...(tierRun.tier!=='full'?{tier:tierRun.tier,tierReason:tierRun.reason}:{}),gateScope:{summary:scope.summary,baseSha:scope.baseSha,changedPaths:scope.changedPaths,notRun:scope.notRun??[],gateChanges,...(fanOut?{fanOut}:{}),...(track?{releaseTrack:{track:track.track,reason:track.reason}}:{})},timing,gates};
+  const e={schema:1,version:v.version,release:v.release,sha,branch:git(v.repo,'branch','--show-current'),headAtStart:sha,headAtEnd:git(v.repo,'rev-parse','HEAD'),treeClean:!startDirty&&!endDirty,dirtyPaths:[...new Set((startDirty+'\n'+endDirty).split('\n').filter(Boolean))],stagedRelease:{...staged,dirty:staged.dirty==='true'},binSha256:binHash,startedAt,finishedAt:new Date().toISOString(),ok:true,...(tierRun.tier!=='full'?{tier:tierRun.tier,tierReason:tierRun.reason}:{}),gateScope:{summary:scope.summary,baseSha:scope.baseSha,changedPaths:scope.changedPaths,notRun:scope.notRun??[],gateChanges,...(fanOut?{fanOut}:{}),...(track?{releaseTrack:{track:track.track,reason:track.reason}}:{})},...(reuse.mode!=='off'||reuse.why?{reuse:{mode:reuse.mode,...(reuse.why?{why:reuse.why}:{}),...(reuse.disabled?{disabled:reuse.disabled}:{}),fingerprint:reuse.fingerprint??null,run:runId,serverFilesHeld:reuse.server.size,jobsHeld:reuse.jobs.size,checkedAgain:reuse.checkedAgain}}:{}),...(preGate.checks?{preGate}:{}),kernel:kernelSeen,timing,gates};
   e.ok=validate(e,{...v,commit:undefined}).length===0;
   fs.writeFileSync(v.file,JSON.stringify(e,null,2)+'\n');
   if(!v['skip-notes']){
     const notesFile=path.join(v.repo,'docs/releases',v.notes);fs.mkdirSync(path.dirname(notesFile),{recursive:true});
     const line=g=>{
-      const status=g.mode==='skip'?'SKIPPED':g.mode==='deferred'?'DEFERRED':gatePass(g)?'PASS':'FAIL';
+      const status=g.mode==='skip'?'SKIPPED':g.mode==='deferred'?'DEFERRED':gatePass(g)?(g.flaky?'PASS (FLAKY)':'PASS'):'FAIL';
       const detail=g.mode==='skip'||g.mode==='selected'||g.mode==='deferred'?`, ${g.mode}: ${g.reason}`:(g.exit!==undefined?`, exit ${g.exit}`:'');
-      return `- ${g.id}: ${status}${detail}`;
+      return `- ${g.id}: ${status}${detail}${remarks(g)}`;
     };
     const unrun=[...(scope.notRun??[]).map(file=>`- not run by any gate: ${file}`),...gateChanges.map(line=>`- ${line}`)];
     const section=`<!-- gate-evidence:begin sha=${sha} release=${v.release} json-sha256=${hash(v.file)} result=${e.ok?'PASS':'FAIL'} -->\n${[...gates.map(line),...unrun].join('\n')}\n<!-- gate-evidence:end -->`;

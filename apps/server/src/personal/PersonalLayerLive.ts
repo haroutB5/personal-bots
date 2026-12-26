@@ -71,6 +71,9 @@ const PersonalBotsSeedLive = Layer.effectDiscard(
         cause,
       }),
     ),
+    // Not waited for: a fresh root's providers are only probed once every layer
+    // is built, so waiting here held "Listening" back for the whole 20 s wait.
+    Effect.forkScoped,
   ),
 );
 

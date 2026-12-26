@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {firstShard,test} from '../hbots-release/tests/shard.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,7 +7,8 @@ import {spawnSync,spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 // The throwaway server's stop tests (kept beside the tool in dev-team/tools/tests): the
 // release-tools gate runs this file for the folder, so importing them runs them there too.
-import './tests/throwaway-stop.test.mjs';
+// A sharded run loads them in the first shard only.
+if(firstShard)await import('./tests/throwaway-stop.test.mjs');
 const here=path.dirname(fileURLToPath(import.meta.url));
 // The tests run their own fixture collectors: a collector control inherited from the shell or a
 // release run (GATE_TIER, GATE_ANDROID_BUILD, ...) must not leak into them (1.67.53 started the
@@ -16,7 +17,7 @@ for(const key of Object.keys(process.env))if(key.startsWith('GATE_'))delete proc
 // So must the scope caps gate-evidence sets for its own heavy-job scope (HEAVY_JOB_MEMORY_HIGH=14G,
 // HEAVY_JOB_CPU_QUOTA, ...): the heavy-job tests check the defaults.
 for(const key of ['HEAVY_JOB_MEMORY_HIGH','HEAVY_JOB_MEMORY_MAX','HEAVY_JOB_SWAP_MAX','HEAVY_JOB_CPU_QUOTA'])delete process.env[key];
-const run=(cmd,args,opts={})=>spawnSync(cmd,args,{encoding:'utf8',timeout:15000,...opts});
+const run=(cmd,args,opts={})=>spawnSync(cmd,args,{encoding:'utf8',timeout:60000,...opts});
 const node=(name,args,opts={})=>run(process.execPath,[path.join(here,name),...args],opts);
 const installScope=(repo)=>{
  const lib=path.join(repo,'scripts/personal/linux/hbots-release/lib');
@@ -92,8 +93,12 @@ test('contending lock reports holder and times out',async()=>{
 test('no new job starts while an hbots release is armed',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hbots-rel-')),bin=path.join(dir,'bin');fs.mkdirSync(bin);
  const stub=(out)=>fs.writeFileSync(path.join(bin,'systemctl'),`#!/usr/bin/env bash\nprintf '%s' '${out}'\n`,{mode:0o755});
- const env=(extra={})=>jobEnv(lockBase(),{HEAVY_JOB_RELEASE_CHECK:'1',PATH:`${bin}:${process.env.PATH}`,...extra});
+ const env=(extra={})=>jobEnv(lockBase(),{HEAVY_JOB_RELEASE_CHECK:'1',HEAVY_JOB_RELEASE_WAIT:'wait',PATH:`${bin}:${process.env.PATH}`,...extra});
  stub('hbots-release-run-9.9.9.service loaded active running x');
+ const started=Date.now();
+ const turn=run('bash',[path.join(here,'heavy-job.sh'),'--label','bot-turn','--wait-seconds','600','--','touch',path.join(dir,'ran')],{env:env({HEAVY_JOB_RELEASE_WAIT:'fail'})});
+ assert.equal(turn.status,75,'a job from a bot turn leaves at once: waiting would keep the release from going idle');
+ assert.match(turn.stderr,/Nothing was started/);assert.ok(Date.now()-started<300_000);assert.equal(fs.existsSync(path.join(dir,'ran')),false);
  const held=run('bash',[path.join(here,'heavy-job.sh'),'--label','during-release','--wait-seconds','0','--','true'],{env:env()});
  assert.equal(held.status,75);assert.match(held.stderr,/release is armed/);
  const bypass=run('bash',[path.join(here,'heavy-job.sh'),'--label','bypass','--wait-seconds','0','--','true'],{env:env({HEAVY_JOB_IGNORE_RELEASE:'1'})});
@@ -233,8 +238,14 @@ test('server-tests and e2e gates start together',()=>{
   fs.writeFileSync(fixture,`import fs from 'node:fs';
 const kind=process.argv[2];
 if(kind.startsWith('server-tests')||kind==='e2e'){
-  fs.appendFileSync(process.env.STARTS,String(Date.now())+'\\n');
-  await new Promise((resolve)=>setTimeout(resolve,1500));
+  // Each of the two waits to see the other start. Run one after the other, the first
+  // gives up and fails; a slow PC only makes them wait longer.
+  fs.appendFileSync(process.env.STARTS,kind+'\\n');
+  const until=Date.now()+30000;
+  while(fs.readFileSync(process.env.STARTS,'utf8').trim().split('\\n').length<2){
+    if(Date.now()>until){console.error(kind+' never saw the other gate start');process.exit(1)}
+    await new Promise((resolve)=>setTimeout(resolve,20));
+  }
 }
 if(kind==='e2e') console.log(JSON.stringify({failed:0,journeys:(process.argv[3]||'j0,j1,j2,j3,j4').split(',').map(id=>({id,ok:true}))}));
 else console.log('Tests 3 passed (3)');`);
@@ -243,9 +254,7 @@ else console.log('Tests 3 passed (3)');`);
   const args=['--version','1.2.3','--release',release,'--repo-root',repo,'--releases-dir',releases,'--gates-json',defFile];
   const r=node('gate-evidence.mjs',args,{env:jobEnv(lockBase(),{STARTS:starts})});
   assert.equal(r.status,0,r.stdout+r.stderr);
-  const times=fs.readFileSync(starts,'utf8').trim().split('\n').map(Number);
-  assert.equal(times.length,2);
-  assert.ok(Math.max(...times)-Math.min(...times)<500,`start spread ${Math.max(...times)-Math.min(...times)} ms`);
+  assert.equal(fs.readFileSync(starts,'utf8').trim().split('\n').length,2);
   const evidence=JSON.parse(fs.readFileSync(path.join(dir,'gate-evidence.json'),'utf8'));
   assert.equal(evidence.gates.find((gate)=>gate.id==='server-tests').counts.passed,3);
  }finally{fs.rmSync(root,{recursive:true,force:true})}
@@ -268,8 +277,17 @@ test('server-tests lanes and e2e run together within the CPU budget, one at a ti
    fs.writeFileSync(fixture,`import fs from 'node:fs';
 const kind=process.argv[2];
 if(kind.startsWith('server-tests')||kind==='e2e'){
-  fs.appendFileSync(process.env.STARTS,kind+':'+Date.now()+'\\n');
-  await new Promise((resolve)=>setTimeout(resolve,400));
+  // With WAIT_FOR set, each waits to see that many started, so only jobs that run side by
+  // side get through; a slow PC only makes them wait longer.
+  const started=()=>fs.readFileSync(process.env.STARTS,'utf8').split('\\n').filter((line)=>line.startsWith('start ')).length;
+  fs.appendFileSync(process.env.STARTS,'start '+kind+'\\n');
+  const until=Date.now()+30000;
+  while(started()<Number(process.env.WAIT_FOR??0)){
+    if(Date.now()>until){console.error(kind+' never saw the others start');process.exit(1)}
+    await new Promise((resolve)=>setTimeout(resolve,20));
+  }
+  await new Promise((resolve)=>setTimeout(resolve,100));
+  fs.appendFileSync(process.env.STARTS,'end '+kind+'\\n');
 }
 if(kind==='e2e') console.log(JSON.stringify({failed:0,journeys:(process.argv[3]||'j0,j1,j2,j3,j4').split(',').map(id=>({id,ok:true}))}));
 else console.log('Tests 3 passed (3)');`);
@@ -280,23 +298,20 @@ else console.log('Tests 3 passed (3)');`);
    const args=['--version','1.2.3','--release',release,'--repo-root',repo,'--releases-dir',releases,'--gates-json',defFile];
    const r=node('gate-evidence.mjs',args,{env:jobEnv(lockBase(),{STARTS:starts,GATE_MEM_RESERVE_MB:'0',...extra})});
    assert.equal(r.status,0,r.stdout+r.stderr);
-   const rows=fs.readFileSync(starts,'utf8').trim().split('\n').map((line)=>line.split(':')).map(([id,at])=>[id,Number(at)]);
+   const rows=fs.readFileSync(starts,'utf8').trim().split('\n').map((line)=>line.split(' '));
    const evidence=JSON.parse(fs.readFileSync(path.join(dir,'gate-evidence.json'),'utf8'));
    return {rows,evidence,stdout:r.stdout,dir};
   }finally{fs.rmSync(root,{recursive:true,force:true})}
  };
- const together=once({});
- const times=together.rows.map(([,at])=>at);
- assert.equal(together.rows.length,3,'two lanes and e2e');
- assert.ok(Math.max(...times)-Math.min(...times)<350,`all three start together: spread ${Math.max(...times)-Math.min(...times)} ms`);
+ const together=once({WAIT_FOR:'3'});
+ assert.equal(together.rows.filter(([what])=>what==='start').length,3,'two lanes and e2e');
  // The waterfall: printed, and kept in the evidence with every planned gate.
  assert.match(together.stdout,/^gate timing: \d+ s wall, \d+ s if serial; budget \d+ of \d+ cores/m);
  assert.match(together.stdout,/^  server-tests +whole +start +\d+ s +\d+ s +2 jobs PASS/m);
- assert.equal(together.evidence.timing.rows.length,10);
+ assert.equal(together.evidence.timing.rows.length,11,"ten gates and the pre-gate");
  assert.equal(together.evidence.gates.find(g=>g.id==='server-tests').timing.jobs.length,2);
  const serial=once({GATE_CPU_BUDGET:'1'});
- const sorted=serial.rows.map(([,at])=>at).sort((a,b)=>a-b);
- for(let i=1;i<sorted.length;i++)assert.ok(sorted[i]-sorted[i-1]>=350,`budget 1 runs one job at a time: gap ${sorted[i]-sorted[i-1]} ms`);
+ assert.deepEqual(serial.rows.map(([what])=>what),['start','end','start','end','start','end'],'budget 1 runs one job at a time');
  assert.equal(serial.evidence.timing.cpuBudget,1);
 });
 test('a selected server-tests set is cut into balanced chunks whose union is the plan, guards in the first only',()=>{
@@ -339,8 +354,8 @@ else { console.log('ARGS '+process.argv.slice(3).join(' ')); console.log('Tests 
   assert.equal(node('check-gate-evidence.mjs',args.filter(a=>!['--gates-json',defFile,'--skip-notes'].includes(a))).status,0);
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });
-// Three Android slots, the live setting. Slot 1 is `<base>-android.lock`, slots 2 and 3
-// `<base>-android-2.lock` and `<base>-android-3.lock`; slots 2 and 3 need HEAVY_JOB_ANDROID_MIN_FREE_GB (8) of MemAvailable, which
+// Android slots: three by default. Slot 1 is `<base>-android.lock`, slots 2 and 3 `<base>-android-2.lock`
+// and `-android-3.lock`; slots 2 and up need HEAVY_JOB_ANDROID_MIN_FREE_GB (8) of MemAvailable, which
 // HEAVY_JOB_MEMFREE_OVERRIDE_GB (test-only) replaces so the tests do not depend on the real RAM.
 const androidJob=(base,label,extraEnv={},cmd=['sleep','3'])=>{
  const env=jobEnv(base,{HEAVY_JOB_MIN_FREE_GB:'0',HEAVY_JOB_MEMFREE_OVERRIDE_GB:'31',...extraEnv});
@@ -349,22 +364,28 @@ const androidJob=(base,label,extraEnv={},cmd=['sleep','3'])=>{
 };
 test('the android lane runs three Gradle or emulator jobs at once, a fourth waits; light jobs pass beside them',async()=>{
  const base=lockBase();
- // One after the other, so each job's slot is known.
- const a=androidJob(base,'gradle-a');await a.started;
- const b=androidJob(base,'emulator-b');await b.started;
- const c=androidJob(base,'emulator-c');await c.started;
+ // Both jobs hold their slot until the checks are done. gradle-a starts first, so
+ // slot 1 is its by order and not by which shell won the race.
+ const hold=['timeout','60','bash','-c',`until [ -e '${base}.go' ]; do sleep 0.05; done`];
+ const a=androidJob(base,'gradle-a',{},hold);
+ await a.started;
+ const b=androidJob(base,'emulator-b',{},hold);
+ await b.started;
  assert.match(fs.readFileSync(`${base}-android.lock`,'utf8'),/label=gradle-a .*lane=android/);
  assert.match(fs.readFileSync(`${base}-android-2.lock`,'utf8'),/label=emulator-b .*lane=android/);
- assert.match(fs.readFileSync(`${base}-android-3.lock`,'utf8'),/label=emulator-c .*lane=android/);
- const fourth=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-d','--lane','android','--wait-seconds','0','--','true'],{env:a.env});
+ const c=androidJob(base,'emulator-d',{},hold);
+ await c.started;
+ assert.match(fs.readFileSync(`${base}-android-3.lock`,'utf8'),/label=emulator-d .*lane=android/);
+ const fourth=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-c','--lane','android','--wait-seconds','0','--','true'],{env:a.env});
  assert.equal(fourth.status,75,fourth.stderr);
- assert.match(fourth.stderr,/waiting for the Android lane/);assert.match(fourth.stderr,/slot 1: .*gradle-a/);assert.match(fourth.stderr,/slot 2: .*emulator-b/);assert.match(fourth.stderr,/slot 3: .*emulator-c/);
+ assert.match(fourth.stderr,/waiting for the Android lane/);assert.match(fourth.stderr,/slot 1: .*gradle-a/);assert.match(fourth.stderr,/slot 2: .*emulator-b/);assert.match(fourth.stderr,/slot 3: .*emulator-d/);
  const light=run('bash',[path.join(here,'heavy-job.sh'),'--label','tsc-c','--wait-seconds','0','--','true'],{env:a.env});
  assert.equal(light.status,0,light.stderr);
  const bad=run('bash',[path.join(here,'heavy-job.sh'),'--label','bad','--lane','gpu','--','true'],{env:a.env});
  assert.equal(bad.status,2);
+ fs.writeFileSync(`${base}.go`,'');
  await Promise.all([a.done,b.done,c.done]);
- const after=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-d','--lane','android','--wait-seconds','0','--','true'],{env:a.env});
+ const after=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-c','--lane','android','--wait-seconds','0','--','true'],{env:a.env});
  assert.equal(after.status,0,after.stderr);
 });
 test('android slot 2 is refused while free memory is under the threshold; HEAVY_JOB_ANDROID_SLOTS=1 keeps one',async()=>{
@@ -400,9 +421,10 @@ test('the gate collector runs an android job in a free slot and fills slot 2 whe
  const env={...holder.env,GATE_ANDROID_PROBE_BASE:base};
  const src=fs.readFileSync(path.join(here,'gate-evidence.mjs'),'utf8');
  const script=/const ANDROID_SLOT_SCRIPT=`([\s\S]*?)`;/.exec(src)[1].replace(/\\\$/g,'$');
- const r=run('bash',['-c',script,'android-slot',`${base}-android.lock`,`${base}-android-2.lock`,'2','8','readlink /proc/self/fd/7'],{env});
+ const slots=['','-2','-3'].map(n=>`${base}-android${n}.lock`);
+ const r=run('bash',['-c',script,'android-slot','readlink /proc/self/fd/7','8',...slots],{env});
  assert.equal(r.status,0,r.stderr);assert.equal(r.stdout.trim(),`${base}-android-2.lock`);
- const low=run('bash',['-c',script.replace('10800','1'),'android-slot',`${base}-android.lock`,`${base}-android-2.lock`,'2','8','true'],{env:{...env,HEAVY_JOB_MEMFREE_OVERRIDE_GB:'7'}});
+ const low=run('bash',['-c',script.replace('10800','1'),'android-slot','true','8',...slots],{env:{...env,HEAVY_JOB_MEMFREE_OVERRIDE_GB:'7'}});
  assert.equal(low.status,75,low.stderr);
  await holder.done;
 });
@@ -426,8 +448,8 @@ test('a changed test that no gate runs is printed, recorded and noted',()=>{
   git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
   fs.writeFileSync(path.join(repo,'source'),'fixture');git('add','.');git('commit','-qm','base');
   const base=git('rev-parse','HEAD');
-  fs.mkdirSync(path.join(repo,'packages/shared/src'),{recursive:true});
-  fs.writeFileSync(path.join(repo,'packages/shared/src/Orphan.test.ts'),'export {};\n');
+  fs.mkdirSync(path.join(repo,'packages/tailscale/src'),{recursive:true});
+  fs.writeFileSync(path.join(repo,'packages/tailscale/src/Orphan.test.ts'),'export {};\n');
   git('add','-A');git('commit','-qm','a test no gate runs');
   const sha=git('rev-parse','HEAD'),release=sha.slice(0,12),dir=path.join(releases,release);
   fs.mkdirSync(path.join(dir,'dist'),{recursive:true});fs.writeFileSync(path.join(dir,'dist/bin.mjs'),'fixture artifact');
@@ -442,14 +464,14 @@ else console.log('Tests 3 passed (3)');`);
   const args=['--version','1.2.3','--release',release,'--repo-root',repo,'--releases-dir',releases,'--gates-json',defFile];
   const dry=node('gate-evidence.mjs',[...args,'--dry-run'],{env:{...process.env,HBOTS_HEAVY_JOB_HELD:''}});
   assert.equal(dry.status,0,dry.stdout+dry.stderr);
-  assert.match(dry.stdout,/^not run by any gate: packages\/shared\/src\/Orphan\.test\.ts$/m);
+  assert.match(dry.stdout,/^not run by any gate: packages\/tailscale\/src\/Orphan\.test\.ts$/m);
   const r=node('gate-evidence.mjs',args,{env:jobEnv(lockBase())});
   assert.equal(r.status,0,r.stdout+r.stderr);
-  assert.match(r.stdout,/^not run by any gate: packages\/shared\/src\/Orphan\.test\.ts$/m);
+  assert.match(r.stdout,/^not run by any gate: packages\/tailscale\/src\/Orphan\.test\.ts$/m);
   const evidence=JSON.parse(fs.readFileSync(path.join(dir,'gate-evidence.json'),'utf8'));
-  assert.deepEqual(evidence.gateScope.notRun,['packages/shared/src/Orphan.test.ts']);
+  assert.deepEqual(evidence.gateScope.notRun,['packages/tailscale/src/Orphan.test.ts']);
   const notes=fs.readFileSync(path.join(repo,'docs/releases',fs.readdirSync(path.join(repo,'docs/releases'))[0]),'utf8');
-  assert.match(notes,/^- not run by any gate: packages\/shared\/src\/Orphan\.test\.ts$/m);
+  assert.match(notes,/^- not run by any gate: packages\/tailscale\/src\/Orphan\.test\.ts$/m);
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });
 test('a change that edits a gate command in its own gates file runs the base command and the edit is reported',()=>{
@@ -602,7 +624,7 @@ test('a dry run prints each gate with the table reason and runs nothing',()=>{
   assert.match(r.stdout,/dry run: 0 of 9 gates would run/);
   r=dry(server);
   assert.equal(r.status,0,r.stdout+r.stderr);
-  assert.match(r.stdout,/^server-tests: SELECTED \[5\] \(server-tests inputs changed: apps\/server\/src\/index\.ts; selected 5 test files\)$/m);
+  assert.match(r.stdout,/^server-tests: SELECTED \[6\] \(server-tests inputs changed: apps\/server\/src\/index\.ts; selected 6 test files\)$/m);
   assert.match(r.stdout,/^server-tsc: WHOLE \(server-tsc inputs changed: apps\/server\/src\/index\.ts\)$/m);
   assert.match(r.stdout,/^e2e: SELECTED \[12\] /m);
   assert.match(r.stdout,/^hbots-mobile-kotlin: SKIP /m);
@@ -1060,7 +1082,7 @@ else console.log('Tests 1 passed (1)');`);
   // Nested in a heavy-job scope it does not own, the collector leaves that scope alone.
   const sibling=path.join(root,'sibling.pid'),unit=`heavy-job-${process.pid}${Date.now()%100000}`;
   const nested=run('systemd-run',['--user','--scope','--quiet','--collect',`--unit=${unit}`,'--','bash','-c',
-   `sleep 300 & echo $! > '${sibling}'; '${process.execPath}' '${path.join(here,'gate-evidence.mjs')}' "$@"`,'x',...args],
+   `sleep 300 >/dev/null 2>&1 & echo $! > '${sibling}'; '${process.execPath}' '${path.join(here,'gate-evidence.mjs')}' "$@"`,'x',...args],
    {env:jobEnv(lockBase(),{GATE_MEM_RESERVE_MB:'0',GATE_SKIP_PREFLIGHT:'1'}),timeout:60000});
   const sib=Number(fs.readFileSync(sibling,'utf8'));
   let sibAlive=true;try{process.kill(sib,0)}catch{sibAlive=false}

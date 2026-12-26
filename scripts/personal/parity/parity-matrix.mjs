@@ -5,8 +5,10 @@
 //
 // Usage:
 //   node parity-matrix.mjs <repo> [--ref personal-bots/main] [--android-ref feat/hbots-mobile-scaffold]
-//                          [--out parity.json] [--check] [--require-done <PR id,...>] [--list <kind>]
+//                          [--out parity.json | --compare parity.json] [--check] [--require-done <PR id,...>] [--list <kind>]
 //
+// --compare writes nothing: it fails (exit 1) when the given file is not what this run would
+// write. The gate uses it, so checking a tree never changes a tracked file.
 // --check fails (exit 1) when a web item has no PR rule, which is how the gate catches a new
 // web screen Android lacks. It also fails while an item routed to a PR in parity.ts MERGED_PRS
 // is not done, which is how a new field in an already-ported web file fails the same build.
@@ -21,7 +23,7 @@ const argv = process.argv.slice(2);
 const repo = argv[0];
 if (!repo || repo.startsWith("--")) {
   console.error(
-    "Usage: node parity-matrix.mjs <repo> [--ref <ref>] [--android-ref <ref>] [--out <file>] [--check] [--require-done <ids>] [--list <kind>]",
+    "Usage: node parity-matrix.mjs <repo> [--ref <ref>] [--android-ref <ref>] [--out <file> | --compare <file>] [--check] [--require-done <ids>] [--list <kind>]",
   );
   process.exit(2);
 }
@@ -35,6 +37,14 @@ const OUT = opt(
   "--out",
   NodePath.join(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "parity.json"),
 );
+const COMPARE = opt("--compare", null);
+if (
+  argv.includes("--compare") &&
+  (!COMPARE || COMPARE.startsWith("--") || argv.includes("--out"))
+) {
+  console.error("--compare needs a file, and cannot be used with --out");
+  process.exit(2);
+}
 const CHECK = argv.includes("--check");
 const REQUIRE_DONE = (opt("--require-done", "") || "").split(",").filter(Boolean);
 const LIST = opt("--list", null);
@@ -53,7 +63,40 @@ const lsTree = (ref, dir) => {
   }
 };
 const cache = new Map();
+// One `git cat-file --batch` per ref reads the whole scanned tree; a `git show` per file
+// was most of this gate's time. A path outside these dirs still falls back to `git show`.
+const PREFETCH_DIRS = [
+  "apps/web/src",
+  "packages/contracts/src",
+  "packages/personal-client/src",
+  "apps/hbots-mobile/src",
+];
+const prefetched = new Set();
+const prefetch = (ref) => {
+  if (prefetched.has(ref)) return;
+  prefetched.add(ref);
+  const names = PREFETCH_DIRS.flatMap((dir) => lsTree(ref, dir)).filter((name) =>
+    /\.(?:tsx?|json)$/.test(name),
+  );
+  if (!names.length) return;
+  const out = NodeChildProcess.execFileSync("git", ["-C", repo, "cat-file", "--batch"], {
+    input: names.map((name) => `${ref}:${name}\n`).join(""),
+    maxBuffer: 1 << 28,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let at = 0;
+  for (const name of names) {
+    const eol = out.indexOf(10, at);
+    const header = out.toString("utf8", at, eol);
+    at = eol + 1;
+    if (header.endsWith(" missing")) continue;
+    const size = Number(header.split(" ")[2]);
+    cache.set(`${ref}:${name}`, out.toString("utf8", at, at + size));
+    at += size + 1;
+  }
+};
 const show = (ref, path) => {
+  prefetch(ref);
   const key = `${ref}:${path}`;
   if (!cache.has(key)) {
     try {
@@ -738,10 +781,12 @@ const out = {
   serverOnlyMethods,
   items: items.map(({ file: _file, ...rest }) => rest),
 };
-NodeFS.writeFileSync(OUT, `${JSON.stringify(out, null, 2)}\n`);
-const formatter = NodePath.join(repo, "node_modules/.bin/vp");
-if (NodeFS.existsSync(formatter))
-  NodeChildProcess.execFileSync(formatter, ["fmt", OUT], { stdio: "ignore" });
+if (!COMPARE) {
+  NodeFS.writeFileSync(OUT, `${JSON.stringify(out, null, 2)}\n`);
+  const formatter = NodePath.join(repo, "node_modules/.bin/vp");
+  if (NodeFS.existsSync(formatter))
+    NodeChildProcess.execFileSync(formatter, ["fmt", OUT], { stdio: "ignore" });
+}
 
 if (LIST)
   for (const it of items.filter((i) => i.kind === LIST || i.status === LIST || i.pr === LIST))
@@ -766,9 +811,34 @@ console.log(
 console.log(
   `personal methods in contract ${contractMethods.length}, called by web ${rpcDefs.size}, server or other clients only ${serverOnlyMethods.length}`,
 );
-console.log(`wrote ${OUT}`);
 
 let failed = false;
+if (!COMPARE) console.log(`wrote ${OUT}`);
+else {
+  // Values and their order must match; only white space may differ.
+  const lines = (value) => JSON.stringify(value, null, 1).split("\n");
+  let committed;
+  try {
+    committed = lines(JSON.parse(NodeFS.readFileSync(COMPARE, "utf8")));
+  } catch (error) {
+    committed = [`unreadable: ${error.message}`];
+  }
+  const now = lines(out);
+  const at = now.findIndex((line, index) => line !== committed[index]);
+  if (at === -1 && now.length === committed.length) console.log(`${COMPARE} is up to date`);
+  else {
+    failed = true;
+    const first = Math.max(0, at === -1 ? now.length : at);
+    console.error(
+      [
+        `FAIL ${COMPARE} is out of date (${committed.length} lines, now ${now.length}). First difference:`,
+        ...committed.slice(first, first + 3).map((line) => `  - ${line}`),
+        ...now.slice(first, first + 3).map((line) => `  + ${line}`),
+        "Write it again: node scripts/personal/parity/parity-matrix.mjs . --ref HEAD --android-ref HEAD --client-ref HEAD --out scripts/personal/parity/parity.json",
+      ].join("\n"),
+    );
+  }
+}
 if (CHECK && unassigned.length) {
   failed = true;
   console.error(

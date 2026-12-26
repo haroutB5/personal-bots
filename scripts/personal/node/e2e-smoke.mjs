@@ -5,7 +5,9 @@
 //
 //   e2e-smoke.mjs --release <folder|worktree|sha12> [--journey a,b]
 //                 [--name <n>] [--artifacts-dir <dir>] [--suite-timeout <s>]
-//                 [--browser <brave>] [--json]
+//                 [--browser <brave>] [--json] [--lanes <n>]
+//
+// `--lanes n` runs the journeys in n of these side by side (e2e-lanes.mjs).
 //
 // Exit code: 0 all journeys passed; 1 a journey failed; 2 setup failed;
 // 3 something was left behind or the suite timed out. `--json` prints one line
@@ -17,6 +19,7 @@ import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
+import { runLanes, wantedJourneys } from "./e2e-lanes.mjs";
 import { foundRootFor } from "./throwaway.mjs";
 
 const HERE = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
@@ -98,6 +101,34 @@ const onlySmoke = wanted !== null && wanted.every((id) => SMOKE_FIVE.has(id));
 const suiteTimeout =
   Number(args["suite-timeout"]) > 0 ? Number(args["suite-timeout"]) : onlySmoke ? 180 : 600;
 if (args.browser) process.env.E2E_BROWSER_EXECUTABLE = args.browser;
+// Every server this run starts inherits it: the desktop stop chord is the live server's.
+process.env.PB_DESKTOP_LINUX_STOP_CHORD = "off";
+
+if (Number(args.lanes) > 1) {
+  // run.mjs owns the list, so a new journey is in a lane the day it is added.
+  const listed = NodeChildProcess.spawnSync(process.execPath, [RUNNER, "--list"], {
+    encoding: "utf8",
+  });
+  let ids;
+  try {
+    ids = wantedJourneys(JSON.parse(listed.stdout), wanted);
+  } catch (error) {
+    console.error(`e2e-smoke: ${error.message}${listed.stderr ? `\n${listed.stderr}` : ""}`);
+    process.exit(2);
+  }
+  if (ids.length > 1) {
+    await runLanes({
+      smoke: NodeURL.fileURLToPath(import.meta.url),
+      ids,
+      count: Math.floor(Number(args.lanes)),
+      name,
+      release: args.release,
+      artifacts,
+      extraArgs: args["suite-timeout"] ? ["--suite-timeout", args["suite-timeout"]] : [],
+      json: args.json,
+    });
+  }
+}
 
 const startedAt = Date.now();
 let server = null;

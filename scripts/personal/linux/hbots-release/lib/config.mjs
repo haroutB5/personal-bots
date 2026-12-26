@@ -79,6 +79,8 @@ export function loadConfig(env = process.env) {
     port: n("PORT", PORT),
     lookMs: n("LOOK_MS", 15_000),
     quietLooks: n("QUIET_LOOKS", 4),
+    /** Length of the last idle look, right before the restart. */
+    quickCheckMs: n("QUICK_CHECK_MS", 3000),
     eventsQuietMs: n("EVENTS_QUIET_MS", 90_000),
     // The server's own idle report (lib/activity.mjs): fewer looks, because it knows when its last turn ended.
     reportLookMs: n("REPORT_LOOK_MS", 5000),

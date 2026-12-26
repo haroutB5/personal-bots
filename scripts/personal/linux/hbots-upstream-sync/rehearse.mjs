@@ -123,6 +123,7 @@ function cleanEnv(root) {
     XDG_CACHE_HOME: NodePath.join(root, "homes/cache"),
     SQLITE_TMPDIR: NodePath.join(SNAP, "tmp"),
     T3CODE_PERSONAL_SCHEDULERS: "off",
+    PB_DESKTOP_LINUX_STOP_CHORD: "off",
     T3CODE_AUTO_CONNECT: "false",
     T3CODE_ENVIRONMENT_LABEL: "Sync rehearsal",
   };

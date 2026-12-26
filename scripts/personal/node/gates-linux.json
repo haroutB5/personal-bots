@@ -47,16 +47,28 @@
   {
     "id": "personal-client",
     "kind": "vitest",
-    "title": "Personal client package tests",
+    "title": "Client package tests (personal-client, contracts, shared, client-runtime)",
     "cwd": "packages/personal-client",
-    "commands": ["NODE_ENV=test vp test run", "npx tsc --noEmit"]
+    "commands": [
+      "NODE_ENV=test vp test run",
+      "npx tsc --noEmit",
+      "cd ../.. && NODE_ENV=test ./node_modules/.bin/vp test run packages/contracts packages/shared packages/client-runtime"
+    ],
+    "concurrent": [
+      ["NODE_ENV=test vp test run"],
+      ["npx tsc --noEmit"],
+      [
+        "cd ../.. && NODE_ENV=test ./node_modules/.bin/vp test run packages/contracts packages/shared packages/client-runtime"
+      ]
+    ]
   },
   {
     "id": "hbots-mobile",
     "kind": "vitest",
     "title": "hbots Android app lint, typecheck and JS tests",
     "cwd": "apps/hbots-mobile",
-    "commands": ["effect-tsgo vp lint .", "npx tsc --noEmit", "NODE_ENV=test vp test run"]
+    "commands": ["effect-tsgo vp lint .", "npx tsc --noEmit", "NODE_ENV=test vp test run"],
+    "concurrent": [["effect-tsgo vp lint ."], ["npx tsc --noEmit"], ["NODE_ENV=test vp test run"]]
   },
   {
     "id": "hbots-mobile-kotlin",
@@ -82,7 +94,7 @@
     "title": "Web to Android parity",
     "cwd": ".",
     "commands": [
-      "node scripts/personal/parity/parity-matrix.mjs . --ref HEAD --android-ref HEAD --client-ref HEAD --check --out scripts/personal/parity/parity.json && git diff --exit-code scripts/personal/parity/parity.json"
+      "node scripts/personal/parity/parity-matrix.mjs . --ref HEAD --android-ref HEAD --client-ref HEAD --check --compare scripts/personal/parity/parity.json"
     ]
   }
 ]

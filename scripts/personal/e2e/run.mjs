@@ -42,6 +42,22 @@ function parseArgs(argv) {
 const stripAnsi = (text) => text.replace(/\u001b\[[0-9;]*m/g, "");
 
 const args = parseArgs(process.argv.slice(2));
+// The default gate runs the five smoke journeys, the offline send queue (the server really goes away) and the
+// phone-loses-network journeys. Self-tests only run by name.
+const DEFAULT_JOURNEYS = [
+  ...JOURNEYS,
+  ...CONTINUE_JOURNEYS,
+  ...OFFLINE_JOURNEYS,
+  ...NETWORK_JOURNEYS,
+];
+// e2e-smoke.mjs --lanes asks for the names, to share them out.
+if (process.argv.includes("--list")) {
+  const ids = (journeys) => journeys.map((journey) => journey.id);
+  console.log(
+    JSON.stringify({ defaults: ids(DEFAULT_JOURNEYS), selftests: ids(SELFTEST_JOURNEYS) }),
+  );
+  process.exit(0);
+}
 const origin = args.url?.replace(/\/$/, "");
 const outDir = args.out;
 if (!origin || !args.pair || !outDir) {
@@ -57,14 +73,6 @@ const wanted = args.journeys
       .map((id) => id.trim())
       .filter(Boolean)
   : null;
-// The default gate runs the five smoke journeys, the offline send queue (the server really goes away) and the
-// phone-loses-network journeys. Self-tests only run by name.
-const DEFAULT_JOURNEYS = [
-  ...JOURNEYS,
-  ...CONTINUE_JOURNEYS,
-  ...OFFLINE_JOURNEYS,
-  ...NETWORK_JOURNEYS,
-];
 const selected = wanted
   ? [...DEFAULT_JOURNEYS, ...SELFTEST_JOURNEYS].filter((journey) => wanted.includes(journey.id))
   : DEFAULT_JOURNEYS;
