@@ -183,6 +183,28 @@ describe("ProviderLaunchHooks", () => {
     }),
   );
 
+  it.effect("keeps a slash command quoted in the context from running on Antigravity", () =>
+    Effect.gen(function* () {
+      const hooks = makePersonalProviderLaunchHooks({
+        turnContext: turnContext({ bot: true, extraContext: "Rule: never type /teamwork here" }),
+        projectionStore: noRecords,
+      });
+      // agy runs a known command found anywhere in the prompt.
+      const antigravity = yield* hooks.prepareTurn(
+        turnInput({
+          session: {
+            driver: ProviderDriverKind.make("antigravity"),
+            createdAt: DateTime.makeUnsafe("2026-12-16T09:00:00.000Z"),
+          },
+        }),
+      );
+      expect(antigravity.context).toContain("teamwork");
+      expect(antigravity.context).not.toMatch(/(?:^|\s)\/teamwork\b/u);
+      const claude = yield* hooks.prepareTurn(turnInput());
+      expect(claude.context).toBe("Rule: never type /teamwork here");
+    }),
+  );
+
   it.effect("delivery bookkeeping that fails never fails the turn", () =>
     Effect.gen(function* () {
       const hooks = makePersonalProviderLaunchHooks({

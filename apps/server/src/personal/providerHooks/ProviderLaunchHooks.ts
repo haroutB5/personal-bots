@@ -26,6 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import type { McpCapability } from "../../mcp/McpInvocationContext.ts";
+import { quoteSlashCommands } from "../../orchestration-v2/ContextHandoffDelivery.ts";
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
 import {
   buildChatHandoff,
@@ -265,13 +266,15 @@ export const makePersonalProviderLaunchHooks = (deps: {
           ? yield* taskChatHandoff(input, turn)
           : undefined;
       const extraContext = turn.extraContext ?? "";
+      const context = [handoff ?? "", extraContext].filter((part) => part !== "").join("\n\n");
       return {
         // The personal layer may rewrite the prompt text of the message this run answers.
         rewrite: (message) =>
           message.id === input.message.id
             ? ({ ...message, text: turn.text } as typeof message)
             : message,
-        context: [handoff ?? "", extraContext].filter((part) => part !== "").join("\n\n"),
+        // agy runs a known command found anywhere in the prompt, saved memory included.
+        context: input.session.driver === "antigravity" ? quoteSlashCommands(context) : context,
         // Personal turn context (memory, call summaries, the task chat tail) is part of the
         // prompt, so it needs the same wrapper as a handoff.
         carriesContext: handoff !== undefined || extraContext.length > 0,
