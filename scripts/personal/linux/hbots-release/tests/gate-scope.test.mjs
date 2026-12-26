@@ -8,12 +8,16 @@ import * as NodeChildProcess from "node:child_process";
 import { CHECKS, classifyPath, commandsFor, planChecks } from "../lib/gateScope.mjs";
 import { fsReader, gitReader } from "../lib/serverTestSelect.mjs";
 import { planEvidenceProblems } from "../lib/seal.mjs";
+import { cachedReader } from "./plannerReplay.mjs";
 
 const ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const REPO = NodePath.resolve(ROOT, "../../../..");
 const SCRATCH = NodePath.join(REPO, ".tmp");
 NodeFS.mkdirSync(SCRATCH, { recursive: true });
 const GATES_JSON = NodePath.join(REPO, "scripts/personal/node/gates-linux.scoped.json");
+
+// The checkout read once, with one import graph, for the plans over the real tree.
+const TREE = cachedReader(fsReader(REPO));
 
 const git = (repo, ...args) => {
   const result = NodeChildProcess.spawnSync("git", ["-C", repo, ...args], {
@@ -196,18 +200,18 @@ NodeTest.test(
 // 1.68.15 shipped a new HandoffScratch.test.ts that no gate ran.
 NodeTest.test("a hand-over archive change runs every test that unpacks one", () => {
   const scope = planChecks(["apps/server/src/peer/handoff/HandoffScratch.ts"], {
-    reader: fsReader(REPO),
+    reader: TREE,
   });
   const { args } = planOf(scope, "server-tests");
   for (const name of ["HandoffScratch", "HandoffImport", "ThreadHandoff"])
     NodeAssert.ok(args.includes(`src/peer/handoff/${name}.test.ts`), name);
   const own = "apps/server/src/peer/handoff/HandoffScratch.test.ts";
-  NodeAssert.deepEqual(planChecks([own], { reader: fsReader(REPO) }).notRun, []);
+  NodeAssert.deepEqual(planChecks([own], { reader: TREE }).notRun, []);
 });
 
 NodeTest.test("a version-bump-only diff runs only hbots-mobile", () => {
   const scope = planChecks(["scripts/personal/app-version.txt", "apps/hbots-mobile/package.json"], {
-    reader: fsReader(REPO),
+    reader: TREE,
   });
   NodeAssert.deepEqual(running(scope), ["hbots-mobile"]);
   NodeAssert.equal(planOf(scope, "hbots-mobile").mode, "whole");
@@ -215,7 +219,7 @@ NodeTest.test("a version-bump-only diff runs only hbots-mobile", () => {
 
 NodeTest.test("a release-tools diff runs only release-tools", () => {
   const scope = planChecks(["scripts/personal/linux/hbots-release/lib/gateScope.mjs"], {
-    reader: fsReader(REPO),
+    reader: TREE,
   });
   NodeAssert.deepEqual(running(scope), ["release-tools"]);
   const plan = planOf(scope, "release-tools");
@@ -227,7 +231,7 @@ NodeTest.test("a release-tools diff runs only release-tools", () => {
 
 NodeTest.test("a literal path change selects its reader test", () => {
   const scope = planChecks(["apps/server/scripts/acp-mock-agent.ts"], {
-    reader: fsReader(REPO),
+    reader: TREE,
   });
   const plan = planOf(scope, "server-tests");
   NodeAssert.equal(plan.mode, "selected");
@@ -239,7 +243,7 @@ NodeTest.test("a Kotlin module change selects that module and its dependents", (
     [
       "apps/hbots-mobile/modules/hbots-updater/android/src/main/java/expo/modules/hbotsupdater/UpdateWorker.kt",
     ],
-    { reader: fsReader(REPO) },
+    { reader: TREE },
   );
   const plan = planOf(scope, "hbots-mobile-kotlin");
   NodeAssert.equal(plan.mode, "selected");
@@ -248,7 +252,7 @@ NodeTest.test("a Kotlin module change selects that module and its dependents", (
     ":hbots-updater:testDebugUnitTest",
   ]);
   const whole = planOf(
-    planChecks(["package.json"], { reader: fsReader(REPO) }),
+    planChecks(["package.json"], { reader: TREE }),
     "hbots-mobile-kotlin",
   );
   NodeAssert.equal(whole.mode, "whole");
@@ -257,7 +261,7 @@ NodeTest.test("a Kotlin module change selects that module and its dependents", (
 });
 
 NodeTest.test("an unmapped path stops the plan", () => {
-  const scope = planChecks(["brand-new-area/file.ts"], { reader: fsReader(REPO) });
+  const scope = planChecks(["brand-new-area/file.ts"], { reader: TREE });
   NodeAssert.equal(scope.error, "unmapped");
   NodeAssert.deepEqual(scope.paths, ["brand-new-area/file.ts"]);
 });
@@ -509,7 +513,7 @@ NodeTest.test("a selected server set over 150 files runs every file in some lane
 
 NodeTest.test("a path a gate reads by name still runs the checks of its own area", () => {
   for (const file of ["apps/hbots-mobile/src/pairing.ts", "apps/hbots-mobile/src/dpop.ts"]) {
-    const scope = planChecks([file], { reader: fsReader(REPO) });
+    const scope = planChecks([file], { reader: TREE });
     const ran = running(scope);
     for (const id of ["server-tests", "hbots-mobile", "parity"])
       NodeAssert.ok(ran.includes(id), `${file} must run ${id}, ran ${ran.join(",")}`);
@@ -529,14 +533,14 @@ NodeTest.test("vitest setup and config files run the server tests whole", () => 
     "packages/shared/src/testing/xdgGlobalSetup.ts",
     "packages/contracts/package.json",
   ]) {
-    const plan = planOf(planChecks([file], { reader: fsReader(REPO) }), "server-tests");
+    const plan = planOf(planChecks([file], { reader: TREE }), "server-tests");
     NodeAssert.equal(plan.mode, "whole", file);
     NodeAssert.ok(plan.args.includes("src/personal"), file);
   }
   // an ordinary source file still selects.
   const plan = planOf(
     planChecks(["apps/server/src/personal/push/PersonalPushService.ts"], {
-      reader: fsReader(REPO),
+      reader: TREE,
     }),
     "server-tests",
   );
@@ -545,7 +549,7 @@ NodeTest.test("vitest setup and config files run the server tests whole", () => 
 
 NodeTest.test("a file read by path selects its reader whatever its extension", () => {
   const select = (file) =>
-    planOf(planChecks([file], { reader: fsReader(REPO) }), "server-tests").args;
+    planOf(planChecks([file], { reader: TREE }), "server-tests").args;
   NodeAssert.ok(
     select("docs/user/t3-connect-troubleshooting.md").includes(
       "src/cloud/ConnectReachability.test.ts",
@@ -569,7 +573,7 @@ NodeTest.test("a file read by path selects its reader whatever its extension", (
 
 NodeTest.test("a server-only change runs the resilience journeys too", () => {
   const plan = planOf(
-    planChecks(["apps/server/src/persistence/Migrations.ts"], { reader: fsReader(REPO) }),
+    planChecks(["apps/server/src/persistence/Migrations.ts"], { reader: TREE }),
     "e2e",
   );
   NodeAssert.equal(plan.mode, "selected");
@@ -580,7 +584,7 @@ NodeTest.test("a server-only change runs the resilience journeys too", () => {
 
 NodeTest.test("a Kotlin module without unit tests is a stated skip, never an empty run", () => {
   const file = "apps/hbots-mobile/modules/hbots-window/android/src/main/java/x/Foo.kt";
-  const plan = planOf(planChecks([file], { reader: fsReader(REPO) }), "hbots-mobile-kotlin");
+  const plan = planOf(planChecks([file], { reader: TREE }), "hbots-mobile-kotlin");
   NodeAssert.equal(plan.mode, "skip");
   NodeAssert.match(plan.reason, /hbots-window has no unit tests/);
   const defs = JSON.parse(NodeFS.readFileSync(GATES_JSON, "utf8"));
@@ -591,7 +595,7 @@ NodeTest.test("a Kotlin module without unit tests is a stated skip, never an emp
   );
   const updater = planOf(
     planChecks(["apps/hbots-mobile/modules/hbots-updater/android/build.gradle"], {
-      reader: fsReader(REPO),
+      reader: TREE,
     }),
     "hbots-mobile-kotlin",
   );
@@ -639,6 +643,9 @@ NodeTest.test("files the root vite config imports or loads are toolchain", () =>
 
 NodeTest.test("the fs reader and the git reader select the same tests", () => {
   const head = git(REPO, "rev-parse", "HEAD");
+  // A fresh fs reader builds its own graph each time; the one git reader reuses
+  // its graph, so the comparison also covers that reuse.
+  const committed = gitReader(REPO, head);
   for (const file of [
     "apps/hbots-mobile/src/dpop.ts",
     "apps/hbots-mobile/src/pairing.ts",
@@ -648,14 +655,14 @@ NodeTest.test("the fs reader and the git reader select the same tests", () => {
   ]) {
     const fromFs = planOf(planChecks([file], { reader: fsReader(REPO) }), "server-tests").args;
     const fromGit = planOf(
-      planChecks([file], { reader: gitReader(REPO, head) }),
+      planChecks([file], { reader: committed }),
       "server-tests",
     ).args;
     NodeAssert.deepEqual(fromFs, fromGit, file);
   }
   // dpop.ts is reached through vi.mock in a server test, so both readers select it
   const dpop = planOf(
-    planChecks(["apps/hbots-mobile/src/dpop.ts"], { reader: fsReader(REPO) }),
+    planChecks(["apps/hbots-mobile/src/dpop.ts"], { reader: TREE }),
     "server-tests",
   ).args;
   NodeAssert.ok(
@@ -696,7 +703,7 @@ NodeTest.test("a changed or added server test runs itself, a deleted one is neve
 
 NodeTest.test("a changed test of the real tree selects itself", () => {
   const select = (file) =>
-    planOf(planChecks([file], { reader: fsReader(REPO) }), "server-tests").args;
+    planOf(planChecks([file], { reader: TREE }), "server-tests").args;
   for (const file of [
     "apps/server/src/personal/projects/projectText.test.ts",
     "apps/server/src/mcp/toolkits/bots/projectHandlers.test.ts",
@@ -707,7 +714,7 @@ NodeTest.test("a changed test of the real tree selects itself", () => {
 
 NodeTest.test("a changed test or journey file of any selecting check selects itself", () => {
   const read = (file) =>
-    planOf(planChecks([file], { reader: fsReader(REPO) }), "hbots-mobile-kotlin");
+    planOf(planChecks([file], { reader: TREE }), "hbots-mobile-kotlin");
   const kotlin = read(
     "apps/hbots-mobile/modules/hbots-camera/android/src/test/java/expo/modules/hbotscamera/CameraTest.kt",
   );
@@ -719,13 +726,13 @@ NodeTest.test("a changed test or journey file of any selecting check selects its
     "scripts/personal/node/e2e-smoke.mjs",
     "scripts/personal/testing/seed.mjs",
   ]) {
-    const e2e = planOf(planChecks([file], { reader: fsReader(REPO) }), "e2e");
+    const e2e = planOf(planChecks([file], { reader: TREE }), "e2e");
     NodeAssert.equal(e2e.mode, "selected", file);
     NodeAssert.equal(e2e.args.length, 12, file);
   }
   const tools = planOf(
     planChecks(["scripts/personal/linux/hbots-release/tests/idle.test.mjs"], {
-      reader: fsReader(REPO),
+      reader: TREE,
     }),
     "release-tools",
   );
@@ -736,7 +743,7 @@ NodeTest.test(
   "a changed server file read as text or behind a spawned entry selects the reader",
   () => {
     const select = (file) =>
-      planOf(planChecks([file], { reader: fsReader(REPO) }), "server-tests").args;
+      planOf(planChecks([file], { reader: TREE }), "server-tests").args;
     // bin.ts imports binMain.ts, and CodexManagedRuntime.test.ts spawns bin.ts
     NodeAssert.ok(
       select("apps/server/src/binMain.ts").includes("src/provider/CodexManagedRuntime.test.ts"),
@@ -979,7 +986,7 @@ NodeTest.test(
 // DocumentText.ts, which names bin.ts as its worker entry, so fewer tests reach it.
 NodeTest.test("N5: a change to bin.ts of the real tree selects 240 or more tests", () => {
   const args = planOf(
-    planChecks(["apps/server/src/bin.ts"], { reader: fsReader(REPO) }),
+    planChecks(["apps/server/src/bin.ts"], { reader: TREE }),
     "server-tests",
   ).args;
   NodeAssert.ok(args.length >= 240, `bin.ts selected ${args.length}`);
@@ -1042,7 +1049,7 @@ NodeTest.test("B1: a changed test that no gate runs is listed as not run", () =>
       // a source file is not a test
       "packages/shared/src/AgentScope.ts",
     ],
-    { reader: fsReader(REPO) },
+    { reader: TREE },
   );
   NodeAssert.deepEqual(scope.notRun, [
     "packages/shared/src/AgentScope.test.ts",
@@ -1052,7 +1059,7 @@ NodeTest.test("B1: a changed test that no gate runs is listed as not run", () =>
   ]);
   // a toolchain change runs every check whole and still names the unrun test
   const toolchain = planChecks(["package.json", "packages/shared/src/AgentScope.test.ts"], {
-    reader: fsReader(REPO),
+    reader: TREE,
   });
   NodeAssert.deepEqual(toolchain.notRun, ["packages/shared/src/AgentScope.test.ts"]);
 });
