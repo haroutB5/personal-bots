@@ -373,14 +373,13 @@ export const make = Effect.gen(function* () {
   const linkChanges = yield* PubSub.unbounded<PersonalBotLinkChange>();
   const publishLinkChange = (threadId: ThreadId) =>
     PubSub.publish(linkChanges, { threadId }).pipe(Effect.asVoid);
-  // The registry read this replaces could not fail, so a port failure is a defect here too.
-  const providers = { getProviders: providerPort.listProviders().pipe(Effect.orDie) };
   const config = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const randomUuid = () => Effect.sync(() => NodeCrypto.randomUUID());
   const profileLock = yield* Semaphore.make(1);
-  // The boot seed runs beside the first list calls: one of them creates at a time.
+  // The boot seed runs beside the first list calls. One of them seeds; the rest
+  // wait for it, so an early list never answers "no bots" while they are coming.
   const seedLock = yield* Semaphore.make(1);
   // A corrupt customTeams row is reported once per process, not once per
   // profile read: the Chats screen polls this and would otherwise flood the log.
@@ -443,85 +442,112 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => undefined),
   );
 
+  const botsSeeded = repository.getMeta({ key: PERSONAL_META_SEEDED }).pipe(
+    Effect.mapError(repositoryError("seed lookup")),
+    Effect.map((seeded) => Option.isSome(seeded) && seeded.value === "1"),
+  );
+
+  // Seeding onto a provider whose adapter drops `systemInstructions` would hand
+  // the owner bots that answer as the bare model, with no name and none of the
+  // app rules. Better no seed than a mute one: the flag stays unset, so a later
+  // boot seeds properly.
+  const canSeedOn = (snapshot: ServerProvider) =>
+    isProviderAvailable(snapshot) &&
+    snapshot.enabled &&
+    snapshot.installed &&
+    driverCarriesBotInstructions(snapshot.driver);
+  const readyToSeed = (snapshot: ServerProvider) =>
+    canSeedOn(snapshot) && snapshot.status === "ready";
+
+  /** The providers to seed on, once the start-up checks have answered. */
+  const seedProviders = Effect.gen(function* () {
+    const first = yield* providerPort.listProviders({
+      until: (providers) => providers.some(readyToSeed),
+    });
+    // One is ready. The other seed provider is usually a moment behind: without
+    // this, every bot would land on whichever check happened to answer first.
+    const all = first.some(readyToSeed)
+      ? yield* providerPort.listProviders({
+          until: (providers) =>
+            SEED_BOT_DEFINITIONS.every(({ driver }) => {
+              const same = providers.filter(
+                (provider) => provider.driver === driver && provider.enabled,
+              );
+              return same.length === 0 || same.some(readyToSeed);
+            }),
+          atMostMillis: 3_000,
+        })
+      : first;
+    return all.filter(canSeedOn);
+    // The registry read behind this cannot fail, so a port failure is a defect.
+  }).pipe(Effect.orDie);
+
+  const seedDefaults = Effect.gen(function* () {
+    // Another caller may have seeded while this one waited for the lock.
+    if (yield* botsSeeded) return [] as ReadonlyArray<PersonalBot>;
+    const available = yield* seedProviders;
+    if (available.length === 0) {
+      // No provider to seed from yet. The flag stays unset so the next
+      // call — after a provider appears — seeds exactly once.
+      return [] as ReadonlyArray<PersonalBot>;
+    }
+    const fallback = available[0]!;
+    const instanceFor = (driver: ProviderDriverKind): ServerProvider =>
+      available.find((snapshot) => snapshot.driver === driver) ?? fallback;
+    const now = yield* DateTime.now;
+    const created: Array<PersonalBot> = [];
+    for (const [index, definition] of SEED_BOT_DEFINITIONS.entries()) {
+      const botId = seedBotId(definition.key);
+      const already = yield* repository
+        .getBotById({ botId })
+        .pipe(Effect.mapError(repositoryError("seed lookup")));
+      if (Option.isSome(already)) {
+        continue;
+      }
+      const instance = instanceFor(definition.driver);
+      const seedModel = seedModelFor(instance, seedModelOverride);
+      if (seedModel === undefined) {
+        continue;
+      }
+      yield* repository
+        .createBot({
+          botId,
+          name: definition.name,
+          title: definition.title,
+          // The description doubles as the starting bot instruction.
+          description: definition.description,
+          instructions: definition.description,
+          avatarShape: definition.avatarShape,
+          avatarColor: definition.avatarColor,
+          modelSelection: {
+            instanceId: instance.instanceId,
+            ...seedModel,
+          } as PersonalBot["modelSelection"],
+          team: definition.team,
+          lead: definition.lead,
+          pinned: definition.lead,
+          sortOrder: index,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .pipe(Effect.mapError(repositoryError("seed create")));
+      const inserted = yield* repository
+        .getBotById({ botId })
+        .pipe(Effect.mapError(repositoryError("seed lookup")));
+      if (Option.isSome(inserted)) {
+        created.push(inserted.value);
+      }
+    }
+    yield* repository
+      .setMeta({ key: PERSONAL_META_SEEDED, value: "1" })
+      .pipe(Effect.mapError(repositoryError("seed flag")));
+    return created as ReadonlyArray<PersonalBot>;
+  });
+
   const seedDefaultsIfNeeded: PersonalBotService["Service"]["seedDefaultsIfNeeded"] = Effect.gen(
     function* () {
-      const seeded = yield* repository
-        .getMeta({ key: PERSONAL_META_SEEDED })
-        .pipe(Effect.mapError(repositoryError("seed lookup")));
-      if (Option.isSome(seeded) && seeded.value === "1") {
-        return [] as ReadonlyArray<PersonalBot>;
-      }
-      const available = (yield* providers.getProviders).filter(
-        (snapshot) =>
-          isProviderAvailable(snapshot) &&
-          snapshot.enabled &&
-          snapshot.installed &&
-          // Seeding onto a provider whose adapter drops `systemInstructions`
-          // would hand the owner bots that answer as the bare model, with no
-          // name and none of the app rules. Better no seed than a mute one:
-          // the flag stays unset below, so a later boot seeds properly.
-          driverCarriesBotInstructions(snapshot.driver),
-      );
-      if (available.length === 0) {
-        // No provider to seed from yet. The flag stays unset so the next
-        // call — after a provider appears — seeds exactly once.
-        return [] as ReadonlyArray<PersonalBot>;
-      }
-      return yield* seedLock.withPermit(
-        Effect.gen(function* () {
-          const fallback = available[0]!;
-          const instanceFor = (driver: ProviderDriverKind): ServerProvider =>
-            available.find((snapshot) => snapshot.driver === driver) ?? fallback;
-          const now = yield* DateTime.now;
-          const created: Array<PersonalBot> = [];
-          for (const [index, definition] of SEED_BOT_DEFINITIONS.entries()) {
-            const botId = seedBotId(definition.key);
-            const already = yield* repository
-              .getBotById({ botId })
-              .pipe(Effect.mapError(repositoryError("seed lookup")));
-            if (Option.isSome(already)) {
-              continue;
-            }
-            const instance = instanceFor(definition.driver);
-            const seedModel = seedModelFor(instance, seedModelOverride);
-            if (seedModel === undefined) {
-              continue;
-            }
-            yield* repository
-              .createBot({
-                botId,
-                name: definition.name,
-                title: definition.title,
-                // The description doubles as the starting bot instruction.
-                description: definition.description,
-                instructions: definition.description,
-                avatarShape: definition.avatarShape,
-                avatarColor: definition.avatarColor,
-                modelSelection: {
-                  instanceId: instance.instanceId,
-                  ...seedModel,
-                } as PersonalBot["modelSelection"],
-                team: definition.team,
-                lead: definition.lead,
-                pinned: definition.lead,
-                sortOrder: index,
-                createdAt: now,
-                updatedAt: now,
-              })
-              .pipe(Effect.mapError(repositoryError("seed create")));
-            const inserted = yield* repository
-              .getBotById({ botId })
-              .pipe(Effect.mapError(repositoryError("seed lookup")));
-            if (Option.isSome(inserted)) {
-              created.push(inserted.value);
-            }
-          }
-          yield* repository
-            .setMeta({ key: PERSONAL_META_SEEDED, value: "1" })
-            .pipe(Effect.mapError(repositoryError("seed flag")));
-          return created as ReadonlyArray<PersonalBot>;
-        }),
-      );
+      if (yield* botsSeeded) return [] as ReadonlyArray<PersonalBot>;
+      return yield* seedLock.withPermit(seedDefaults);
     },
   );
 

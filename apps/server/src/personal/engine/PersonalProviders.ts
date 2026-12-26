@@ -61,11 +61,20 @@ export type PersonalSmokeTest = (input: {
   readonly model: string;
 }) => Effect.Effect<void, PersonalProvidersError>;
 
+/**
+ * Wait for the start-up provider checks. The wait ends when `until` holds, or
+ * when the one 20 s start-up window is over; after that a call answers at once.
+ */
+export interface PersonalProvidersStartupWait {
+  readonly until: (providers: ReadonlyArray<PersonalServerProvider>) => boolean;
+  /** Give up sooner than the start-up window. */
+  readonly atMostMillis?: number;
+}
+
 export interface PersonalProvidersShape {
-  readonly listProviders: () => Effect.Effect<
-    ReadonlyArray<PersonalServerProvider>,
-    PersonalProvidersError
-  >;
+  readonly listProviders: (
+    wait?: PersonalProvidersStartupWait,
+  ) => Effect.Effect<ReadonlyArray<PersonalServerProvider>, PersonalProvidersError>;
   readonly refreshInstance: (
     instanceId: ProviderInstanceId,
     options?: { readonly refreshLatestVersion?: boolean },

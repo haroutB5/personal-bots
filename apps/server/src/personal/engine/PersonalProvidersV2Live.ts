@@ -13,6 +13,7 @@ import type {
   ServerProviderAutoUpdate,
   ServerProviderSmokeCheck,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -27,12 +28,14 @@ import {
   PersonalProviders,
   type PersonalGenerateStructured,
   type PersonalProvidersShape,
-  type PersonalServerProvider,
+  type PersonalProvidersStartupWait,
   type PersonalSmokeTest,
 } from "./PersonalProviders.ts";
 import { PersonalPrewarmSession } from "./PersonalPrewarmSession.ts";
 import { PersonalProviderSessions } from "./PersonalProviderSessions.ts";
 import { failureDetail, PersonalProvidersError } from "./errors.ts";
+
+const STARTUP_WINDOW_MILLIS = 20_000;
 
 const SmokeAnswer = Schema.Struct({ ok: Schema.Boolean });
 
@@ -67,15 +70,32 @@ const make = Effect.gen(function* () {
       ),
     );
   const firstList = yield* Ref.make(true);
-  const listProviders = (): Effect.Effect<
-    ReadonlyArray<PersonalServerProvider>,
-    PersonalProvidersError
-  > =>
+  // One window for every waiting caller, from the first wait on: a machine
+  // without a usable provider holds nobody back for longer than that.
+  const startupWindowEnds = yield* Ref.make<number | undefined>(undefined);
+  const listAfterStartup = (wait: PersonalProvidersStartupWait) =>
     Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const ends = yield* Ref.updateAndGet(
+        startupWindowEnds,
+        (current) => current ?? now + STARTUP_WINDOW_MILLIS,
+      );
+      const left = Math.min((ends ?? now) - now, wait.atMostMillis ?? STARTUP_WINDOW_MILLIS);
+      if (left > 0) {
+        yield* registry.getProviders.pipe(
+          Effect.repeat({ schedule: Schedule.spaced("250 millis"), until: wait.until }),
+          Effect.timeoutOption(left),
+        );
+      }
+      return yield* registry.getProviders;
+    });
+  const listProviders: PersonalProvidersShape["listProviders"] = (wait) =>
+    Effect.gen(function* () {
+      if (wait !== undefined) return yield* listAfterStartup(wait);
       const first = yield* Ref.getAndSet(firstList, false);
       if (!first) return yield* registry.getProviders;
-      // The v2 registry probes asynchronously; the first reader (startup
-      // seeding) waits for one snapshot so it does not see an empty list.
+      // The v2 registry probes asynchronously; the first reader waits for one
+      // snapshot so it does not see an empty list.
       return yield* registry.getProviders.pipe(
         Effect.repeat({
           schedule: Schedule.spaced("500 millis"),
@@ -94,7 +114,9 @@ const make = Effect.gen(function* () {
       registry.refreshInstance(instanceId).pipe(Effect.mapError(providersError("refreshInstance"))),
     invalidateUsage: (instanceId: ProviderInstanceId) =>
       instances.getInstance(instanceId).pipe(
-        Effect.flatMap((instance) => instance?.snapshot.refreshUsage?.({ fresh: true }) ?? Effect.void),
+        Effect.flatMap(
+          (instance) => instance?.snapshot.refreshUsage?.({ fresh: true }) ?? Effect.void,
+        ),
         Effect.mapError(providersError("invalidateUsage")),
       ),
     listSessions: () =>

@@ -11,7 +11,9 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
@@ -109,6 +111,11 @@ interface EngineCall {
 
 interface PersonalBotsTestContext {
   readonly snapshots: Array<ServerProvider>;
+  /** Set to hold the start-up provider wait open, like a server that is still probing. */
+  startupProbes?: {
+    readonly asked: Deferred.Deferred<void>;
+    readonly done: Deferred.Deferred<void>;
+  };
   /** What the service asked the personal engine to do, in order. */
   readonly calls: Array<EngineCall>;
 }
@@ -168,7 +175,15 @@ const makeTestLayer = (context: PersonalBotsTestContext) =>
     Layer.provideMerge(personalTestDatabase),
     Layer.provideMerge(
       Layer.mock(PersonalProviders)({
-        listProviders: () => Effect.sync(() => [...context.snapshots]),
+        listProviders: (wait) =>
+          Effect.gen(function* () {
+            const probes = context.startupProbes;
+            if (wait !== undefined && probes !== undefined) {
+              yield* Deferred.succeed(probes.asked, undefined);
+              yield* Deferred.await(probes.done);
+            }
+            return [...context.snapshots];
+          }),
       }),
     ),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-personal-bots-test-" })),
@@ -422,6 +437,42 @@ it.effect("seedDefaultsIfNeeded creates the four default bots once, even after a
     expect(yield* service.seedDefaultsIfNeeded).toEqual([]);
     const listed = yield* service.list();
     expect(listed.bots.length).toBe(3);
+  }).pipe(Effect.provide(makeTestLayer(context)));
+});
+
+// The server listens before the boot seed is done. A client that lists bots in
+// that moment keeps what it gets, so it must get the bots and never "none".
+it.effect("a list during the boot seed waits for the default bots", () => {
+  const context = makeContext();
+  return Effect.gen(function* () {
+    const probes = { asked: yield* Deferred.make<void>(), done: yield* Deferred.make<void>() };
+    context.startupProbes = probes;
+    const service = yield* PersonalBotService.PersonalBotService;
+    const boot = yield* Effect.forkChild(service.seedDefaultsIfNeeded);
+    yield* Deferred.await(probes.asked);
+    const early = yield* Effect.forEach([1, 2, 3], () => Effect.forkChild(service.list()));
+    for (let turn = 0; turn < 50; turn += 1) yield* Effect.yieldNow;
+    for (const fiber of early) expect(fiber.pollUnsafe()).toBeUndefined();
+
+    context.snapshots.push(claudeSnapshot(), codexSnapshot());
+    yield* Deferred.succeed(probes.done, undefined);
+    expect((yield* Fiber.join(boot)).length).toBe(4);
+    for (const fiber of early) expect((yield* Fiber.join(fiber)).bots.length).toBe(4);
+    expect((yield* service.list()).bots.length).toBe(4);
+  }).pipe(Effect.provide(makeTestLayer(context)));
+});
+
+it.effect("a list before the boot seed starts seeds once and answers with the bots", () => {
+  const context = makeContext([claudeSnapshot(), codexSnapshot()]);
+  return Effect.gen(function* () {
+    const service = yield* PersonalBotService.PersonalBotService;
+    const [first, second, seeded] = yield* Effect.all(
+      [service.list(), service.list(), service.seedDefaultsIfNeeded],
+      { concurrency: "unbounded" },
+    );
+    expect(first.bots.length).toBe(4);
+    expect(second.bots.length).toBe(4);
+    expect(seeded).toEqual([]);
   }).pipe(Effect.provide(makeTestLayer(context)));
 });
 
