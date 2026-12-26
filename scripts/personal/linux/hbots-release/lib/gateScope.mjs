@@ -167,6 +167,7 @@ const E2E_RESILIENCE_INPUTS = [
   "packages/client-runtime/",
   "packages/personal-client/",
   "scripts/personal/e2e/",
+  "scripts/personal/node/e2e-lanes.mjs",
   "scripts/personal/node/e2e-smoke.mjs",
   "scripts/personal/testing/",
 ];
@@ -228,6 +229,7 @@ export const CHECKS = {
       "apps/web/",
       PKGS,
       "scripts/personal/e2e/",
+      "scripts/personal/node/e2e-lanes.mjs",
       "scripts/personal/node/e2e-smoke.mjs",
       "scripts/personal/testing/",
     ],

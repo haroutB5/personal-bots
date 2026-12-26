@@ -44,7 +44,7 @@
     "title": "Phone e2e smoke on Linux (seven core journeys, five resilience)",
     "cwd": ".",
     "commands": [
-      "node scripts/personal/node/e2e-smoke.mjs --suite-timeout 600 --json --journey {args}"
+      "node scripts/personal/node/e2e-smoke.mjs --lanes 4 --suite-timeout 600 --json --journey {args}"
     ]
   },
   {
