@@ -59,6 +59,8 @@ const env = () => ({
   ...(process.env.VERIFY_PB_PERF_OFF ? { PB_PERF_OFF: process.env.VERIFY_PB_PERF_OFF } : {}),
   T3CODE_PERSONAL_BROWSER_HEADLESS: "1",
   HBOTS_REBOOT_DRY_RUN: "1",
+  // Without this the test server takes over Harout's emergency stop key on the real desktop and removes it when it stops.
+  PB_DESKTOP_LINUX_STOP_CHORD: "off",
   T3CODE_AUTO_CONNECT: "false",
   T3CODE_ENVIRONMENT_LABEL: "Throwaway test",
   FAKE_CLAUDE_PID_DIR: `${ROOT}/fake-pids`,

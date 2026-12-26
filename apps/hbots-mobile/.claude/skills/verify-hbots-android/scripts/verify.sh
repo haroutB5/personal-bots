@@ -95,6 +95,8 @@ STATE="$VERIFY_STATE"; LOGS="$VERIFY_LOGS"; : > "$STATE"
 SLOT=""; [[ "$ROUTE" == laptop ]] && SLOT=$(readlink "/proc/$$/fd/9" 2>/dev/null)
 printf 'PID=%s\nSLOT=%s\nEV=%s\n' "$$" "$SLOT" "$EV" > "$INFO.info"
 cleanup() {
+  # A stopped run leaves its driver alive for a moment, and its next adb call would start the adb server again after the cleanup.
+  if pkill -TERM -P $$ python3; then sleep 1; pkill -KILL -P $$ python3; fi
   bash "$HERE/cleanup.sh" "$EV" 2>&1 | tee -a "$EV/run.log"
   if [[ -n "$SLOT" ]]; then echo "heavy slot held during the run: $(basename "$SLOT") by pid $$ (this run), freed when it exits" | tee -a "$EV/run.log"
   else echo "heavy slot held during the run: none (rig route needs no slot)" | tee -a "$EV/run.log"; fi
