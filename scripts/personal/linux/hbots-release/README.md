@@ -1,8 +1,21 @@
 # hbots release runner (Linux)
 
 Linux port of `run/hbots-release.ps1` and `run/hbots-release-launch.ps1`. One tested tool, one command line, every release.
-Installed to `~/.personal-bots/run/hbots-release-linux/` by `install.sh` (the folder `run/hbots-release` already exists, so the name differs).
+Installed to `~/.personal-bots/run/hbots-release-linux/` (the folder `run/hbots-release` already exists, so the name differs).
 Needs the pinned Node 24: `/home/harout/.local/share/mise/installs/node/24.22.3/bin/node`.
+
+## Install, drift check and undo
+
+The release tools run from three folders: the runner (`run/hbots-release-linux`), `dev-team/tools` and the launcher folder `hbots-runtime` that `hbots.service` starts from. Git is the source for all three.
+
+```
+$N scripts/personal/linux/release-drift.mjs              # read only: every difference, and which side moved
+$N scripts/personal/linux/release-install.mjs            # shows the diff, changes nothing
+$N scripts/personal/linux/release-install.mjs --apply    # backup, install, read back, new PINS.json
+$N scripts/personal/linux/release-install.mjs --undo     # puts the newest install back, byte for byte
+```
+
+`old` means the installed file is an earlier commit. `local` means it holds changes git never had; the installer refuses those until they are committed (or named with `--replace-local`). It also refuses uncommitted sources, files that do not parse, and any time a release is armed. `--only runner|tools|launcher` limits it to one place. Backups are in `~/.personal-bots/run/release-install-backups/`. Nothing is restarted: a launcher change counts from the next server start.
 
 ## Commands
 

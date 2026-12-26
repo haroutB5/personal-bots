@@ -16,7 +16,10 @@ function fastRecovery(env) {
   const unit = NodeFS.readFileSync(env.unitFile, "utf8");
   NodeFS.writeFileSync(
     env.unitFile,
-    unit.replace("[Service]\n", "[Service]\nRestart=on-failure\nRestartSec=5\nLimitCORE=0:infinity\n"),
+    unit.replace(
+      "[Service]\n",
+      "[Service]\nRestart=on-failure\nRestartSec=5\nLimitCORE=0:infinity\n",
+    ),
   );
   NodeAssert.equal(sh("systemctl", ["--user", "daemon-reload"]).status, 0);
   NodeAssert.equal(
@@ -56,8 +59,7 @@ async function release(env, extra = []) {
   throw new Error("the runner did not finish");
 }
 
-const seconds = (result) =>
-  (Date.parse(result.updatedAt) - Date.parse(result.idleAt)) / 1000;
+const seconds = (result) => (Date.parse(result.updatedAt) - Date.parse(result.idleAt)) / 1000;
 
 NodeTest.test("the unit's restart count, not its state, decides what a crash is", () => {
   const up = { restarts: 3, active: "active", sub: "running", result: "success" };
@@ -65,7 +67,10 @@ NodeTest.test("the unit's restart count, not its state, decides what a crash is"
   NodeAssert.match(crashReason({ restarts: 2 }, up), /crashed after the start/);
   // The 5 s before systemd starts it again already count.
   const waiting = { restarts: 3, active: "activating", sub: "auto-restart", result: "signal" };
-  NodeAssert.match(crashReason({ restarts: 3 }, waiting), /1 automatic restart, last result signal/);
+  NodeAssert.match(
+    crashReason({ restarts: 3 }, waiting),
+    /1 automatic restart, last result signal/,
+  );
   NodeAssert.equal(crashReason({ restarts: 3 }, waiting, 1), null);
   NodeAssert.match(
     crashReason({ restarts: 3 }, { ...waiting, restarts: 4 }, 1),
@@ -84,21 +89,24 @@ NodeTest.test("the unit's restart count, not its state, decides what a crash is"
 });
 
 NodeTest.describe("a server that crashes with RestartSec=5", { concurrency: true }, () => {
-  NodeTest.it("one crash at the start is rolled back although the next start is fine", async (t) => {
-    const env = await prepared(t, {}, (e) => {
-      fastRecovery(e);
-      const once = JSON.stringify(NodePath.join(e.home, "flags", "crashed-once"));
-      breakServer(
-        e,
-        e.release,
-        `import * as Fs from "node:fs";\nif (!Fs.existsSync(${once})) { Fs.writeFileSync(${once}, "1"); ${die}; }`,
-      );
-    });
-    const result = await release(env);
-    NodeAssert.equal(result.status, "rolled_back", JSON.stringify(result.error));
-    NodeAssert.match(result.error, /crashed after the start/);
-    NodeAssert.equal(env.serverJson().release, env.rollback);
-  });
+  NodeTest.it(
+    "one crash at the start is rolled back although the next start is fine",
+    async (t) => {
+      const env = await prepared(t, {}, (e) => {
+        fastRecovery(e);
+        const once = JSON.stringify(NodePath.join(e.home, "flags", "crashed-once"));
+        breakServer(
+          e,
+          e.release,
+          `import * as Fs from "node:fs";\nif (!Fs.existsSync(${once})) { Fs.writeFileSync(${once}, "1"); ${die}; }`,
+        );
+      });
+      const result = await release(env);
+      NodeAssert.equal(result.status, "rolled_back", JSON.stringify(result.error));
+      NodeAssert.match(result.error, /crashed after the start/);
+      NodeAssert.equal(env.serverJson().release, env.rollback);
+    },
+  );
 
   NodeTest.it("a crash loop is rolled back in seconds, not after the start timeout", async (t) => {
     const env = await prepared(t, {}, (e) => {
@@ -112,16 +120,19 @@ NodeTest.describe("a server that crashes with RestartSec=5", { concurrency: true
     NodeAssert.equal(env.serverJson().release, env.rollback);
   });
 
-  NodeTest.it("a crash inside the stability window ends the smoke test and rolls back", async (t) => {
-    const env = await prepared(t, {}, (e) => {
-      fastRecovery(e);
-      breakServer(e, e.release, `setTimeout(() => ${die}, 3000);`);
-    });
-    const result = await release(env, ["--stable-seconds", "10"]);
-    NodeAssert.equal(result.status, "rolled_back", JSON.stringify(result.error));
-    NodeAssert.match(result.serverCrashed, /crashed|gone|replaced/);
-    NodeAssert.equal(starts(env, env.release), 1, "rolled back before systemd started it again");
-  });
+  NodeTest.it(
+    "a crash inside the stability window ends the smoke test and rolls back",
+    async (t) => {
+      const env = await prepared(t, {}, (e) => {
+        fastRecovery(e);
+        breakServer(e, e.release, `setTimeout(() => ${die}, 3000);`);
+      });
+      const result = await release(env, ["--stable-seconds", "10"]);
+      NodeAssert.equal(result.status, "rolled_back", JSON.stringify(result.error));
+      NodeAssert.match(result.serverCrashed, /crashed|gone|replaced/);
+      NodeAssert.equal(starts(env, env.release), 1, "rolled back before systemd started it again");
+    },
+  );
 
   NodeTest.it("both releases crash: rollback_failed, and it says so quickly", async (t) => {
     const env = await prepared(t, {}, (e) => {
