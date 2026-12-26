@@ -448,7 +448,7 @@ export async function makeEnv({
     "--app-history",
     env.history,
     "--stable-seconds",
-    "2",
+    "1",
     ...extra,
   ];
   env.node = process.execPath;
@@ -494,8 +494,9 @@ export async function makeEnv({
 
 function overrides(env) {
   const c = {
-    LOOK_MS: 700,
+    LOOK_MS: 300,
     QUIET_LOOKS: 2,
+    QUICK_CHECK_MS: 500,
     EVENTS_QUIET_MS: 1500,
     CPU_BUDGET_S: 5,
     MARATHON_MS: 90_000,

@@ -21,6 +21,7 @@ import {
   ROOT,
   spawn,
 } from "./env.mjs";
+import { test } from "./shard.mjs";
 import { prepared } from "./prepare.mjs";
 
 // Child reports and the generated child test live in scratch. Fixtures use the harness defaults
@@ -99,7 +100,7 @@ async function waitFor(fn, timeoutMs = 60_000) {
   throw new Error("timed out waiting for the fixture");
 }
 
-const CHILD_SCRIPT = NodePath.join(SCRATCH, "fixture-child.mjs");
+const CHILD_SCRIPT = NodePath.join(SCRATCH, `fixture-child-${process.pid}.mjs`);
 const envUrl = (file) => NodeURL.pathToFileURL(NodePath.join(ROOT, file)).href;
 NodeFS.writeFileSync(
   CHILD_SCRIPT,
@@ -148,7 +149,7 @@ function runChild(mode, info) {
   });
 }
 
-const REAPER_SPIN_SCRIPT = NodePath.join(SCRATCH, "fixture-reaper-spin.mjs");
+const REAPER_SPIN_SCRIPT = NodePath.join(SCRATCH, `fixture-reaper-spin-${process.pid}.mjs`);
 NodeFS.writeFileSync(
   REAPER_SPIN_SCRIPT,
   `import * as NodeFS from "node:fs";
@@ -162,7 +163,7 @@ NodeFS.writeFileSync(process.argv[3], JSON.stringify(removed));
 `,
 );
 
-NodeTest.test("prepare, guards-only and dry-run pass and do not restart the server", async (t) => {
+test("prepare, guards-only and dry-run pass and do not restart the server", async (t) => {
   const env = await prepared(t);
   try {
     const pid = env.serverJson().pid;
@@ -202,7 +203,7 @@ NodeTest.test("prepare, guards-only and dry-run pass and do not restart the serv
   }
 });
 
-NodeTest.test(
+test(
   "dry-run --verify-live checks a release that is already live, read-only",
   async (t) => {
     const env = await prepared(t);
@@ -222,7 +223,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
+test(
   "full cycle through the launcher: ARMED, detached runner survives the restart, result JSON, notice, sheet",
   async (t) => {
     const env = await prepared(t);
@@ -280,7 +281,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
+test(
   "forced smoke failure rolls the binary back, restarts the old release, sends a rolled_back notice",
   async (t) => {
     const env = await prepared(t);
@@ -311,7 +312,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("a startup error in the log fails the extended checks and rolls back", async (t) => {
+test("a startup error in the log fails the extended checks and rolls back", async (t) => {
   const env = await prepared(t, { target: { badLog: true } });
   try {
     const r = env.launch(null);
@@ -324,7 +325,7 @@ NodeTest.test("a startup error in the log fails the extended checks and rolls ba
   }
 });
 
-NodeTest.test("rollback that also fails its smoke is reported as rollback_failed", async (t) => {
+test("rollback that also fails its smoke is reported as rollback_failed", async (t) => {
   const env = await prepared(t);
   try {
     env.flag(`fail-smoke-${env.release}`);
@@ -339,7 +340,7 @@ NodeTest.test("rollback that also fails its smoke is reported as rollback_failed
   }
 });
 
-NodeTest.test(
+test(
   "idle wait: recent event-log activity delays the restart; no restart while busy",
   async (t) => {
     const env = await prepared(t);
@@ -381,7 +382,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
+test(
   "busy tools: only the server's cgroup counts, never a sibling Chromium scope",
   async (t) => {
     const env = await makeEnv();
@@ -413,7 +414,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("waiting for idle tells Harout on the desktop and in his chat, once", async (t) => {
+test("waiting for idle tells Harout on the desktop and in his chat, once", async (t) => {
   const env = await makeEnv({ constants: { WAITING_ALERT_MINUTES: "0" } });
   t.after(() => env.stop());
   const bin = NodePath.join(env.tmp, "fakebin");
@@ -475,7 +476,7 @@ NodeTest.test("waiting for idle tells Harout on the desktop and in his chat, onc
   }
 });
 
-NodeTest.test(
+test(
   "heavy-job lock: waits while another job holds it, never restarts mid-build",
   async (t) => {
     const env = await prepared(t);
@@ -503,7 +504,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("the runner waits for both heavy-job slots", async (t) => {
+test("the runner waits for both heavy-job slots", async (t) => {
   const env = await prepared(t);
   const heavy = NodePath.join(ROOT, "..", "dev-team-tools", "heavy-job.sh");
   const base = NodePath.join(env.tmp, "heavy");
@@ -552,7 +553,7 @@ NodeTest.test("the runner waits for both heavy-job slots", async (t) => {
   NodeAssert.equal(unitLoaded(env.unit), false, "heavy-slot fixture unit stopped");
 });
 
-NodeTest.test(
+test(
   "a fixture stops and is removed after a passing, failing or prepare-failed test",
   async () => {
     for (const mode of ["pass", "fail", "prepare-fail"]) {
@@ -600,7 +601,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("the reaper removes a fixture left by a SIGKILLed test on the next run", async () => {
+test("the reaper removes a fixture left by a SIGKILLed test on the next run", async () => {
   const info = NodePath.join(
     SCRATCH,
     `info-killed-${process.pid}-${NodeCrypto.randomBytes(3).toString("hex")}.json`,
@@ -641,7 +642,7 @@ NodeTest.test("the reaper removes a fixture left by a SIGKILLed test on the next
   }
 });
 
-NodeTest.test("the reaper never touches a fixture whose owner is alive", () => {
+test("the reaper never touches a fixture whose owner is alive", () => {
   const cache = cacheRoot();
   const config = configUnitDir();
   NodeFS.mkdirSync(cache, { recursive: true });
@@ -698,7 +699,7 @@ NodeTest.test("the reaper never touches a fixture whose owner is alive", () => {
   }
 });
 
-NodeTest.test("a dry run lists orphan fixtures and stray unit files and removes nothing", () => {
+test("a dry run lists orphan fixtures and stray unit files and removes nothing", () => {
   const cache = cacheRoot();
   const config = configUnitDir();
   NodeFS.mkdirSync(cache, { recursive: true });
@@ -752,7 +753,7 @@ NodeTest.test("a dry run lists orphan fixtures and stray unit files and removes 
   }
 });
 
-NodeTest.test("a reaper never removes a live fixture that belongs to another cache", () => {
+test("a reaper never removes a live fixture that belongs to another cache", () => {
   const base = NodeFS.mkdtempSync(NodePath.join(SCRATCH, "cross-cache-"));
   const cacheA = NodePath.join(base, "cache-a");
   const cacheB = NodePath.join(base, "cache-b");
@@ -814,7 +815,7 @@ NodeTest.test("a reaper never removes a live fixture that belongs to another cac
   }
 });
 
-NodeTest.test("a record naming another dir's unit is ignored, the dir suffix decides", () => {
+test("a record naming another dir's unit is ignored, the dir suffix decides", () => {
   const cache = cacheRoot();
   const config = configUnitDir();
   NodeFS.mkdirSync(cache, { recursive: true });
@@ -852,7 +853,7 @@ NodeTest.test("a record naming another dir's unit is ignored, the dir suffix dec
   }
 });
 
-NodeTest.test("a spinning reaper never removes a fixture that is still being created", async () => {
+test("a spinning reaper never removes a fixture that is still being created", async () => {
   const report = NodePath.join(
     SCRATCH,
     `race-removed-${process.pid}-${NodeCrypto.randomBytes(3).toString("hex")}.json`,
@@ -902,7 +903,7 @@ NodeTest.test("a spinning reaper never removes a fixture that is still being cre
   }
 });
 
-NodeTest.test("importing the harness outside node --test prints no test summary", () => {
+test("importing the harness outside node --test prints no test summary", () => {
   const childEnv = { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;
   const r = sh(
@@ -918,7 +919,7 @@ NodeTest.test("importing the harness outside node --test prints no test summary"
   NodeAssert.doesNotMatch(r.stdout + r.stderr, /tests 0/);
 });
 
-NodeTest.test("the fixture harness refuses to load under Vitest", () => {
+test("the fixture harness refuses to load under Vitest", () => {
   const r = sh(
     process.execPath,
     [
@@ -931,7 +932,7 @@ NodeTest.test("the fixture harness refuses to load under Vitest", () => {
   NodeAssert.match(r.stderr, /node --test, not Vitest/);
 });
 
-NodeTest.test(
+test(
   "big release: stopped-server backup, background check of the copy, retention keeps 3",
   async (t) => {
     const env = await prepared(t, { migrateTo: 114 }, (e) => {
@@ -990,7 +991,7 @@ async function stoppedBackup(databases) {
 const sha256 = (file) =>
   NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(file)).digest("hex");
 
-NodeTest.test(
+test(
   "stopped copy of a root with state.sqlite and statev2.sqlite copies and checks both",
   async () => {
     const { tmp, cfg, dest } = await stoppedBackup({ "state.sqlite": 113, "statev2.sqlite": 120 });
@@ -1033,7 +1034,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("stopped copy of a root with only state.sqlite checks it as before", async () => {
+test("stopped copy of a root with only state.sqlite checks it as before", async () => {
   const { tmp, cfg, dest } = await stoppedBackup({ "state.sqlite": 113 });
   try {
     const copied = copyStopped(cfg, dest, { allowSlow: true });
@@ -1053,7 +1054,7 @@ NodeTest.test("stopped copy of a root with only state.sqlite checks it as before
   }
 });
 
-NodeTest.test("stopped copy refuses a root with no database", async () => {
+test("stopped copy refuses a root with no database", async () => {
   const { tmp, cfg, dest } = await stoppedBackup({});
   try {
     NodeAssert.throws(() => copyStopped(cfg, dest, { allowSlow: true }), /no database/);
@@ -1062,7 +1063,7 @@ NodeTest.test("stopped copy refuses a root with no database", async () => {
   }
 });
 
-NodeTest.test("migration mismatch between flags and git source is refused", async (t) => {
+test("migration mismatch between flags and git source is refused", async (t) => {
   const env = await prepared(t, { migrateTo: 113 });
   try {
     const r = env.runner("--guards-only", ["--migration-after", "114"]);
@@ -1073,7 +1074,7 @@ NodeTest.test("migration mismatch between flags and git source is refused", asyn
   }
 });
 
-NodeTest.test(
+test(
   "guards refuse: tampered artifact, missing notes, failed evidence, changed helper, wrong baseline, legacy flag in a real run",
   async (t) => {
     const env = await prepared(t);
@@ -1120,7 +1121,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
+test(
   "live database is never opened: dbcheck refuses live roots and non-backup folders",
   () => {
     const dbcheck = NodePath.join(ROOT, "lib", "dbcheck.mjs");
@@ -1159,7 +1160,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
+test(
   "launcher refuses a second waiter, a wrong baseline and a missing seal",
   async (t) => {
     const env = await makeEnv();
@@ -1181,7 +1182,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("the runner sits outside the server's cgroup (survives its restart)", async (t) => {
+test("the runner sits outside the server's cgroup (survives its restart)", async (t) => {
   const env = await prepared(t);
   try {
     env.launch(null);

@@ -79,6 +79,8 @@ export function loadConfig(env = process.env) {
     port: n("PORT", PORT),
     lookMs: n("LOOK_MS", 15_000),
     quietLooks: n("QUIET_LOOKS", 4),
+    /** Length of the last idle look, right before the restart. */
+    quickCheckMs: n("QUICK_CHECK_MS", 3000),
     eventsQuietMs: n("EVENTS_QUIET_MS", 90_000),
     cpuBudgetS: Number(t("CPU_BUDGET_S", 0.3)),
     marathonMs: n("MARATHON_MS", 4 * 60 * 60_000),

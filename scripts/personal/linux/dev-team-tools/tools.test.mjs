@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {test} from '../hbots-release/tests/shard.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,7 +7,8 @@ import {spawnSync,spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 // The throwaway server's stop tests (kept beside the tool in dev-team/tools/tests): the
 // release-tools gate runs this file for the folder, so importing them runs them there too.
-import './tests/throwaway-stop.test.mjs';
+// A sharded run loads them in the first shard only.
+if(/^(1\/|$)/.test(process.env.FIXTURE_SHARD??''))await import('./tests/throwaway-stop.test.mjs');
 const here=path.dirname(fileURLToPath(import.meta.url));
 // The tests run their own fixture collectors: a collector control inherited from the shell or a
 // release run (GATE_TIER, GATE_ANDROID_BUILD, ...) must not leak into them (1.67.53 started the

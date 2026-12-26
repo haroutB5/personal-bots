@@ -367,7 +367,7 @@ async function main() {
     }
 
     if (mode === "dryrun") {
-      const idle = await step("idle.one-look", () => quickIdleCheck(cfg, 3000));
+      const idle = await step("idle.one-look", () => quickIdleCheck(cfg, cfg.quickCheckMs));
       result.idleLook = idle.idle ? "idle" : `busy: ${idle.reasons.join(" ")}`;
       const lock = heavyLockHeld(cfg.heavyLock);
       result.heavyLockHeld = lock.held;
@@ -525,7 +525,7 @@ async function main() {
       note(`heavy-job lock taken (holder pid ${heavy.pid}) until the release is verified`);
       testActiveRelease(cfg, a);
       await step("seal.reverify-before-restart", () => verifySeal(cfg, a, names));
-      const quick = await quickIdleCheck(cfg, 3000, { ignoreLock: true, orphanSince });
+      const quick = await quickIdleCheck(cfg, cfg.quickCheckMs, { ignoreLock: true, orphanSince });
       if (!quick.idle) {
         note(`work resumed before the restart (${quick.reasons.join(" ")}): back to waiting`);
         heavy.release();

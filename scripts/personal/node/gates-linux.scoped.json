@@ -85,6 +85,6 @@
     "kind": "node",
     "title": "Release and dev-team tool tests",
     "cwd": ".",
-    "commands": ["node --test --test-concurrency=1 {args}"]
+    "commands": ["node scripts/personal/node/release-tools-run.mjs {args}"]
   }
 ]

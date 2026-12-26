@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
 import { makeEnv, sleep } from "./env.mjs";
+import { test } from "./shard.mjs";
 
 const TERMINAL = [
   "live_verified",
@@ -91,7 +92,7 @@ async function waitResult(env, timeoutMs = 180_000) {
 
 const fileOf = (env, name) => NodePath.join(env.home, "dev", "userdata", name);
 
-NodeTest.test(
+test(
   "--compact-db shrinks the stopped statev2 database, keeps integrity and leaves state.sqlite untouched",
   async () => {
     const env = await compactEnv();
@@ -150,7 +151,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
+test(
   "--compact-db skips with a reason when free disk is below the database plus 2 GB",
   async () => {
     const env = await compactEnv();
@@ -181,7 +182,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
+test(
   "--compact-db restores the verified backup byte for byte when VACUUM fails, and the release continues",
   async () => {
     const env = await compactEnv();
@@ -212,7 +213,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("without --compact-db nothing runs and the database is not rewritten", async () => {
+test("without --compact-db nothing runs and the database is not rewritten", async () => {
   const env = await compactEnv();
   try {
     const statev2 = fileOf(env, "statev2.sqlite");
@@ -235,7 +236,7 @@ NodeTest.test("without --compact-db nothing runs and the database is not rewritt
   }
 });
 
-NodeTest.test("--dry-run with --compact-db plans the step and the forced backup", async () => {
+test("--dry-run with --compact-db plans the step and the forced backup", async () => {
   const env = await compactEnv();
   try {
     const r = env.runner("--dry-run", ["--compact-db"]);
@@ -254,7 +255,7 @@ NodeTest.test("--dry-run with --compact-db plans the step and the forced backup"
   }
 });
 
-NodeTest.test("the runner-side compact helper never opens a database itself", () => {
+test("the runner-side compact helper never opens a database itself", () => {
   const src = NodeFS.readFileSync(
     NodePath.join(NodePath.dirname(new URL(import.meta.url).pathname), "..", "lib", "compact.mjs"),
     "utf8",
@@ -262,7 +263,7 @@ NodeTest.test("the runner-side compact helper never opens a database itself", ()
   NodeAssert.doesNotMatch(src, /node:sqlite|DatabaseSync|better-sqlite3/);
 });
 
-NodeTest.test(
+test(
   "--compact-db forces the pre-restart backup when the migration level is unchanged",
   async () => {
     const env = await compactEnv({ migrateTo: 113 });
