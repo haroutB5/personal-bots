@@ -347,7 +347,9 @@ try {
   const asLane=(command,mode)=>command.replace(lanePattern,`$1 ${mode}`);
   // Named server test files: chunks that share a worker, and chunks of the files that need
   // their own. Every file is in exactly one, and the first carries the guards.
-  const serverChunks=(files,template)=>{
+  const serverChunks=(planned,template)=>{
+    // A guard that is also selected runs once, with the first chunk.
+    const guards=new Set(template.split(' ').filter(t=>GUARD_TOKEN.test(t))),files=planned.filter(f=>!guards.has(f));
     const split=lanePattern.test(template);
     const shared=split?files.filter(f=>!isolated.has(f)):files,alone=split?files.filter(f=>isolated.has(f)):[];
     const chunks=[...(shared.length||!alone.length?chunkServerTests(shared,{weights}).map(part=>['all',part]):[]),...(alone.length?chunkServerTests(alone,{weights}).map(part=>['isolated',part]):[])];

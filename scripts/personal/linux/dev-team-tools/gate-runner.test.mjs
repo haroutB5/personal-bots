@@ -109,18 +109,21 @@ test('a pass is reused only while nothing it read has changed, and the seal agre
   const first=f.gate(on);assert.equal(first.code,0,first.out);
   assert.deepEqual(heldFiles(first),[0,6]);
   assert.equal(first.server.counts.passed,24);
+  // A guard this change also selects: it must still run once.
+  f.put(`apps/server/src/${ALWAYS[3]}.test.ts`,'export {}; // edited\n');
   change(f,['a'],2);
   const second=f.gate(on);assert.equal(second.code,0,second.out);
   // b to f hold; a changed, and the six guards ride along with every command. One of the five runs as a check.
-  assert.deepEqual(heldFiles(second),[5,6]);
+  assert.deepEqual(heldFiles(second),[5,7]);
   assert.ok(second.ran.includes(T('a')));
   for(const name of ALWAYS)assert.ok(second.ran.includes(`src/${name}.test.ts`),name);
   const reused=second.server.reused.map(x=>x.file);
   assert.equal(reused.length,4);assert.ok(reused.every(file=>!second.ran.includes(file)));
   // Nothing is lost: what ran and what was reused is the plan, and the counts are the same.
-  assert.deepEqual([...second.ran.filter(x=>/personal\/.\.test/.test(x)),...reused].sort(),[...second.server.args].sort());
+  assert.deepEqual([...second.ran.filter(x=>second.server.args.includes(x)),...reused].sort(),[...second.server.args].sort());
   assert.equal(second.server.counts.passed,first.server.counts.passed);
   assert.ok(second.server.reused.every(x=>x.sha===first.sha));
+  const twice=second.ran.filter((x,i)=>second.ran.indexOf(x)!==i);assert.deepEqual(twice,[],'nothing runs twice');
   assert.match(second.out,new RegExp(`reused from ${first.sha.slice(0,12)}: 4 test files`));
   let check=second.check();assert.equal(check.status,0,check.stdout+check.stderr);
   // The seal works the claims out again: a claim for a file the change reaches is refused.
