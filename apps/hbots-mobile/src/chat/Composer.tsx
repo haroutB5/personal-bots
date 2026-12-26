@@ -1404,7 +1404,9 @@ export function Composer({
           </Pressable>
         </View>
         {showStop ? (
+          // Keyed apart: Android would reuse Send's view and keep its "disabled" flag on Stop.
           <Pressable
+            key="stop"
             onPress={() => void stop()}
             accessibilityRole="button"
             accessibilityLabel="Stop"
@@ -1419,6 +1421,7 @@ export function Composer({
           </Pressable>
         ) : (
           <Pressable
+            key="send"
             onPress={() => void send()}
             onLongPress={() => {
               if (canSend && working && supportsActiveSteering) setSendMenuOpen(true);
