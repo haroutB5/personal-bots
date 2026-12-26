@@ -161,12 +161,17 @@ NodeFS.writeFileSync(
   REAPER_SPIN_SCRIPT,
   `import * as NodeFS from "node:fs";
 import { reapOrphans } from ${JSON.stringify(envUrl("tests/env.mjs"))};
-const end = Date.now() + Number(process.argv[2]);
+// Spins until its test writes the stop file, however slow the machine is; the limit is only
+// there so that it cannot outlive a test that died.
+const [stopFile, report] = process.argv.slice(2);
+const end = Date.now() + 300_000;
 const removed = [];
-while (Date.now() < end) {
+let looks = 0;
+while (Date.now() < end && !NodeFS.existsSync(stopFile)) {
   for (const p of reapOrphans().removed) removed.push(p);
+  if (++looks === 1) console.log("spinning");
 }
-NodeFS.writeFileSync(process.argv[3], JSON.stringify(removed));
+NodeFS.writeFileSync(report, JSON.stringify({ looks, removed }));
 `,
 );
 
@@ -450,6 +455,8 @@ test("waiting for idle tells Harout on the desktop and in his chat, once", async
     NodeAssert.match(toast, /--app-name=omarchy-action/);
     NodeAssert.match(toast, /hbots 9\.9\.1 release is waiting \(0 min\): /);
     NodeAssert.doesNotMatch(toast, /; .*; .*; /, "the toast names one blocker, not a pid dump");
+    // The runner saves its result after both messages are out.
+    await waitFor(() => env.result()?.waitingAlert);
     const result = env.result();
     NodeAssert.equal(result.waitingAlert.minutes, 0);
     NodeAssert.match(result.waitingAlert.noticeFile, /-waiting-\d+-0\.json$/);
@@ -832,26 +839,29 @@ test("a record naming another dir's unit is ignored, the dir suffix decides", ()
   }
 });
 
-test("a spinning reaper never removes a fixture that is still being created", async () => {
+test("a spinning reaper never removes a fixture that is still being created", async (t) => {
   const report = NodePath.join(
     SCRATCH,
     `race-removed-${process.pid}-${NodeCrypto.randomBytes(3).toString("hex")}.json`,
   );
+  const stopFile = `${report}.stop`;
   const childEnv = { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;
-  const spin = spawn(process.execPath, [REAPER_SPIN_SCRIPT, "4000", report], {
+  const spin = spawn(process.execPath, [REAPER_SPIN_SCRIPT, stopFile, report], {
     env: childEnv,
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["ignore", "pipe", "pipe"],
   });
+  t.after(() => spin.kill());
   let stderr = "";
   spin.stderr.on("data", (d) => (stderr += d));
   const exited = new Promise((resolve) => spin.once("exit", resolve));
+  const spinning = new Promise((resolve) => spin.stdout.once("data", () => resolve(true)));
   const created = [];
   const errors = [];
-  const end = Date.now() + 2500;
-  let failure = null;
   try {
-    while (Date.now() < end) {
+    // A fixed number of fixtures while the reaper spins, not as many as fit in a time.
+    NodeAssert.ok(await Promise.race([spinning, exited.then(() => false)]), stderr);
+    for (let index = 0; index < 5; index += 1) {
       let env;
       try {
         env = await makeEnv({ name: "race" });
@@ -862,24 +872,22 @@ test("a spinning reaper never removes a fixture that is still being created", as
         if (env) env.stop();
       }
     }
-  } catch (e) {
-    failure = e;
+  } finally {
+    NodeFS.writeFileSync(stopFile, "");
+    await exited;
+    NodeFS.rmSync(stopFile, { force: true });
   }
-  await exited;
-  if (failure) throw failure;
   NodeAssert.deepEqual(errors, [], `makeEnv errors: ${errors.join("; ")}`);
-  NodeAssert.ok(created.length >= 3, `only ${created.length} fixtures made`);
-  if (NodeFS.existsSync(report)) {
-    const removed = JSON.parse(NodeFS.readFileSync(report, "utf8"));
-    NodeAssert.deepEqual(
-      removed.filter((p) => created.includes(p)),
-      [],
-      `the reaper removed in-flight fixtures\n${stderr}`,
-    );
-    NodeFS.rmSync(report, { force: true });
-  } else {
-    NodeAssert.fail(`the spinning reaper did not report\n${stderr}`);
-  }
+  NodeAssert.equal(created.length, 5);
+  NodeAssert.ok(NodeFS.existsSync(report), `the spinning reaper did not report\n${stderr}`);
+  const { looks, removed } = JSON.parse(NodeFS.readFileSync(report, "utf8"));
+  NodeFS.rmSync(report, { force: true });
+  NodeAssert.ok(looks > 1, `the reaper looked ${looks} times while fixtures were made`);
+  NodeAssert.deepEqual(
+    removed.filter((p) => created.includes(p)),
+    [],
+    `the reaper removed in-flight fixtures\n${stderr}`,
+  );
 });
 
 test("importing the harness outside node --test prints no test summary", () => {
