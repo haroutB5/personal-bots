@@ -20,3 +20,16 @@ export const PersonalServerLayerLive = Layer.mergeAll(
   PersonalThreadDeletionReactorLive,
   PersonalDeviceAutoCloseReactorLive,
 ).pipe(Layer.provideMerge(PersonalRuntimeLayerLive));
+
+/**
+ * Puts the personal group on the server stack with the turn context beneath it:
+ * a `provideMerge` feeds only what is above it, and session prewarm, inside the
+ * group, reads the turn context.
+ */
+export const providePersonalGroup =
+  <TurnOut, TurnError, TurnIn, Out, Error, In>(
+    turnContext: Layer.Layer<TurnOut, TurnError, TurnIn>,
+    group: Layer.Layer<Out, Error, In>,
+  ) =>
+  <BaseOut, BaseError, BaseIn>(base: Layer.Layer<BaseOut, BaseError, BaseIn>) =>
+    base.pipe(Layer.provideMerge(group), Layer.provideMerge(turnContext));

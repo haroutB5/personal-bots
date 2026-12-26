@@ -69,6 +69,19 @@ export const layerLive = Layer.effect(
           Option.isNone(runtimePolicy) ||
           Option.isNone(turnContext)
         ) {
+          const wanted: Record<string, Option.Option<unknown>> = {
+            ProviderSessionManagerV2: sessions,
+            ProjectionStoreV2: projections,
+            RuntimePolicyV2: runtimePolicy,
+            PersonalTurnContext: turnContext,
+          };
+          const missing = Object.entries(wanted).flatMap(([name, service]) =>
+            Option.isNone(service) ? [name] : [],
+          );
+          yield* Effect.logWarning("personal session prewarm unsupported", {
+            threadId: input.threadId,
+            missing,
+          });
           return "unsupported" as const;
         }
         const thread = yield* projections.value.getThread(input.threadId);

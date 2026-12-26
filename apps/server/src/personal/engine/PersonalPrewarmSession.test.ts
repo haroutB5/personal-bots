@@ -7,6 +7,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "@effect/vitest";
 
@@ -156,6 +157,27 @@ describe("personal prewarm session", () => {
       });
     });
   }
+
+  it.effect("names the service it was built without", () => {
+    const logs: Array<string> = [];
+    return Effect.gen(function* () {
+      const outcome = yield* Effect.gen(function* () {
+        const service = yield* PersonalPrewarmSession;
+        return yield* service.prewarm({ threadId: THREAD, modelSelection: selection });
+      }).pipe(Effect.provide(prewarmLayer));
+      expect(outcome).toBe("unsupported");
+      expect(logs.join(" ")).toContain("PersonalTurnContext");
+      expect(logs.join(" ")).toContain("ProviderSessionManagerV2");
+    }).pipe(
+      Effect.provide(
+        Logger.layer([
+          Logger.make((options) => {
+            logs.push(JSON.stringify(options.message));
+          }),
+        ]),
+      ),
+    );
+  });
 
   it.effect("does not open a session that is already live", () => {
     const { run, opens } = setup({ live: true });

@@ -265,7 +265,10 @@ import * as CursorUsageAccounts from "@t3tools/provider-cursor/server/CursorUsag
 import * as UsageService from "./usage/UsageService.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
-import { PersonalServerLayerLive } from "./personal/PersonalServerLayerLive.ts";
+import {
+  PersonalServerLayerLive,
+  providePersonalGroup,
+} from "./personal/PersonalServerLayerLive.ts";
 import { layer as PersonalTurnContextLayer } from "./personal/turnContext/PersonalTurnContext.ts";
 import { layer as PersonalSkillPickerLayer } from "./personal/skillPicker/PersonalSkillPicker.ts";
 import { layerLive as PersonalExternalMcpServiceLayer } from "./personal/externalMcp/PersonalExternalMcpService.ts";
@@ -902,8 +905,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ),
 ).pipe(
-  Layer.provideMerge(layerPersonalTurnContext),
-  Layer.provideMerge(PersonalServerLayerLive),
+  providePersonalGroup(layerPersonalTurnContext, PersonalServerLayerLive),
   Layer.provideMerge(layerOrchestrationApplication),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.
   Layer.provideMerge(MilestoneHub.layer),
