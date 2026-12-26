@@ -200,11 +200,20 @@ const IMPORT_RE =
 // the tree is near 255 characters.
 const NAMED_SOURCE_RE = /[A-Za-z0-9_$@.\-/]{1,255}\.(?:ts|tsx|mts|cts|mjs|cjs|js|jsx)\b/g;
 
-// The import graph depends on the tree only, never on the changed paths.
-function buildGraph(reader) {
-  const tests = SERVER_GATE_DIRS.flatMap((dir) =>
-    reader.listFiles(`${SERVER_PKG_DIR}/${dir}`),
-  ).filter(isTest);
+const gateTests = (reader) =>
+  SERVER_GATE_DIRS.flatMap((dir) => reader.listFiles(`${SERVER_PKG_DIR}/${dir}`)).filter(isTest);
+
+/** Every test file the whole server-tests gate runs, relative to apps/server. */
+export const serverGateTests = (reader) =>
+  gateTests(reader)
+    .map((file) => file.slice(SERVER_PKG_DIR.length + 1))
+    .sort();
+
+// The import graph depends on the tree only, never on the changed paths. `strict`
+// follows a barrel to every module it re-exports, since each one runs on import, and a
+// module to the source file it names by relative path, since it starts or reads it.
+function buildGraph(reader, strict) {
+  const tests = gateTests(reader);
   const packageFiles = reader.listFiles("packages");
   const packages = new Map();
   for (const file of packageFiles) {
@@ -301,6 +310,8 @@ function buildGraph(reader) {
         if (SOURCE.test(target) && !isTest(target) && reader.exists(target)) out.add(target);
         continue;
       }
+      // Only a test names files loosely; elsewhere a bare name is a message or a list.
+      if (!isTest(test)) continue;
       const candidates = sourceByBase.get(NodePath.posix.basename(token)) ?? [];
       for (const candidate of candidates)
         if (!token.includes("/") || candidate.endsWith(`/${token}`)) out.add(candidate);
@@ -315,12 +326,12 @@ function buildGraph(reader) {
     if (!SOURCE.test(file)) return out;
     const source = reader.read(file);
     if (!source) return out;
-    if (isTest(file)) for (const named of namedBy(file, source)) out.add(named);
+    if (isTest(file) || strict) for (const named of namedBy(file, source)) out.add(named);
     for (const match of source.matchAll(IMPORT_RE)) {
       const spec = match[3] ?? match[4] ?? match[5] ?? match[6] ?? match[7];
       const target = resolveSpec(spec, file);
       if (!target) continue;
-      if (match[2]?.startsWith("{") && isBarrel(target)) {
+      if (!strict && match[2]?.startsWith("{") && isBarrel(target)) {
         const map = barrelMap(target);
         let unresolved = false;
         for (const item of match[2].slice(1, -1).split(",")) {
@@ -361,15 +372,21 @@ function buildGraph(reader) {
 
 // A reader over a tree that cannot change (one commit, or a cached checkout) sets
 // `immutable`, and its graph is built once however many plans are asked of it.
-const graphs = new WeakMap();
-function graphOf(reader) {
-  if (!reader.immutable) return buildGraph(reader);
-  if (!graphs.has(reader)) graphs.set(reader, buildGraph(reader));
-  return graphs.get(reader);
+const graphs = { strict: new WeakMap(), selected: new WeakMap() };
+function graphOf(reader, strict) {
+  if (!reader.immutable) return buildGraph(reader, strict);
+  const cache = strict ? graphs.strict : graphs.selected;
+  if (!cache.has(reader)) cache.set(reader, buildGraph(reader, strict));
+  return cache.get(reader);
 }
 
-export function selectServerTests({ reader, changedPaths, detail = false }) {
-  const { tests, reverse, graphModules } = graphOf(reader);
+/**
+ * The tests a change can reach. `strict` is the wider reading that decides whether an
+ * old PASS still holds (resultReuse.mjs): whole barrels, and any mention of a changed
+ * file's name instead of its parent and name.
+ */
+export function selectServerTests({ reader, changedPaths, detail = false, strict = false }) {
+  const { tests, reverse, graphModules } = graphOf(reader, strict);
 
   // Any changed file the graph reaches counts, wherever it lives: a server test can
   // import or mock a file under apps/hbots-mobile.
@@ -398,6 +415,7 @@ export function selectServerTests({ reader, changedPaths, detail = false }) {
   for (const file of changedPaths) {
     const base = NodePath.posix.basename(file);
     needles.add(`${parentOf(file)}/${base}`);
+    if (strict && !/^index\./.test(base)) needles.add(base);
     const dir = NodePath.posix.dirname(file);
     // Outside the server and the packages, a path string may name the folder.
     if (
