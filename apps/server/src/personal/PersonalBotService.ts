@@ -380,6 +380,8 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const randomUuid = () => Effect.sync(() => NodeCrypto.randomUUID());
   const profileLock = yield* Semaphore.make(1);
+  // The boot seed runs beside the first list calls: one of them creates at a time.
+  const seedLock = yield* Semaphore.make(1);
   // A corrupt customTeams row is reported once per process, not once per
   // profile read: the Chats screen polls this and would otherwise flood the log.
   let customTeamsDecodeLogged = false;
@@ -465,57 +467,61 @@ export const make = Effect.gen(function* () {
         // call — after a provider appears — seeds exactly once.
         return [] as ReadonlyArray<PersonalBot>;
       }
-      const fallback = available[0]!;
-      const instanceFor = (driver: ProviderDriverKind): ServerProvider =>
-        available.find((snapshot) => snapshot.driver === driver) ?? fallback;
-      const now = yield* DateTime.now;
-      const created: Array<PersonalBot> = [];
-      for (const [index, definition] of SEED_BOT_DEFINITIONS.entries()) {
-        const botId = seedBotId(definition.key);
-        const already = yield* repository
-          .getBotById({ botId })
-          .pipe(Effect.mapError(repositoryError("seed lookup")));
-        if (Option.isSome(already)) {
-          continue;
-        }
-        const instance = instanceFor(definition.driver);
-        const seedModel = seedModelFor(instance, seedModelOverride);
-        if (seedModel === undefined) {
-          continue;
-        }
-        yield* repository
-          .createBot({
-            botId,
-            name: definition.name,
-            title: definition.title,
-            // The description doubles as the starting bot instruction.
-            description: definition.description,
-            instructions: definition.description,
-            avatarShape: definition.avatarShape,
-            avatarColor: definition.avatarColor,
-            modelSelection: {
-              instanceId: instance.instanceId,
-              ...seedModel,
-            } as PersonalBot["modelSelection"],
-            team: definition.team,
-            lead: definition.lead,
-            pinned: definition.lead,
-            sortOrder: index,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .pipe(Effect.mapError(repositoryError("seed create")));
-        const inserted = yield* repository
-          .getBotById({ botId })
-          .pipe(Effect.mapError(repositoryError("seed lookup")));
-        if (Option.isSome(inserted)) {
-          created.push(inserted.value);
-        }
-      }
-      yield* repository
-        .setMeta({ key: PERSONAL_META_SEEDED, value: "1" })
-        .pipe(Effect.mapError(repositoryError("seed flag")));
-      return created as ReadonlyArray<PersonalBot>;
+      return yield* seedLock.withPermit(
+        Effect.gen(function* () {
+          const fallback = available[0]!;
+          const instanceFor = (driver: ProviderDriverKind): ServerProvider =>
+            available.find((snapshot) => snapshot.driver === driver) ?? fallback;
+          const now = yield* DateTime.now;
+          const created: Array<PersonalBot> = [];
+          for (const [index, definition] of SEED_BOT_DEFINITIONS.entries()) {
+            const botId = seedBotId(definition.key);
+            const already = yield* repository
+              .getBotById({ botId })
+              .pipe(Effect.mapError(repositoryError("seed lookup")));
+            if (Option.isSome(already)) {
+              continue;
+            }
+            const instance = instanceFor(definition.driver);
+            const seedModel = seedModelFor(instance, seedModelOverride);
+            if (seedModel === undefined) {
+              continue;
+            }
+            yield* repository
+              .createBot({
+                botId,
+                name: definition.name,
+                title: definition.title,
+                // The description doubles as the starting bot instruction.
+                description: definition.description,
+                instructions: definition.description,
+                avatarShape: definition.avatarShape,
+                avatarColor: definition.avatarColor,
+                modelSelection: {
+                  instanceId: instance.instanceId,
+                  ...seedModel,
+                } as PersonalBot["modelSelection"],
+                team: definition.team,
+                lead: definition.lead,
+                pinned: definition.lead,
+                sortOrder: index,
+                createdAt: now,
+                updatedAt: now,
+              })
+              .pipe(Effect.mapError(repositoryError("seed create")));
+            const inserted = yield* repository
+              .getBotById({ botId })
+              .pipe(Effect.mapError(repositoryError("seed lookup")));
+            if (Option.isSome(inserted)) {
+              created.push(inserted.value);
+            }
+          }
+          yield* repository
+            .setMeta({ key: PERSONAL_META_SEEDED, value: "1" })
+            .pipe(Effect.mapError(repositoryError("seed flag")));
+          return created as ReadonlyArray<PersonalBot>;
+        }),
+      );
     },
   );
 
