@@ -46,6 +46,36 @@ const readFile = Effect.gen(function* () {
   return JSON.parse(text) as Record<string, unknown>;
 });
 
+/** The time in the file, or null while there is none. */
+const reportedAt = readFile.pipe(
+  Effect.map((report) => report["at"]),
+  Effect.orElseSucceed(() => null),
+);
+/** The reporter writes with real file calls, which the test clock does not wait for. */
+const realPause = TestClock.withLive(Effect.sleep("20 millis"));
+/** Moves the clock by whole heartbeats until the file says something other than `before`. */
+const nextReport = (before: unknown) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 250; attempt += 1) {
+      yield* TestClock.adjust(ServerActivityReport.SERVER_ACTIVITY_HEARTBEAT);
+      yield* realPause;
+      const now = yield* reportedAt;
+      if (now !== before) return now;
+    }
+    return before;
+  });
+/** The time in the file once no write is on its way any more. */
+const settledReport = Effect.gen(function* () {
+  let last = yield* reportedAt;
+  for (let same = 0; same < 5;) {
+    yield* realPause;
+    const now = yield* reportedAt;
+    same = now === last ? same + 1 : 0;
+    last = now;
+  }
+  return last;
+});
+
 describe("ServerActivityReport", () => {
   it.effect("calls the server busy for exactly the work a restart would cut off", () =>
     Effect.gen(function* () {
@@ -139,14 +169,13 @@ describe("ServerActivityReport", () => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* Effect.gen(function* () {
-        yield* TestClock.adjust("1 second");
-        const first = (yield* readFile)["at"];
-        yield* TestClock.adjust("10 seconds");
-        const second = (yield* readFile)["at"];
-        expect(second).not.toBe(first);
+        const first = yield* nextReport(null);
+        expect(first).not.toBeNull();
+        expect(yield* nextReport(first)).not.toBe(first);
         yield* sql`ALTER TABLE orchestration_v2_effect_outbox RENAME TO outbox_gone`;
+        const last = yield* settledReport;
         yield* TestClock.adjust("60 seconds");
-        expect((yield* readFile)["at"]).toBe(second);
+        expect(yield* settledReport).toBe(last);
       }).pipe(Effect.provide(ServerActivityReport.layer));
     }).pipe(Effect.provide(layerFixture)),
   );
