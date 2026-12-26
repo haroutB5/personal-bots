@@ -200,12 +200,13 @@ const PersonalLayerLive = PersonalReactorsLive.pipe(
   Layer.provideMerge(PersonalRoutineService.layer),
   Layer.provideMerge(PersonalTasksDispatcherLive),
   Layer.provideMerge(PersonalTaskService.layerLive),
-  // The task service and the chat resume ask it what to do about a usage limit.
-  Layer.provideMerge(PersonalModelFallback.layer),
   // Groups consume the bot service and repository below them, exactly as the
   // task service does, so they sit above both and below the seed.
   Layer.provideMerge(PersonalGroupsDispatcherLive),
   Layer.provideMerge(PersonalGroupService.layerLive),
+  // The task service, the chat resume and the group rounds ask it what to do
+  // about a usage limit, so it sits beneath all three.
+  Layer.provideMerge(PersonalModelFallback.layer),
   // The phone's live shell stream consumes the bot service and its engine.
   Layer.provideMerge(Layer.mergeAll(PersonalBotShellStream.layer, PersonalBotsSeedLive)),
   // The command boundary asks the decisions port for the bot's selection and
