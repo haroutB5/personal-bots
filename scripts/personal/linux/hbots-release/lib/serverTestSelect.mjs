@@ -200,8 +200,14 @@ const IMPORT_RE =
 // the tree is near 255 characters.
 const NAMED_SOURCE_RE = /[A-Za-z0-9_$@.\-/]{1,255}\.(?:ts|tsx|mts|cts|mjs|cjs|js|jsx)\b/g;
 
-const gateTests = (reader) =>
-  SERVER_GATE_DIRS.flatMap((dir) => reader.listFiles(`${SERVER_PKG_DIR}/${dir}`)).filter(isTest);
+/**
+ * Whether the whole gate runs this repo path. Vitest reads a folder name as the start of a
+ * path, so `src/mcp` also runs src/mcpApps, and `src/process` runs src/processRunner.test.ts.
+ */
+export const isServerGateTest = (file) =>
+  isTest(file) && SERVER_GATE_DIRS.some((dir) => file.startsWith(`${SERVER_PKG_DIR}/${dir}`));
+
+const gateTests = (reader) => reader.listFiles(`${SERVER_PKG_DIR}/src`).filter(isServerGateTest);
 
 /** Every test file the whole server-tests gate runs, relative to apps/server. */
 export const serverGateTests = (reader) =>

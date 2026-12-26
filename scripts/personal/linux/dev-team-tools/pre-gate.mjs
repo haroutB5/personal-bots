@@ -18,7 +18,7 @@ const LANES=4;
 const MAX_CHANGED=12,CHANGED_SECONDS=20;
 const PLANNER_TESTS=['golden-selection','gate-scope','gate-defs','release-tools-select'];
 const CHANGED_TESTS=[
-  {id:'server',cwd:'apps/server',match:/^apps\/server\/src\/(?:personal|mcp|persistence|preview|workspace|assets|orchestration-v2|peer\/handoff|cloud|provider|process)\/.*\.test\.tsx?$/,command:'NODE_ENV=test node ../../scripts/personal/node/server-test-lane.mjs all'},
+  {id:'server',cwd:'apps/server',match:/^apps\/server\/src\/(?:personal|mcp|persistence|preview|workspace|assets|orchestration-v2|peer\/handoff|cloud|provider|process).*\.test\.tsx?$/,command:'NODE_ENV=test node ../../scripts/personal/node/server-test-lane.mjs all'},
   {id:'web',cwd:'apps/web',match:/^apps\/web\/src\/(?:features\/personal\/.*|authBootstrap|components\/chat\/providerIconUtils)\.test\.tsx?$/,command:'NODE_ENV=test vp test run --project unit'},
   {id:'mobile',cwd:'apps/hbots-mobile',match:/^apps\/hbots-mobile\/.*\.test\.tsx?$/,command:'NODE_ENV=test vp test run'},
   {id:'packages',cwd:'.',match:/^packages\/(?:contracts|shared|client-runtime)\/.*\.test\.tsx?$/,command:'NODE_ENV=test vp test run'},

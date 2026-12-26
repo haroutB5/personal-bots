@@ -10,7 +10,8 @@ const KOTLIN_TEST = /^apps\/hbots-mobile\/modules\/[^/]+\/android\/src\/test\/.+
 export function owningCheck(file, releaseToolTests) {
   if (file.startsWith("apps/server/")) {
     const rel = file.slice("apps/server/".length);
-    return SERVER_GATE_DIRS.some((dir) => rel.startsWith(`${dir}/`)) && /\.test\.tsx?$/.test(rel)
+    // No slash after the folder: vitest matches the start of the path, so src/mcp runs src/mcpApps.
+    return SERVER_GATE_DIRS.some((dir) => rel.startsWith(dir)) && /\.test\.tsx?$/.test(rel)
       ? "server-tests"
       : null;
   }
@@ -24,7 +25,7 @@ export function owningCheck(file, releaseToolTests) {
   }
   if (KOTLIN_TEST.test(file)) return "hbots-mobile-kotlin";
   if (/^apps\/hbots-mobile\/(?:src|scripts)\/.+\.test\.ts$/.test(file)) return "hbots-mobile";
-  if (file.startsWith("packages/personal-client/") && /\.test\.tsx?$/.test(file))
+  if (/^packages\/(?:personal-client|contracts|shared|client-runtime)\/.+\.test\.tsx?$/.test(file))
     return "personal-client";
   return releaseToolTests.has(file) ? "release-tools" : null;
 }

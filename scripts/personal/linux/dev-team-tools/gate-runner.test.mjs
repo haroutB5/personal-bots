@@ -11,6 +11,7 @@ import {kernelProblems} from './gate-canary.mjs';
 import {NEVER_RETRIED,retryPassed,retryPlan,withFileResults} from './gate-retry.mjs';
 import {gitReader} from '../hbots-release/lib/gateScope.mjs';
 import {resultsAfter} from '../hbots-release/lib/resultReuse.mjs';
+import {serverGateTests} from '../hbots-release/lib/serverTestSelect.mjs';
 import {environmentProblems} from './pre-gate.mjs';
 const here=path.dirname(fileURLToPath(import.meta.url)),tree=path.join(here,'../../../..');
 for(const key of Object.keys(process.env))if(/^(?:GATE_|HEAVY_JOB_)/.test(key))delete process.env[key];
@@ -278,6 +279,13 @@ test('the pre-gate reports every failure at once and no gate starts',()=>fixture
   for(const line of [/FAIL parity .*parity\.json is out of date: 1 commit/,/FAIL golden-selection /,/PASS gate-defs /,/FAIL server guards /])assert.match(r.out,line);
   assert.equal(r.ran.some(x=>['server-tsc','web-tests','e2e'].includes(x)),false,r.ran.join());
 }));
+
+test('the planner knows every test file a whole server run starts, also beside a gate folder',()=>{
+  // vitest reads src/mcp as the start of a path. A file missing here would drop out of a run with reuse on.
+  const files=['src/mcp/a.test.ts','src/mcpApps/b.test.ts','src/processRunner.test.ts','src/personal/c.test.tsx','src/personal/c.ts','src/http/d.test.ts'];
+  const reader={exists:()=>true,read:()=>'',listFiles:()=>files.map(f=>`apps/server/${f}`)};
+  assert.deepEqual(serverGateTests(reader),['src/mcp/a.test.ts','src/mcpApps/b.test.ts','src/personal/c.test.tsx','src/processRunner.test.ts']);
+});
 
 test('the machine check names a temp folder the tests cannot use',()=>{
   assert.match(environmentProblems({tempBase:'/dev/shm'}).join(),/system folder/);

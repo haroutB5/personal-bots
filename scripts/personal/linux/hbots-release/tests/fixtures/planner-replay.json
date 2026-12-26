@@ -545,8 +545,7 @@
         "apps/server/src/provider/personalBotContextLimits.test.ts",
         "packages/contracts/src/auth.test.ts"
       ],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c050",
@@ -1379,8 +1378,7 @@
         "apps/hbots-mobile/src/chat/markdown.test.ts",
         "packages/shared/src/messageFileLinks.test.ts"
       ],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c121",
@@ -1393,8 +1391,7 @@
         "apps/hbots-mobile/src/chat/markdown.test.ts",
         "packages/shared/src/messageFileLinks.test.ts"
       ],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c122",
@@ -1445,8 +1442,7 @@
         "apps/hbots-mobile/src/sheets/filePreviewModel.test.ts",
         "packages/client-runtime/src/state/assets.test.ts"
       ],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c126",
@@ -1712,8 +1708,7 @@
         "apps/hbots-mobile/src/sheets/filePreviewModel.test.ts",
         "packages/client-runtime/src/state/assets.test.ts"
       ],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c152",
@@ -1843,8 +1838,7 @@
         "apps/web/src/features/personal/ChatFilePreview.test.tsx",
         "packages/client-runtime/src/state/assets.test.ts"
       ],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c161",
@@ -1917,8 +1911,7 @@
         "packages/shared/src/nodeSqliteWorker.ts"
       ],
       "mustRun": ["packages/shared/src/nodeSqliteWorker.test.ts"],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c168",
@@ -2745,8 +2738,7 @@
       "note": "shared by web and phone; its own 163 tests",
       "changedPaths": ["packages/client-runtime/src/state/assets.ts"],
       "mustRun": ["packages/client-runtime/src/state/assets.test.ts"],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test",
+      "expect": "hit",
       "plan": {
         "web-tests": "whole",
         "web-tsc": "whole",
@@ -2760,8 +2752,7 @@
       "note": "packages/shared; its own test file is packages/shared/src/messageFileLinks.test.ts",
       "changedPaths": ["packages/shared/src/messageFileLinks.ts"],
       "mustRun": ["packages/shared/src/messageFileLinks.test.ts"],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test",
+      "expect": "hit",
       "plan": {
         "server-tests": "selected",
         "server-tsc": "whole",
@@ -2777,8 +2768,7 @@
       "note": "contracts schema; own test packages/contracts/src/auth.test.ts",
       "changedPaths": ["packages/contracts/src/auth.ts"],
       "mustRun": ["packages/contracts/src/auth.test.ts"],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test",
+      "expect": "hit",
       "plan": {
         "server-tests": "selected",
         "server-tsc": "whole",

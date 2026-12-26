@@ -35,6 +35,7 @@ import {
   SERVER_GATE_DIRS,
   fsReader,
   gitReader,
+  isServerGateTest,
   selectServerTests,
   selectServerTestsDetailed,
 } from "./serverTestSelect.mjs";
@@ -539,10 +540,7 @@ function selectReleaseTools({ reader, changedPaths }) {
 // plan never looks as if it ran a changed test that nothing ran.
 const GATE_TEST_RULES = [
   // server-tests
-  (file) =>
-    (SERVER_GATE_DIRS.some((dir) => file.startsWith(`apps/server/${dir}/`)) &&
-      /\.test\.tsx?$/.test(file)) ||
-    SERVER_ALWAYS.some((test) => file === `apps/server/${test}`),
+  (file) => isServerGateTest(file) || SERVER_ALWAYS.some((test) => file === `apps/server/${test}`),
   // web-tests: the unit project, so no .browser.test files
   (file) =>
     !/\.browser\.test\./.test(file) &&
