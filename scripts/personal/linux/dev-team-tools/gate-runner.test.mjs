@@ -14,7 +14,7 @@ import {resultsAfter} from '../hbots-release/lib/resultReuse.mjs';
 import {serverGateTests} from '../hbots-release/lib/serverTestSelect.mjs';
 import {environmentProblems} from './pre-gate.mjs';
 const here=path.dirname(fileURLToPath(import.meta.url)),tree=path.join(here,'../../../..');
-for(const key of Object.keys(process.env))if(/^(?:GATE_|HEAVY_JOB_)/.test(key))delete process.env[key];
+for(const key of Object.keys(process.env))if(/^(?:GATE_|HEAVY_JOB_|HBOTS_FILE_RESULTS$)/.test(key))delete process.env[key];
 
 // Stand-in for `vp test run`: takes the same filters and flags, writes what the file
 // reporter writes. `behaviour.json` maps a file to its outcomes, one per time it runs.

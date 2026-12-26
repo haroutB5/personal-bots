@@ -106,6 +106,8 @@ export function liveRecord(cfg, ship) {
   if (NodeFS.statSync(file).mtimeMs < Date.parse(ok.armedAt)) return null;
   const text = NodeFS.readFileSync(file, "utf8");
   if (!text.includes(ready.release)) return null;
+  // The finisher writes line by line, and this is its last one: before that the record is half there.
+  if (!/^- \*\*Finisher:\*\*.*\n/m.test(text)) return null;
   const outcome = /\*\*Outcome:\*\* `(\w+)`/.exec(text)?.[1];
   const pushed = /fast-forward pushed: yes/.test(text);
   const published =

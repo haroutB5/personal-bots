@@ -2,8 +2,10 @@
 // Run: node --test scripts/personal/linux/hbots-release/tests/ship.test.mjs
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import { liveRecord } from "../../hbots-ship/lib/arm.mjs";
 import { packageDamage } from "../../hbots-ship/lib/checks.mjs";
 import { finisherArgs, newerThan, withoutEvidence } from "../../hbots-ship/lib/release.mjs";
 import { makeShip } from "./shipFixture.mjs";
@@ -128,6 +130,25 @@ NodeTest.describe("hbots ship", { concurrency: true }, () => {
     NodeAssert.match((await s.ship("go")).text, /changed after the OK\. It needs a new OK/);
     NodeAssert.equal(s.armed(), false);
   });
+});
+
+NodeTest.test("a live record the finisher is still writing is not an outcome yet", (t) => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hbots-live-record-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true }));
+  const ready = { version: "1.2.3", release: "abc", track: "full" };
+  const ship = { dir, state: { ready, ok: { armedAt: new Date(0).toISOString() } } };
+  const lines = [
+    "- **Server release SHA:** `abc`",
+    "- **Trunk commit (`trunk`):** `def` (fast-forward pushed: yes)",
+    "- **Outcome:** `live_verified` (smokeExit=0)",
+    "- **latest.json published:** yes at now",
+    "- **Finisher:** `finish.sh`, log `finish.log`",
+  ].map((line) => `${line}\n`);
+  const seen = lines.map((_, index) => {
+    NodeFS.writeFileSync(NodePath.join(dir, "LIVE-RECORD.md"), lines.slice(0, index + 1).join(""));
+    return liveRecord({}, ship)?.ok ?? null;
+  });
+  NodeAssert.deepEqual(seen, [null, null, null, null, true]);
 });
 
 NodeTest.test("small rules", () => {
