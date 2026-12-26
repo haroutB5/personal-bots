@@ -67,6 +67,10 @@ const config: ExpoConfig = {
           targetSdkVersion: 36,
           minSdkVersion: 26,
           usesCleartextTraffic: false,
+          // Native libs are compressed in the APK and unpacked at install. The arm64 release APK
+          // then also runs on the x86_64 test emulator (SoLoader cannot load arm64 libs straight
+          // out of the APK there), so the phone checks test the exact file that ships.
+          useLegacyPackaging: true,
           buildArchs: process.env.HBOTS_QA_X86 === "1" ? ["x86_64"] : ["arm64-v8a"],
         },
       },
