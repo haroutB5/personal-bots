@@ -10,8 +10,10 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import type * as PersonalBotRepository from "../PersonalBotRepository.ts";
@@ -44,6 +46,8 @@ const harness = (input: {
   readonly preferencesBlock?: string;
   readonly callSummaries?: ReadonlyArray<unknown>;
   readonly skillDrivers?: Array<string | undefined>;
+  /** A memory lookup that never answers and cannot be interrupted, as a stuck commit is. */
+  readonly memoryStuck?: boolean;
 }) => {
   const marks: Marks = { delivered: [], confirmed: 0 };
   const context = makePersonalTurnContext({
@@ -60,13 +64,15 @@ const harness = (input: {
     personalSessions: Option.none(),
     personalMemory: Option.some({
       contextForThread: () =>
-        Effect.succeed({
-          block: input.memoryBlock ?? null,
-          memoryIds: [],
-          ...(input.preferencesBlock === undefined
-            ? {}
-            : { preferencesBlock: input.preferencesBlock }),
-        }),
+        input.memoryStuck === true
+          ? Effect.uninterruptible(Effect.never)
+          : Effect.succeed({
+              block: input.memoryBlock ?? null,
+              memoryIds: [],
+              ...(input.preferencesBlock === undefined
+                ? {}
+                : { preferencesBlock: input.preferencesBlock }),
+            }),
       confirmPreferencesSent: () =>
         Effect.sync(() => {
           marks.confirmed += 1;
@@ -221,6 +227,31 @@ describe("PersonalTurnContext", () => {
       yield* prepared.onSent("full");
       expect(marks.delivered).toEqual(["call-1"]);
       expect(marks.confirmed).toBe(1);
+    }),
+  );
+
+  it.effect("a memory lookup that takes over 3 s is left out and nothing is marked sent", () =>
+    Effect.gen(function* () {
+      const { context, marks } = harness({ memoryStuck: true });
+      const turn = yield* Effect.forkChild(
+        context.prepareTurn({
+          threadId: THREAD,
+          messageId: undefined,
+          text: "hello",
+          context: undefined,
+          freshSession: true,
+          activeSession: undefined,
+        }),
+        { startImmediately: true },
+      );
+      yield* TestClock.adjust("2999 millis");
+      expect(turn.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("1 millis");
+      const prepared = yield* Fiber.join(turn);
+      expect(prepared.text).toBe("hello");
+      expect(prepared.extraContext).toBeUndefined();
+      yield* prepared.onSent("full");
+      expect(marks.confirmed).toBe(0);
     }),
   );
 

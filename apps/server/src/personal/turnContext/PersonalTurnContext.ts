@@ -22,6 +22,7 @@ import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
 import {
@@ -59,6 +60,9 @@ export interface PersonalThreadLookup {
   readonly systemInstructions: string | undefined;
   readonly secretEnvironment: Readonly<Record<string, string>> | undefined;
 }
+
+/** A turn waits this long for its saved memory, no longer. */
+const MEMORY_LOOKUP_LIMIT = "3 seconds";
 
 export type ActiveSession = {
   readonly provider: ProviderDriverKind;
@@ -227,7 +231,7 @@ export const makePersonalTurnContext = (deps: {
   const uniqueTitle: PersonalTurnContextShape["uniqueTitle"] = (input) =>
     uniqueAutomaticTitle(deps.personalBots, input);
 
-  const memoryForTurn = (input: {
+  const lookUpMemory = (input: {
     readonly threadId: ThreadId;
     readonly query: string;
     readonly messageId: MessageId | undefined;
@@ -235,7 +239,7 @@ export const makePersonalTurnContext = (deps: {
     readonly activeSession: ActiveSession | undefined;
   }) =>
     Effect.gen(function* () {
-      if (Option.isNone(deps.personalMemory)) return undefined;
+      if (Option.isNone(deps.personalMemory)) return { answered: true, memory: undefined };
       const thread = yield* deps.projectionStore
         .getThreadShell(input.threadId)
         .pipe(Effect.orElseSucceed(() => null));
@@ -264,11 +268,16 @@ export const makePersonalTurnContext = (deps: {
               },
       });
       const block = context.block?.trim() ?? "";
-      if (block.length === 0) return undefined;
+      if (block.length === 0) return { answered: true, memory: undefined };
       const preferencesBlock = context.preferencesBlock?.trim() ?? "";
       return {
-        block,
-        ...(preferencesBlock.length > 0 && preferencesBlock !== block ? { preferencesBlock } : {}),
+        answered: true,
+        memory: {
+          block,
+          ...(preferencesBlock.length > 0 && preferencesBlock !== block
+            ? { preferencesBlock }
+            : {}),
+        },
       };
     }).pipe(
       Effect.catchCause((cause) =>
@@ -278,9 +287,32 @@ export const makePersonalTurnContext = (deps: {
               threadId: input.threadId,
               errorTag: PersonalMemoryService.errorTagOf(Cause.squash(cause)),
               cause: PersonalMemoryService.redactSecrets(Cause.pretty(cause)).slice(0, 2_000),
-            }).pipe(Effect.as(undefined)),
+            }).pipe(Effect.as({ answered: false, memory: undefined })),
       ),
     );
+
+  /** The lookup, given {@link MEMORY_LOOKUP_LIMIT} before the turn goes without it. */
+  const memoryForTurn = (input: Parameters<typeof lookUpMemory>[0]) =>
+    Effect.gen(function* () {
+      // Waited on from outside: a query or a commit that cannot be interrupted must not hold
+      // the turn either.
+      const lookup = yield* Effect.forkDetach(lookUpMemory(input), { startImmediately: true });
+      const stop = Effect.forkDetach(Fiber.interrupt(lookup));
+      const found = yield* Fiber.join(lookup).pipe(
+        Effect.timeoutOption(MEMORY_LOOKUP_LIMIT),
+        Effect.onInterrupt(() => stop),
+      );
+      if (Option.isSome(found)) return found.value;
+      yield* stop;
+      yield* Effect.logWarning(
+        "personal memory lookup took too long; sending the turn without it",
+        {
+          threadId: input.threadId,
+          limit: MEMORY_LOOKUP_LIMIT,
+        },
+      );
+      return { answered: false, memory: undefined };
+    });
 
   const leadProjectsContext = (threadId: ThreadId) =>
     Effect.gen(function* () {
@@ -306,9 +338,9 @@ export const makePersonalTurnContext = (deps: {
 
   const prepareTurn: PersonalTurnContextShape["prepareTurn"] = (input) =>
     Effect.gen(function* () {
-      const memory =
+      const { answered: memoryAnswered, memory } =
         input.sendsContext === false
-          ? undefined
+          ? { answered: false, memory: undefined }
           : yield* memoryForTurn({
               threadId: input.threadId,
               query: input.text,
@@ -372,7 +404,8 @@ export const makePersonalTurnContext = (deps: {
                   ),
                 );
             }
-            if (Option.isSome(deps.personalMemory)) {
+            // A lookup that did not answer put no list in the prompt.
+            if (memoryAnswered && Option.isSome(deps.personalMemory)) {
               yield* deps.personalMemory.value.confirmPreferencesSent(input.threadId, nativeThread);
             }
           }),
