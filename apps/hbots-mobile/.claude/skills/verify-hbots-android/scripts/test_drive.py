@@ -31,6 +31,14 @@ class PromptText(unittest.TestCase):
         self.assertEqual(drive.prompt_text(line), "PHOTOS3")
         self.assertEqual(drive.prompt_text(r'x prompt "[Replying to my earlier message: \"LPRESS\"]\n\nLPQ"'), "LPQ")
 
+    def test_server_context_ahead_of_the_owner_text_taken_off(self):
+        known = r'Known facts (from memory), added by the app.\n- [rule] Say \"hi\".'
+        self.assertEqual(drive.prompt_text(f'x prompt "{known}\\n\\nUser message:\\nSLOW6"'), "SLOW6")
+        self.assertEqual(drive.prompt_text(f'x prompt "{known}\\n\\nOpen projects in this chat: none\\n\\nUser message:\\n[The owner picked skills.]\\n\\nSKILLTEST"'), "[The owner picked skills.]\n\nSKILLTEST")
+        self.assertEqual(drive.prompt_text(f'x prompt "{known}\\n\\nUser message:\\n' + r'[Replying to my earlier message: \"LPRESS\"]\n\nLPQ"'), "LPQ")
+        self.assertNotEqual(drive.prompt_text(f'x prompt "{known}\\n\\nUser message:\\nSLOW6 and more"'), "SLOW6")
+        self.assertNotEqual(drive.prompt_text(r'x prompt "Known facts SLOW6"'), "SLOW6")
+
     def test_other_lines(self):
         self.assertIsNone(drive.prompt_text("x fakeok handles prompt"))
 
