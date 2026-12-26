@@ -183,7 +183,7 @@ run_check() {
       const m=await import(wt+"/scripts/personal/linux/hbots-release/lib/gateScope.mjs");
       const s=await import(wt+"/scripts/personal/linux/hbots-release/lib/serverTestSelect.mjs");
       const {execFileSync}=await import("node:child_process");
-      const changed=execFileSync("git",["-C",wt,"diff","--no-renames","--name-only",base,head],{encoding:"utf8"}).split("\n").filter(Boolean);
+      const changed=execFileSync("git",["-C",wt,"diff","--no-renames","--name-only","-z",base,head],{encoding:"utf8",maxBuffer:64*1024*1024}).split("\0").filter(Boolean);
       const t=m.releaseTrack({changedPaths:changed,reader:s.gitReader(wt,head),baseReader:s.gitReader(wt,base)});
       console.log(t.track+" "+t.reason);' "$WT" "$live" "$RELEASE" 2>&1 | tail -1)
     if [[ $verdict == server-only* ]]; then ok "release track: $verdict"; else fail "--server-only, but the release track is: $verdict"; fi

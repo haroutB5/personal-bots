@@ -127,26 +127,31 @@ if(v['dry-run']){
   } catch(e){console.error(`FAIL: ${e.message}`);process.exit(2)}
 }
 const MAIN_LOCK=`${process.env.HEAVY_JOB_BASE||'/home/harout/.personal-bots/run/omarchy-heavy'}.lock`;
-// Gradle and the emulator share two exclusive Android slots (Harout, 29 Nov 2026: "Yes, allow
-// two"; guard 4 was one). The heavy-job android lane takes the same files: slot 1 is
-// `-android.lock`, slot 2 `-android-2.lock`, taken only while MemAvailable is at least
-// HEAVY_JOB_ANDROID_MIN_FREE_GB (default 8). HEAVY_JOB_ANDROID_SLOTS (1-2, default 2) limits them.
+// Gradle and the emulator share the exclusive Android slots of the heavy-job android lane and
+// take the same files: slot 1 is `-android.lock`, slots 2 and 3 `-android-2.lock` and
+// `-android-3.lock`, taken only while MemAvailable is at least HEAVY_JOB_ANDROID_MIN_FREE_GB
+// (default 8). HEAVY_JOB_ANDROID_SLOTS (1-3, default 3, as in heavy-job.sh) limits them.
 const ANDROID_BASE=process.env.HEAVY_JOB_BASE||'/home/harout/.personal-bots/run/omarchy-heavy';
-const ANDROID_LOCK=`${ANDROID_BASE}-android.lock`,ANDROID_LOCK_2=`${ANDROID_BASE}-android-2.lock`;
-// Runs a command holding one Android slot (fd 7, inherited by the command). Polls both slots;
-// gives up with exit 75 after 10800 s. $1,$2 slot files, $3 slot count, $4 min free GB, $5 command.
+const ANDROID_LOCKS=['','-2','-3'].map(n=>`${ANDROID_BASE}-android${n}.lock`);
+// Runs a command holding one Android slot (fd 7, inherited by the command). Polls the slots;
+// gives up with exit 75 after 10800 s. $1 command, $2 min free GB, then one slot file per slot.
 const ANDROID_SLOT_SCRIPT=`
 deadline=$((SECONDS+10800))
 free_gb(){ if [[ \${HEAVY_JOB_MEMFREE_OVERRIDE_GB:-} =~ ^[0-9]+$ ]]; then echo "$HEAVY_JOB_MEMFREE_OVERRIDE_GB"; else awk '/^MemAvailable:/ {print int($2/1048576)}' /proc/meminfo; fi; }
+command=$1 min_free=$2; shift 2
 while :; do
-  exec 7<>"$1"; if flock -n 7; then break; fi; exec 7>&-
-  if [[ $3 -gt 1 ]] && [[ $(free_gb) -ge $4 ]]; then exec 7<>"$2"; if flock -n 7; then break; fi; exec 7>&-; fi
+  first=1
+  for slot in "$@"; do
+    if [[ $first == 0 ]] && [[ $(free_gb) -lt $min_free ]]; then break; fi
+    first=0
+    exec 7<>"$slot"; if flock -n 7; then break 2; fi; exec 7>&-
+  done
   [[ $SECONDS -lt $deadline ]] || exit 75
   sleep 3
 done
-exec bash -o pipefail -c "$5"
+exec bash -o pipefail -c "$command"
 `;
-const androidSlots=()=>{const n=process.env.HEAVY_JOB_ANDROID_SLOTS;return n==='1'?'1':'2'};
+const androidSlots=()=>ANDROID_LOCKS.slice(0,/^[1-3]$/.test(process.env.HEAVY_JOB_ANDROID_SLOTS||'')?Number(process.env.HEAVY_JOB_ANDROID_SLOTS):3);
 const androidMinFree=()=>/^[0-9]+$/.test(process.env.HEAVY_JOB_ANDROID_MIN_FREE_GB||'')?process.env.HEAVY_JOB_ANDROID_MIN_FREE_GB:'8';
 const linkOf=(fd)=>{try{return fs.readlinkSync(`/proc/self/fd/${fd}`)}catch{return null}};
 const holdsGate=()=>linkOf(8)===MAIN_LOCK||linkOf(9)===MAIN_LOCK;
@@ -354,8 +359,8 @@ try {
     const next=(index)=>{
       if(index>=job.commands.length||job.aborted){fs.closeSync(fd);return resolve(done)}
       const command=job.commands[index];
-      // The Android lane: Gradle waits for a free slot (two at once, the second only with RAM to spare).
-      const argv=job.android?['bash','-c',ANDROID_SLOT_SCRIPT,'android-slot',ANDROID_LOCK,ANDROID_LOCK_2,androidSlots(),androidMinFree(),command]:['bash','-o','pipefail','-c',command];
+      // The Android lane: Gradle waits for a free slot (three at once, the later ones only with RAM to spare).
+      const argv=job.android?['bash','-c',ANDROID_SLOT_SCRIPT,'android-slot',command,androidMinFree(),...androidSlots()]:['bash','-o','pipefail','-c',command];
       const child=spawn(argv[0],argv.slice(1),{cwd:job.cwd,env:job.env,stdio,detached:true});
       children.add(child);
       let settled=false;
