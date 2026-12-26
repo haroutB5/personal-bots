@@ -73,6 +73,8 @@ function throwawayRoot() {
     PERSONAL_SEED_MODEL: "claude-sonnet-5-5",
     T3CODE_PERSONAL_SCHEDULERS: "off",
     T3CODE_PERSONAL_BROWSER_HEADLESS: "1",
+    // The desktop stop chord is the live server's one global key binding.
+    PB_DESKTOP_LINUX_STOP_CHORD: "off",
     T3CODE_AUTO_CONNECT: "false",
     T3CODE_TELEMETRY_ENABLED: "false",
     FAKE_CLAUDE_PID_DIR: NodePath.join(root, "fake-pids"),

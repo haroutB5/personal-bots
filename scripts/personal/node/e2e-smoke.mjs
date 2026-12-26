@@ -98,6 +98,8 @@ const onlySmoke = wanted !== null && wanted.every((id) => SMOKE_FIVE.has(id));
 const suiteTimeout =
   Number(args["suite-timeout"]) > 0 ? Number(args["suite-timeout"]) : onlySmoke ? 180 : 600;
 if (args.browser) process.env.E2E_BROWSER_EXECUTABLE = args.browser;
+// Every server this run starts inherits it: the desktop stop chord is the live server's.
+process.env.PB_DESKTOP_LINUX_STOP_CHORD = "off";
 
 const startedAt = Date.now();
 let server = null;
