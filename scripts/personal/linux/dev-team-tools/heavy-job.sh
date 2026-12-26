@@ -47,14 +47,15 @@ main=$base.lock
 # Android slot 1 keeps the original file name, so holders from before the change stay valid.
 # Slot 2 is taken only while MemAvailable is at least HEAVY_JOB_ANDROID_MIN_FREE_GB
 # (an emulator is about 4 GB, a Gradle build 2-3 GB, on the 31 GB laptop).
-android_slots=${HEAVY_JOB_ANDROID_SLOTS:-2}
+android_slots=${HEAVY_JOB_ANDROID_SLOTS:-3}
 android_min_free_gb=${HEAVY_JOB_ANDROID_MIN_FREE_GB:-8}
 android_lock1=$base-android.lock
 android_lock2=$base-android-2.lock
+android_lock3=$base-android-3.lock
 android_lock=$android_lock1
 [[ "$base" == /* ]] || { echo 'HEAVY_JOB_BASE must be an absolute path.' >&2; exit 2; }
 [[ "$slots" =~ ^[1-8]$ && "$min_free_gb" =~ ^[0-9]+$ ]] || { echo 'HEAVY_JOB_SLOTS must be 1 to 8; HEAVY_JOB_MIN_FREE_GB a whole number.' >&2; exit 2; }
-[[ "$android_slots" =~ ^[1-2]$ && "$android_min_free_gb" =~ ^[0-9]+$ ]] || { echo 'HEAVY_JOB_ANDROID_SLOTS must be 1 or 2; HEAVY_JOB_ANDROID_MIN_FREE_GB a whole number.' >&2; exit 2; }
+[[ "$android_slots" =~ ^[1-3]$ && "$android_min_free_gb" =~ ^[0-9]+$ ]] || { echo 'HEAVY_JOB_ANDROID_SLOTS must be 1 to 3; HEAVY_JOB_ANDROID_MIN_FREE_GB a whole number.' >&2; exit 2; }
 slot_for() { echo "$base-$1.lock"; }
 # Slots 2 and up are taken only while MemAvailable is at least HEAVY_JOB_MIN_FREE_GB,
 # so extra jobs never starve hbots. 4 slots by default on the 31 GB laptop (Harout, 19 Nov).
@@ -90,7 +91,7 @@ done
 if [[ -e $main && ( -L $main || ! -O $main ) ]]; then
   echo 'Unsafe release-gate lock owner or symlink; ask the owner to provision it.' >&2; exit 2
 fi
-for l in "$android_lock1" "$android_lock2"; do
+for l in "$android_lock1" "$android_lock2" "$android_lock3"; do
   if [[ -e $l && ( -L $l || ! -O $l ) ]]; then
     echo 'Unsafe Android lane lock owner or symlink; ask the owner to provision it.' >&2; exit 2
   fi
@@ -100,14 +101,14 @@ holds_android() {
   local t
   [[ -e /proc/$$/fd/7 ]] || return 1
   t=$(readlink /proc/$$/fd/7)
-  [[ $t == "$android_lock1" || $t == "$android_lock2" ]]
+  [[ $t == "$android_lock1" || $t == "$android_lock2" || $t == "$android_lock3" ]]
 }
 # Try slot 1, then slot 2 (only while enough RAM is free). Fd 7 is inherited by the job.
 try_android() {
   local n l
   for ((n = 1; n <= android_slots; n++)); do
     if ((n > 1)) && (($(mem_free_gb) < android_min_free_gb)); then return 1; fi
-    if ((n == 1)); then l=$android_lock1; else l=$android_lock2; fi
+    case $n in 1) l=$android_lock1;; 2) l=$android_lock2;; *) l=$android_lock3;; esac
     exec 7<>"$l"
     if flock -n 7; then android_lock=$l; return 0; fi
     exec 7>&-
@@ -123,30 +124,34 @@ take_android() {
     if ((SECONDS - last >= 15)); then
       last=$SECONDS
       if ((android_slots > 1)); then
-        printf 'heavy-job: waiting for the Android lane (2 slots; slot 2 needs %s GB free); holders:\n' "$android_min_free_gb" >&2
+        printf 'heavy-job: waiting for the Android lane (%s slots; slots 2+ need %s GB free); holders:\n' "$android_slots" "$android_min_free_gb" >&2
       else
         printf 'heavy-job: waiting for the Android lane (1 slot); holder:\n' >&2
       fi
       printf '  slot 1: ' >&2; cat "$android_lock1" >&2 2>/dev/null || echo >&2
       if ((android_slots > 1)); then printf '  slot 2: ' >&2; cat "$android_lock2" >&2 2>/dev/null || echo >&2; fi
+      if ((android_slots > 2)); then printf '  slot 3: ' >&2; cat "$android_lock3" >&2 2>/dev/null || echo >&2; fi
     fi
     ((SECONDS < deadline)) || exit 75
+    # A nested job runs inside a job that already holds a slot, so it never exits for a release.
+    ((nested)) || wait_out_release
     remaining=$((deadline - SECONDS))
     ((remaining > 2)) && remaining=2
     sleep "$remaining"
   done
   printf 'pid=%s started=%s label=%s cwd=%s lane=android\n' "$$" "$(date -Is)" "${label//$'\n'/ }" "$PWD" > "$android_lock"
 }
+nested=0
 # Nested call inside a job that already holds both locks: just run the command.
 if [[ ${HBOTS_HEAVY_JOB_HELD:-} == 1 && -e /proc/$$/fd/8 && -e /proc/$$/fd/9 ]] &&
    [[ $(readlink /proc/$$/fd/8) == "$main" && $(readlink /proc/$$/fd/9) == "$base-"*.lock ]]; then
-  deadline=$((SECONDS + wait_seconds)); take_android
+  deadline=$((SECONDS + wait_seconds)); nested=1; take_android
   exec "$@"
 fi
 # A job started by the previous single-lock wrapper already owns the gate exclusively.
 if [[ ${HBOTS_HEAVY_JOB_HELD:-} == 1 && -e /proc/$$/fd/9 ]] &&
    [[ $(readlink /proc/$$/fd/9) == "$main" ]]; then
-  deadline=$((SECONDS + wait_seconds)); take_android
+  deadline=$((SECONDS + wait_seconds)); nested=1; take_android
   exec "$@"
 fi
 umask 077
@@ -155,17 +160,59 @@ deadline=$((SECONDS + wait_seconds))
 #    for ever, so no new job starts while an hbots-release-run unit is active
 #    (Poteto, 19 Nov). Running jobs finish normally. Only the live lock base is
 #    checked, so tests with their own HEAVY_JOB_BASE are not affected.
+live_base=/home/harout/.personal-bots/run/omarchy-heavy
+# HEAVY_JOB_RELEASE_UNITS is test-only (a fake armed unit that real jobs never see):
+# it is honoured only with a test HEAVY_JOB_BASE, so live jobs always watch the real units.
+release_units='hbots-release-run-*.service'
+[[ "$base" != "$live_base" && -n ${HEAVY_JOB_RELEASE_UNITS:-} ]] && release_units=$HEAVY_JOB_RELEASE_UNITS
 release_armed() {
-  [[ ( "$base" == /home/harout/.personal-bots/run/omarchy-heavy || ${HEAVY_JOB_RELEASE_CHECK:-} == 1 ) && ${HEAVY_JOB_IGNORE_RELEASE:-} != 1 ]] || return 1
-  [[ -n $(systemctl --user list-units --state=active --plain --no-legend 'hbots-release-run-*.service' 2>/dev/null) ]]
+  [[ ( "$base" == "$live_base" || ${HEAVY_JOB_RELEASE_CHECK:-} == 1 ) && ${HEAVY_JOB_IGNORE_RELEASE:-} != 1 ]] || return 1
+  [[ -n $(systemctl --user list-units --state=active --plain --no-legend "$release_units" 2>/dev/null) ]]
 }
-while release_armed; do
+# 0a. Never wait for a release inside a bot's turn (deadlock, hbots 1.68.6, 17 Dec 2026).
+#     The release waiter counts a bot's turn as busy for as long as it runs: the server's
+#     "Agents are working" sleep inhibitor (whose `sleep 5` child is always new) and the
+#     agent's 30-second tool_progress events. A turn sitting in this wait therefore kept
+#     the release from ever going idle, and the release kept this job from starting, until
+#     the task was stopped by hand (Opuser's typecheck, then Deeps' walkie Gradle build).
+#     So a job started from an agent turn (its cgroup is under app-t3code-agents.slice)
+#     exits 75 at once and starts nothing; the bot ends its turn and runs it again after
+#     the release lands. Other callers (timers, scripts, a terminal) still wait.
+#     HEAVY_JOB_RELEASE_WAIT=fail|wait overrides the detection.
+in_agent_turn() {
+  case ${HEAVY_JOB_RELEASE_WAIT:-auto} in
+    fail) return 0;;
+    wait) return 1;;
+  esac
+  grep -q '/app-t3code-agents\.slice/' /proc/$$/cgroup 2>/dev/null
+}
+release_check_at=-100
+# Called before the job holds anything and from every wait loop, so a job that is
+# already waiting for a slot or the Android lane when a release is armed never starts
+# under it either. Rate-limited to one systemctl call every 15 s.
+wait_out_release() {
+  ((SECONDS - release_check_at >= 15)) || return 0
+  release_check_at=$SECONDS
+  release_armed || return 0
+  if in_agent_turn; then
+    cat >&2 <<'EOF'
+heavy-job: an hbots release is armed and waiting for every bot turn to go quiet. Nothing was started.
+heavy-job: waiting here would keep your turn busy and the release could never land (deadlock), so this job exits 75 instead.
+heavy-job: end your turn now, or carry on with work that needs no heavy job. Do not sleep and retry in this turn; that blocks the release the same way.
+heavy-job: run the same command again after the release notice says live or rolled back.
+EOF
+    exit 75
+  fi
   echo 'heavy-job: an hbots release is armed and waiting for idle; new jobs wait until it lands.' >&2
-  ((SECONDS < deadline)) || exit 75
-  remaining=$((deadline - SECONDS))
-  ((remaining > 30)) && remaining=30
-  sleep "$remaining"
-done
+  while release_armed; do
+    ((SECONDS < deadline)) || exit 75
+    remaining=$((deadline - SECONDS))
+    ((remaining > 30)) && remaining=30
+    sleep "$remaining"
+  done
+  release_check_at=$SECONDS
+}
+wait_out_release
 # 0b. An android job takes the Android lane before a slot, so waiting for the lane
 #     never holds a slot or the release gate.
 take_android
@@ -174,6 +221,7 @@ take_android
 until try_slots; do
   print_holders
   ((SECONDS < deadline)) || exit 75
+  wait_out_release
   remaining=$((deadline - SECONDS))
   ((remaining > 15)) && remaining=15
   sleep "$remaining"
@@ -202,6 +250,9 @@ prio=(ionice -c 3 python3 -c 'import os,sys; os.setpriority(os.PRIO_PROCESS,0,10
 # swap cap use about half the swap, and no extra slot starts under the free-RAM
 # floor. Any cap accepts off, which restores the old behaviour; MemoryHigh=off
 # also runs without a scope at all.
+# No core dumps from jobs (21 Dec 2026, hbots 1.68.11 rollback): a test that crashes a Chromium tab
+# on purpose waited 2-3 min for systemd-coredump and timed out. HEAVY_JOB_CORE=1 keeps the dumps.
+[[ ${HEAVY_JOB_CORE:-} == 1 ]] || ulimit -c 0
 # --expand-environment=no: systemd-run would otherwise rewrite $$ and $VAR in the job's arguments.
 high=${HEAVY_JOB_MEMORY_HIGH:-7G}
 max=${HEAVY_JOB_MEMORY_MAX:-8G}

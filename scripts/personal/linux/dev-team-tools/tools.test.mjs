@@ -339,29 +339,32 @@ else { console.log('ARGS '+process.argv.slice(3).join(' ')); console.log('Tests 
   assert.equal(node('check-gate-evidence.mjs',args.filter(a=>!['--gates-json',defFile,'--skip-notes'].includes(a))).status,0);
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });
-// Two Android slots (Harout, 29 Nov 2026: "Yes, allow two"). Slot 1 is `<base>-android.lock`, slot 2
-// `<base>-android-2.lock`; slot 2 needs HEAVY_JOB_ANDROID_MIN_FREE_GB (8) of MemAvailable, which
+// Three Android slots, the live setting. Slot 1 is `<base>-android.lock`, slots 2 and 3
+// `<base>-android-2.lock` and `<base>-android-3.lock`; slots 2 and 3 need HEAVY_JOB_ANDROID_MIN_FREE_GB (8) of MemAvailable, which
 // HEAVY_JOB_MEMFREE_OVERRIDE_GB (test-only) replaces so the tests do not depend on the real RAM.
 const androidJob=(base,label,extraEnv={},cmd=['sleep','3'])=>{
  const env=jobEnv(base,{HEAVY_JOB_MIN_FREE_GB:'0',HEAVY_JOB_MEMFREE_OVERRIDE_GB:'31',...extraEnv});
  const p=spawn('bash',[path.join(here,'heavy-job.sh'),'--label',label,'--lane','android','--',...cmd],{stdio:['ignore','ignore','pipe'],env});
  return {p,env,started:new Promise(resolve=>p.stderr.on('data',(d)=>{if(/nice 10/.test(String(d)))resolve()})),done:new Promise(resolve=>p.once('exit',resolve))};
 };
-test('the android lane runs two Gradle or emulator jobs at once, a third waits; light jobs pass beside them',async()=>{
+test('the android lane runs three Gradle or emulator jobs at once, a fourth waits; light jobs pass beside them',async()=>{
  const base=lockBase();
- const a=androidJob(base,'gradle-a'),b=androidJob(base,'emulator-b');
- await Promise.all([a.started,b.started]);
+ // One after the other, so each job's slot is known.
+ const a=androidJob(base,'gradle-a');await a.started;
+ const b=androidJob(base,'emulator-b');await b.started;
+ const c=androidJob(base,'emulator-c');await c.started;
  assert.match(fs.readFileSync(`${base}-android.lock`,'utf8'),/label=gradle-a .*lane=android/);
  assert.match(fs.readFileSync(`${base}-android-2.lock`,'utf8'),/label=emulator-b .*lane=android/);
- const third=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-c','--lane','android','--wait-seconds','0','--','true'],{env:a.env});
- assert.equal(third.status,75,third.stderr);
- assert.match(third.stderr,/waiting for the Android lane/);assert.match(third.stderr,/slot 1: .*gradle-a/);assert.match(third.stderr,/slot 2: .*emulator-b/);
+ assert.match(fs.readFileSync(`${base}-android-3.lock`,'utf8'),/label=emulator-c .*lane=android/);
+ const fourth=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-d','--lane','android','--wait-seconds','0','--','true'],{env:a.env});
+ assert.equal(fourth.status,75,fourth.stderr);
+ assert.match(fourth.stderr,/waiting for the Android lane/);assert.match(fourth.stderr,/slot 1: .*gradle-a/);assert.match(fourth.stderr,/slot 2: .*emulator-b/);assert.match(fourth.stderr,/slot 3: .*emulator-c/);
  const light=run('bash',[path.join(here,'heavy-job.sh'),'--label','tsc-c','--wait-seconds','0','--','true'],{env:a.env});
  assert.equal(light.status,0,light.stderr);
  const bad=run('bash',[path.join(here,'heavy-job.sh'),'--label','bad','--lane','gpu','--','true'],{env:a.env});
  assert.equal(bad.status,2);
- await Promise.all([a.done,b.done]);
- const after=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-c','--lane','android','--wait-seconds','0','--','true'],{env:a.env});
+ await Promise.all([a.done,b.done,c.done]);
+ const after=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-d','--lane','android','--wait-seconds','0','--','true'],{env:a.env});
  assert.equal(after.status,0,after.stderr);
 });
 test('android slot 2 is refused while free memory is under the threshold; HEAVY_JOB_ANDROID_SLOTS=1 keeps one',async()=>{
@@ -369,12 +372,12 @@ test('android slot 2 is refused while free memory is under the threshold; HEAVY_
  const a=androidJob(base,'gradle-a',{HEAVY_JOB_MEMFREE_OVERRIDE_GB:'7'});
  await a.started;
  const low=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-b','--lane','android','--wait-seconds','0','--','true'],{env:a.env});
- assert.equal(low.status,75,low.stderr);assert.match(low.stderr,/slot 2 needs 8 GB free/);
+ assert.equal(low.status,75,low.stderr);assert.match(low.stderr,/slots 2\+ need 8 GB free/);
  const enough=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-b','--lane','android','--wait-seconds','0','--','true'],{env:{...a.env,HEAVY_JOB_MEMFREE_OVERRIDE_GB:'8'}});
  assert.equal(enough.status,0,enough.stderr);
  const one=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-b','--lane','android','--wait-seconds','0','--','true'],{env:{...a.env,HEAVY_JOB_MEMFREE_OVERRIDE_GB:'31',HEAVY_JOB_ANDROID_SLOTS:'1'}});
  assert.equal(one.status,75,one.stderr);assert.doesNotMatch(one.stderr,/slot 2/);
- const bad=run('bash',[path.join(here,'heavy-job.sh'),'--label','x','--lane','android','--','true'],{env:{...a.env,HEAVY_JOB_ANDROID_SLOTS:'3'}});
+ const bad=run('bash',[path.join(here,'heavy-job.sh'),'--label','x','--lane','android','--','true'],{env:{...a.env,HEAVY_JOB_ANDROID_SLOTS:'4'}});
  assert.equal(bad.status,2);
  await a.done;
 });
