@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { sqliteWorkerEnabled } from "@t3tools/shared/nodeSqliteWorker";
+import { createSqliteWalProbe, sqliteWorkerEnabled } from "@t3tools/shared/nodeSqliteWorker";
 
 import {
   BUILD_MIGRATION_HEAD,
@@ -127,7 +127,11 @@ let openStartedAtMs: number | undefined;
 
 const makeLayerSetup = <E, R>(
   migrate: Effect.Effect<unknown, E, R>,
-  options?: { readonly cli?: boolean; readonly dbPath?: string },
+  options?: {
+    readonly cli?: boolean;
+    readonly dbPath?: string;
+    readonly walProbe?: SharedArrayBuffer | undefined;
+  },
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -196,6 +200,7 @@ const makeLayerSetup = <E, R>(
             Effect.promise(() =>
               startSqliteCheckpointWorker({
                 filename: dbPath,
+                walProbe: options?.walProbe,
                 synchronous: sqliteSynchronousFromEnv(synchronousEnv),
                 onFailure: () => {
                   runFork(restore);
@@ -231,7 +236,7 @@ const makeLayerSetup = <E, R>(
   );
 
 const makeLayerFromPath = <E, R>(
-  makeSetup: (dbPath: string) => Layer.Layer<never, E, R>,
+  makeSetup: (dbPath: string, walProbe: SharedArrayBuffer) => Layer.Layer<never, E, R>,
   options?: { readonly workers?: boolean },
 ) =>
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
@@ -270,10 +275,13 @@ const makeLayerFromPath = <E, R>(
         Effect.mapError(openError),
       );
     }
+    // The checkpoint worker tells the writer what it sees, for the slow-COMMIT log.
+    const walProbe = createSqliteWalProbe();
     return Layer.provideMerge(
-      makeSetup(dbPath),
+      makeSetup(dbPath, walProbe),
       sqliteClientLayer({
         filename: dbPath,
+        walProbe,
         // A CLI command opens the database beside the server, so it gets no worker of ours either.
         worker,
         // hbots hold sqlite-writer-worker: upstream passes `writerWorker: true` (its own writer
@@ -295,8 +303,8 @@ const makeLayerFromPath = <E, R>(
   }, Layer.unwrap);
 
 // The server's writer already runs on its own worker, so its migrations stay off the main thread.
-export const layerFromPath = makeLayerFromPath((dbPath) =>
-  makeLayerSetup(runMigrations(), { dbPath }),
+export const layerFromPath = makeLayerFromPath((dbPath, walProbe) =>
+  makeLayerSetup(runMigrations(), { dbPath, walProbe }),
 );
 
 export const layerMemory = Layer.provideMerge(

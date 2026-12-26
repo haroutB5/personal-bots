@@ -54,6 +54,10 @@ export interface SqliteClientConfig {
    * for in-memory databases.
    */
   readonly worker?: boolean | undefined;
+  /** hbots: shared with the checkpoint worker, for the thread worker's slow-COMMIT report. */
+  readonly walProbe?: SharedArrayBuffer | undefined;
+  /** hbots: a thread-worker COMMIT at least this long is logged. Default 500 ms. */
+  readonly slowCommitMs?: number | undefined;
 }
 
 // SqlClient masks transaction acquisition, so readOnly carries the caller's interruption policy.
@@ -1175,6 +1179,8 @@ const make = Effect.fn("makeWithDatabase")(function* (
 
   const makeThreadWorkerConnection = Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const runFork = Effect.runForkWith(yield* Effect.context<never>());
+    const database = options.filename.split(/[/\\]/).at(-1);
     const client = yield* Effect.tryPromise({
       try: () =>
         SqliteWorkerClient.start({
@@ -1183,6 +1189,11 @@ const make = Effect.fn("makeWithDatabase")(function* (
           allowExtension: false,
           prepareCacheSize: 200,
           prepareCacheTtlMs: Duration.toMillis(Duration.minutes(10)),
+          walProbe: options.walProbe,
+          slowCommitMs: options.slowCommitMs,
+          onSlowCommit: (report) => {
+            runFork(Effect.logWarning("SQLite slow COMMIT", { database, ...report }));
+          },
         }),
       catch: (cause) => workerFailureToSqlError(cause, "Failed to open database", "open"),
     });

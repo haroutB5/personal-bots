@@ -1,5 +1,9 @@
 // @effect-diagnostics globalTimers:off -- worker startup/stop deadlines live outside any Effect fiber.
 import * as NodeWorkerThreads from "node:worker_threads";
+import {
+  SQLITE_WAL_PROBE_FRAMES,
+  SQLITE_WAL_PROBE_RUNNING,
+} from "@t3tools/shared/nodeSqliteWorker";
 
 export const SQLITE_CHECKPOINT_INTERVAL_MS = 1_000;
 // Same trigger as SQLite's default wal_autocheckpoint (1000 frames). Every
@@ -40,6 +44,8 @@ let lastWarning = 0;
 // Frames the last checkpoint copied into the database. PASSIVE cannot copy the
 // frames a reader pins, so the next tick tries again until it catches up.
 let backfilled = 0;
+// Slots of createSqliteWalProbe, which the writer reads when its COMMIT is slow.
+const probe = workerData.walProbe ? new Int32Array(workerData.walProbe) : null;
 // Never open the database or its -shm here. On Linux, closing any descriptor
 // of a file drops EVERY POSIX lock this process holds on it, and SQLite keeps
 // its WAL-index locks on the -shm: one close from this worker made the running
@@ -88,6 +94,7 @@ function walFrames() {
 }
 function tick() {
   const wal = walFrames();
+  if (probe !== null) Atomics.store(probe, 0, wal === null ? 0 : wal.frames);
   if (wal === null) return;
   // Restarting the log zeroes SQLite's backfill counter with it.
   if (wal.frames < backfilled) backfilled = 0;
@@ -100,10 +107,18 @@ function tick() {
   // A writer can append during the database sync. A short follow-up PASSIVE
   // catches those frames so its next commit can reuse the WAL. Without this,
   // a steady write stream can stay one checkpoint behind indefinitely.
-  for (let attempt = 0; attempt < 4; attempt++) {
-    row = checkpoint.get();
-    if (row.busy || row.log !== row.checkpointed || row.log === previousLog) break;
-    previousLog = row.log;
+  if (probe !== null) {
+    Atomics.add(probe, 2, 1);
+    Atomics.store(probe, 1, 1);
+  }
+  try {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      row = checkpoint.get();
+      if (row.busy || row.log !== row.checkpointed || row.log === previousLog) break;
+      previousLog = row.log;
+    }
+  } finally {
+    if (probe !== null) Atomics.store(probe, 1, 0);
   }
   backfilled = row.checkpointed;
   const ms = performance.now() - start;
@@ -144,12 +159,21 @@ export function startSqliteCheckpointWorker(options: {
   readonly onFailure: () => void;
   readonly onWarning: (message: string) => void;
   readonly onCheckpoint?: (result: SqliteCheckpointResult) => void;
+  /** From `createSqliteWalProbe`, shared with the writer's slow-COMMIT report. */
+  readonly walProbe?: SharedArrayBuffer | undefined;
 }): Promise<{ readonly active: boolean; stop(): Promise<void> }> {
   return new Promise((resolve) => {
     let active = false;
     let stopped = false;
     let worker: NodeWorkerThreads.Worker | undefined;
     let termination: Promise<number> | undefined;
+    // With nobody looking, the writer must not read the last count as current.
+    const forget = () => {
+      if (options.walProbe === undefined) return;
+      const probe = new Int32Array(options.walProbe);
+      Atomics.store(probe, SQLITE_WAL_PROBE_FRAMES, -1);
+      Atomics.store(probe, SQLITE_WAL_PROBE_RUNNING, 0);
+    };
     const handle = {
       get active() {
         return active;
@@ -170,6 +194,7 @@ export function startSqliteCheckpointWorker(options: {
           }, 5_000);
           current.once("exit", () => {
             clearTimeout(timer);
+            forget();
             done();
           });
           // Worker messages have no browser target origin.
@@ -183,6 +208,7 @@ export function startSqliteCheckpointWorker(options: {
       stopped = true;
       active = false;
       clearTimeout(startupTimer);
+      forget();
       options.onFailure();
       termination = worker?.terminate();
       resolve(handle);
@@ -199,6 +225,7 @@ export function startSqliteCheckpointWorker(options: {
           filename: options.filename,
           synchronous: options.synchronous,
           intervalMs: SQLITE_CHECKPOINT_INTERVAL_MS,
+          walProbe: options.walProbe,
           thresholdFrames: SQLITE_CHECKPOINT_THRESHOLD_FRAMES,
         },
       });

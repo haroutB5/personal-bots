@@ -13,12 +13,55 @@ export const SQLITE_WORKER_CLOSE_TIMEOUT_MS = 5_000;
 export const sqliteWorkerEnabled = (value: string | undefined): boolean =>
   !["off", "0", "false", "no", "disabled"].includes(value?.trim().toLowerCase() ?? "");
 
+export const SQLITE_SLOW_COMMIT_MS = 500;
+
+/**
+ * Int32 slots the checkpoint worker writes and the writer reads with `Atomics`,
+ * so a COMMIT learns about the WAL and a running checkpoint without a query or
+ * a file read: frames in the WAL at the checkpointer's last look (-1 when none
+ * is looking), 1 while it checkpoints, and checkpoints started so far.
+ */
+export const SQLITE_WAL_PROBE_FRAMES = 0;
+export const SQLITE_WAL_PROBE_RUNNING = 1;
+export const SQLITE_WAL_PROBE_STARTED = 2;
+
+export const createSqliteWalProbe = (): SharedArrayBuffer => {
+  const probe = new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT);
+  new Int32Array(probe)[SQLITE_WAL_PROBE_FRAMES] = -1;
+  return probe;
+};
+
+/** Linux pressure stall averages over the last 10 s; null elsewhere. */
+export interface SqlitePressure {
+  readonly someAvg10?: number;
+  readonly fullAvg10?: number;
+}
+
+export interface SqliteSlowCommit {
+  readonly durationMs: number;
+  /** The COMMIT itself threw. */
+  readonly failed: boolean;
+  /** From the checkpoint worker's last look, up to a second old. */
+  readonly walFramesBefore: number | null;
+  readonly walFramesAfter: number | null;
+  readonly walFramesBackfilled: number | null;
+  /** The checkpoint worker was checkpointing at some point during the COMMIT. */
+  readonly checkpointRunning: boolean | null;
+  readonly ioPressure: SqlitePressure | null;
+  readonly memoryPressure: SqlitePressure | null;
+}
+
 export interface SqliteWorkerConnectOptions {
   readonly filename: string;
   readonly readonly: boolean;
   readonly allowExtension: boolean;
   readonly prepareCacheSize: number;
   readonly prepareCacheTtlMs: number;
+  /** From `createSqliteWalProbe`, shared with the checkpoint worker. */
+  readonly walProbe?: SharedArrayBuffer | undefined;
+  /** A COMMIT at least this long is reported. Default `SQLITE_SLOW_COMMIT_MS`. */
+  readonly slowCommitMs?: number | undefined;
+  readonly onSlowCommit?: ((report: SqliteSlowCommit) => void) | undefined;
 }
 
 /** `rows` = object rows, `values` = positional arrays, `raw` = the statement result. */
@@ -63,6 +106,7 @@ type WorkerMessage =
   | { readonly type: "ready" }
   | { readonly type: "result"; readonly id: number; readonly rows: unknown }
   | { readonly type: "closed"; readonly id: number }
+  | { readonly type: "slow-commit"; readonly report: SqliteSlowCommit }
   | {
       readonly type: "failed";
       readonly id?: number | undefined;
@@ -77,6 +121,7 @@ type WorkerMessage =
 const SOURCE = String.raw`
 const { parentPort, workerData } = require('node:worker_threads');
 const { DatabaseSync } = require('node:sqlite');
+const { readFileSync } = require('node:fs');
 
 const capacity = Math.max(1, Number(workerData.prepareCacheSize) || 200);
 const ttlMs = Math.max(0, Number(workerData.prepareCacheTtlMs) || 0);
@@ -135,8 +180,77 @@ function hasRows(statement) {
   return value;
 }
 
+const probe = workerData.walProbe ? new Int32Array(workerData.walProbe) : null;
+const slowCommitMs = workerData.slowCommitMs;
+const COMMIT = /^\s*(?:COMMIT|END)\b/i;
+// SQLite before 3.51 reads an unknown checkpoint mode as PASSIVE, which would checkpoint here.
+const [major, minor] = process.versions.sqlite.split('.').map(Number);
+const canCountFrames = major > 3 || (major === 3 && minor >= 51);
+
+function pressure(resource) {
+  try {
+    const averages = {};
+    const text = readFileSync('/proc/pressure/' + resource, 'utf8');
+    for (const [, kind, value] of text.matchAll(/^(some|full) avg10=([0-9.]+)/gm)) {
+      averages[kind + 'Avg10'] = Number(value);
+    }
+    return averages;
+  } catch {
+    return null;
+  }
+}
+
+function walFrames() {
+  if (!canCountFrames) return null;
+  try {
+    const row = db.prepare('PRAGMA wal_checkpoint(NOOP)').get();
+    return row.log < 0 ? null : row;
+  } catch {
+    return null;
+  }
+}
+
+// Reads only shared memory, so every COMMIT can afford it.
+function probeState() {
+  if (probe === null) return null;
+  return {
+    frames: Atomics.load(probe, 0),
+    running: Atomics.load(probe, 1),
+    started: Atomics.load(probe, 2),
+  };
+}
+
+// The slow path: only here does a COMMIT cost a query and two file reads.
+function reportSlowCommit(durationMs, before, failed) {
+  const after = probeState();
+  const wal = walFrames();
+  post({
+    type: 'slow-commit',
+    report: {
+      durationMs: Math.round(durationMs),
+      failed,
+      walFramesBefore: before === null || before.frames < 0 ? null : before.frames,
+      walFramesAfter: wal === null ? null : Number(wal.log),
+      walFramesBackfilled: wal === null ? null : Number(wal.checkpointed),
+      checkpointRunning:
+        before === null
+          ? null
+          : before.running === 1 || after.running === 1 || after.started !== before.started,
+      ioPressure: pressure('io'),
+      memoryPressure: pressure('memory'),
+    },
+  });
+}
+
 function execute(message) {
+  const commit = COMMIT.test(message.sql);
+  const before = commit ? probeState() : null;
   const startedAt = performance.now();
+  const finish = (failed) => {
+    if (!commit) return;
+    const durationMs = performance.now() - startedAt;
+    if (durationMs >= slowCommitMs) reportSlowCommit(durationMs, before, failed);
+  };
   let statement;
   try {
     statement = message.unprepared ? db.prepare(message.sql) : prepare(message.sql);
@@ -166,8 +280,10 @@ function execute(message) {
       rows = message.mode === 'raw' ? result : [];
     }
     post({ type: 'result', id: message.id, rows, durationMs: performance.now() - startedAt });
+    finish(false);
   } catch (error) {
     post({ type: 'failed', id: message.id, operation: 'execute', error: failure('execute', error) });
+    finish(true);
   }
 }
 
@@ -222,9 +338,14 @@ export class SqliteWorkerClient {
   private failure: SqliteWorkerFailure | undefined;
   private readonly closeWaiters: Array<() => void> = [];
   private readonly worker: NodeWorkerThreads.Worker;
+  private readonly onSlowCommit: SqliteWorkerConnectOptions["onSlowCommit"];
 
-  private constructor(worker: NodeWorkerThreads.Worker) {
+  private constructor(
+    worker: NodeWorkerThreads.Worker,
+    onSlowCommit: SqliteWorkerConnectOptions["onSlowCommit"],
+  ) {
     this.worker = worker;
+    this.onSlowCommit = onSlowCommit;
     this.readyPromise = new Promise<void>((resolve, reject) => {
       this.readyResolve = resolve;
       this.readyReject = reject;
@@ -262,9 +383,11 @@ export class SqliteWorkerClient {
         allowExtension: options.allowExtension,
         prepareCacheSize: options.prepareCacheSize,
         prepareCacheTtlMs: options.prepareCacheTtlMs,
+        walProbe: options.walProbe,
+        slowCommitMs: options.slowCommitMs ?? SQLITE_SLOW_COMMIT_MS,
       },
     });
-    const client = new SqliteWorkerClient(worker);
+    const client = new SqliteWorkerClient(worker, options.onSlowCommit);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -399,6 +522,10 @@ export class SqliteWorkerClient {
         this.state = "ready";
         this.readyResolve?.();
       }
+      return;
+    }
+    if (message.type === "slow-commit") {
+      this.onSlowCommit?.(message.report);
       return;
     }
     if (message.type === "result") {

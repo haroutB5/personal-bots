@@ -8,6 +8,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { assert, it } from "@effect/vitest";
 import {
+  createSqliteWalProbe,
+  SQLITE_WAL_PROBE_FRAMES as frames,
+  SQLITE_WAL_PROBE_RUNNING as running,
+  SQLITE_WAL_PROBE_STARTED as started,
+} from "@t3tools/shared/nodeSqliteWorker";
+import {
   sqliteCheckpointWorkerEnabled,
   sqliteConcurrentCheckpointSafe,
   startSqliteCheckpointWorker,
@@ -108,6 +114,49 @@ it("leaves a short WAL alone so commits keep appending instead of restarting it"
     db.close();
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
+});
+
+it("shows the writer the WAL it sees and each checkpoint it runs", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-checkpoint-worker-"));
+  const filename = NodePath.join(root, "state.sqlite");
+  const db = new NodeSqlite.DatabaseSync(filename);
+  db.exec(
+    "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE probe(id INTEGER PRIMARY KEY, payload BLOB)",
+  );
+  const walProbe = createSqliteWalProbe();
+  const slots = new Int32Array(walProbe);
+  let checkpointed: (() => void) | undefined;
+  const worker = await startSqliteCheckpointWorker({
+    filename,
+    synchronous: "NORMAL",
+    walProbe,
+    onFailure: () => assert.fail("worker failed"),
+    onWarning: () => {},
+    onCheckpoint: () => checkpointed?.(),
+  });
+  try {
+    db.exec("INSERT INTO probe VALUES (1, randomblob(100))");
+    // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- the worker ticks on a wall clock
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+    assert.isAbove(Atomics.load(slots, frames), 0);
+    assert.strictEqual(Atomics.load(slots, started), 0);
+
+    const done = new Promise<void>((resolve) => {
+      checkpointed = resolve;
+    });
+    db.exec(
+      "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<1500) INSERT INTO probe SELECT i,randomblob(4000) FROM n",
+    );
+    await done;
+    assert.isAtLeast(Atomics.load(slots, started), 1);
+    assert.strictEqual(Atomics.load(slots, running), 0);
+  } finally {
+    await worker.stop();
+    db.close();
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+  // Nobody is looking any more, so the last count must not be read as current.
+  assert.strictEqual(Atomics.load(slots, frames), -1);
 });
 
 /**

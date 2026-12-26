@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -72,6 +72,31 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
       yield* ownT3Home();
 
       yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerCliConfig));
+    }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+  );
+});
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("slow COMMIT wiring", (it) => {
+  it.effect("gives the writer and the checkpoint worker one WAL probe", () =>
+    Effect.gen(function* () {
+      let walProbe: SharedArrayBuffer | undefined;
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TABLE probe_wiring(value TEXT NOT NULL)`;
+        yield* sql`INSERT INTO probe_wiring VALUES ('one')`;
+        assert.isDefined(walProbe);
+        const slots = new Int32Array(walProbe!);
+        // The checkpoint worker looks once a second.
+        yield* Effect.promise(() =>
+          expect.poll(() => Atomics.load(slots, 0), { timeout: 5_000 }).toBeGreaterThan(0),
+        );
+      }).pipe(
+        Effect.provide(SqlitePersistence.layerConfig),
+        Effect.provideService(SqlitePersistence.SqliteClientLayer, (config) => {
+          if (config.walProbe) walProbe = config.walProbe;
+          return NodeSqliteClient.layer(config);
+        }),
+      );
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 });

@@ -7,12 +7,17 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqliteClient from "./nodeSqliteClient.ts";
 import {
+  createSqliteWalProbe,
   SQLITE_WORKER_ENV,
+  type SqliteSlowCommit,
+  type SqliteWorkerConnectOptions,
   SqliteWorkerClient,
   SqliteWorkerFailure,
   sqliteWorkerEnabled,
@@ -37,7 +42,7 @@ const tempDatabase = Effect.gen(function* () {
   return path.join(directory, "state.sqlite");
 });
 
-const startClient = (filename: string) =>
+const startClient = (filename: string, extra: Partial<SqliteWorkerConnectOptions> = {}) =>
   Effect.acquireRelease(
     Effect.promise(() =>
       SqliteWorkerClient.start({
@@ -46,6 +51,7 @@ const startClient = (filename: string) =>
         allowExtension: false,
         prepareCacheSize: 200,
         prepareCacheTtlMs: 10 * 60_000,
+        ...extra,
       }),
     ),
     (client) => Effect.promise(() => client.close()),
@@ -357,3 +363,118 @@ it.effect("classifies SQLITE_BUSY through the worker as a lock timeout", () =>
     }).pipe(Effect.provide(SqliteClient.layer({ filename, worker: true })));
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+// `slowCommitMs: 0` makes every COMMIT count as slow, so no test has to wait for a slow disk.
+const commitReports = (extra: Partial<SqliteWorkerConnectOptions>) =>
+  Effect.gen(function* () {
+    const filename = yield* tempDatabase;
+    const reports: Array<SqliteSlowCommit> = [];
+    const client = yield* startClient(filename, {
+      ...extra,
+      onSlowCommit: (report) => reports.push(report),
+    });
+    const run = (sql: string) => Effect.promise(() => sendRows(client, sql));
+    yield* run("PRAGMA journal_mode = WAL");
+    yield* run("CREATE TABLE notes(value TEXT NOT NULL)");
+    return { client, reports, run };
+  });
+
+it.effect("reports a slow COMMIT with its WAL frames and the machine's pressure", () =>
+  Effect.gen(function* () {
+    const walProbe = createSqliteWalProbe();
+    const { reports, run } = yield* commitReports({ slowCommitMs: 0, walProbe });
+    // As the checkpoint worker leaves it: 7 frames at its last look, checkpointing now.
+    Atomics.store(new Int32Array(walProbe), 0, 7);
+    Atomics.store(new Int32Array(walProbe), 1, 1);
+
+    yield* run("BEGIN");
+    yield* run("INSERT INTO notes VALUES ('one')");
+    assert.equal(reports.length, 0);
+    yield* run("COMMIT");
+    yield* run("SELECT 1");
+
+    assert.equal(reports.length, 1);
+    const report = reports[0]!;
+    assert.isFalse(report.failed);
+    assert.isAtLeast(report.durationMs, 0);
+    assert.equal(report.walFramesBefore, 7);
+    assert.isAbove(report.walFramesAfter!, 0);
+    assert.isAtLeast(report.walFramesBackfilled!, 0);
+    assert.isTrue(report.checkpointRunning);
+    if (yield* (yield* FileSystem.FileSystem).exists("/proc/pressure/io")) {
+      assert.isNumber(report.ioPressure?.someAvg10);
+      assert.isNumber(report.memoryPressure?.someAvg10);
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("leaves the checkpoint fields empty when no checkpointer has reported", () =>
+  Effect.gen(function* () {
+    const { reports, run } = yield* commitReports({
+      slowCommitMs: 0,
+      walProbe: createSqliteWalProbe(),
+    });
+    yield* run("BEGIN");
+    yield* run("INSERT INTO notes VALUES ('one')");
+    yield* run("COMMIT");
+    yield* run("SELECT 1");
+    assert.isNull(reports[0]!.walFramesBefore);
+    assert.isFalse(reports[0]!.checkpointRunning);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("reports a slow COMMIT that failed", () =>
+  Effect.gen(function* () {
+    const { reports, run } = yield* commitReports({ slowCommitMs: 0 });
+    yield* run("PRAGMA foreign_keys = ON");
+    yield* run("CREATE TABLE parent(id INTEGER PRIMARY KEY)");
+    yield* run(
+      "CREATE TABLE child(parent INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)",
+    );
+    yield* run("BEGIN");
+    yield* run("INSERT INTO child VALUES (1)");
+    const error = yield* run("COMMIT").pipe(Effect.catchDefect((defect) => Effect.succeed(defect)));
+    assert.instanceOf(error, SqliteWorkerFailure);
+    yield* run("ROLLBACK");
+
+    assert.equal(reports.length, 1);
+    assert.isTrue(reports[0]!.failed);
+    assert.isNull(reports[0]!.walFramesBefore);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("says nothing about a COMMIT under 500 ms", () =>
+  Effect.gen(function* () {
+    const { reports, run } = yield* commitReports({});
+    yield* run("BEGIN");
+    yield* run("INSERT INTO notes VALUES ('one')");
+    yield* run("COMMIT");
+    yield* run("SELECT 1");
+    assert.equal(reports.length, 0);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("logs the slow COMMIT of a client transaction", () => {
+  const logged: Array<unknown> = [];
+  const logger = Logger.make(({ message }) => {
+    logged.push(message);
+  });
+  return Effect.gen(function* () {
+    const filename = yield* tempDatabase;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL`;
+      yield* sql`CREATE TABLE notes(value TEXT NOT NULL)`;
+      yield* sql.withTransaction(sql`INSERT INTO notes VALUES ('one')`);
+    }).pipe(
+      Effect.provide(
+        SqliteClient.layer({ filename, worker: true, slowCommitMs: 0 }).pipe(
+          Layer.provideMerge(Logger.layer([logger])),
+        ),
+      ),
+    );
+    const slow = logged.filter((message) => JSON.stringify(message).includes("SQLite slow COMMIT"));
+    assert.equal(slow.length, 1);
+    assert.include(JSON.stringify(slow[0]), "state.sqlite");
+  }).pipe(Effect.provide(NodeServices.layer));
+});
