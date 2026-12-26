@@ -322,3 +322,26 @@ test('the retry plan keeps the command, and a retry with fewer tests does not co
   assert.equal(again({passed:3,failed:0,skipped:0}),false);
   assert.equal(again({passed:3,failed:1,skipped:0},'failed'),false);
 });
+
+test('the worker runs in shadow: whatever it says, the local gates alone make the evidence',()=>fixture(f=>{
+  f.put('package.json','{"packageManager":"pnpm@12.18.0"}\n');f.put('pnpm-lock.yaml','packages:\n');
+  change(f,NAMES,1);
+  const worker=path.join(f.root,'worker'),config=path.join(f.root,'ci-remote.json');fs.mkdirSync(path.join(worker,'browsers'),{recursive:true});
+  fs.writeFileSync(path.join(worker,'tree'),f.git('rev-parse','HEAD^{tree}'));
+  const shadow=(how)=>{fs.writeFileSync(config,JSON.stringify({mode:'shadow',connect:[process.execPath,path.join(here,'tests/fake-ci-worker.mjs'),worker,how],browsersDir:path.join(worker,'browsers'),pollMs:50}));return {GATE_REMOTE_CONFIG:config}};
+  const kept=(run)=>JSON.parse(fs.readFileSync(path.join(run.dir,'gate-evidence-logs/gate-remote.json'),'utf8'));
+  // The worker says all passed. Here a test fails, so the gate fails.
+  const lying=f.gate({env:shadow('ok'),behaviour:{[T('a')]:['fail']}});
+  assert.notEqual(lying.code,0,lying.out);assert.equal(lying.evidence.ok,false);assert.notEqual(lying.server.exit,0);
+  assert.match(lying.out,/worker \(shadow\): server-tests PASS .*DISAGREES with the local gate: here FAIL, on the worker PASS/);
+  assert.equal(kept(lying).verdict,'pass');assert.equal(kept(lying).agree,false);
+  // The worker is gone, or says a test failed. Here all pass, so the gate passes.
+  for(const [how,said] of [['offline',/no usable result, the worker cannot be reached.*The local gates decide/],['failing',/server-tests FAIL .*DISAGREES/]]){
+    const run=f.gate({env:shadow(how)});
+    assert.equal(run.code,0,run.out);assert.match(run.out,said);assert.equal(run.evidence.ok,true);
+    assert.ok(!/remote|worker/.test(JSON.stringify(run.evidence.gates)));assert.equal(run.check().status,0);
+  }
+  // Without a config file nobody is asked.
+  const off=f.gate({env:{GATE_REMOTE_CONFIG:path.join(f.root,'none.json')}});
+  assert.equal(off.code,0,off.out);assert.ok(!/worker \(shadow\)/.test(off.out));
+}));

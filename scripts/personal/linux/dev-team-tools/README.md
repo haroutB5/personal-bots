@@ -133,3 +133,45 @@ a real T3 Connect URL and cannot work on a throwaway.
 Run `node --test linux-ports.test.mjs` for the fixture tests and
 `node smoke-linux-ports.mjs <repo-root> <sha12>` for the real-Brave, real-server smoke.
 The phone E2E harness still depends on release 1.66.96.
+
+## CI worker (shadow only)
+
+`ci-remote.mjs` runs the server gates (`server-tests`, `server-tsc`) of one commit on a second
+machine, `omarchy-old`, and compares the result with the local gate. The local gate decides, always:
+the remote result is never written to the evidence, and no mode exists in which it counts.
+
+```
+node tools/ci-remote.mjs status      # the switch, and what the worker says about itself
+node tools/ci-remote.mjs enable      # shadow runs from the next collector run on
+node tools/ci-remote.mjs disable     # off (so is a missing config file)
+GATE_REMOTE=off node tools/gate-evidence.mjs ...   # off for one run
+node tools/ci-remote.mjs run --commit SHA --repo-root /path/to/repo --out DIR [--against gate-evidence.json]
+```
+
+The switch is `/home/harout/.personal-bots/run/ci-remote.json`. A shadow run writes
+`gate-remote.json` and the worker's logs beside the gate logs, and prints one line per gate that
+starts with `worker (shadow)`. `run` exits 0 for a proven pass, 1 for a proven failure, 75 when the
+run proves nothing: run the gate locally.
+
+- `ci-remote.mjs`, laptop: sends the commit, starts the job, pulls the result, judges it. The worker
+  never connects to the laptop. A result counts only when its signature (a key made for that job),
+  commit, tree, tools, packages, escape checks, log hashes and per-file report all hold; the tests
+  are counted again from the pulled logs. Anything late, missing, altered or odd is `unusable`.
+- `ci-worker.mjs`, worker: started over ssh, one job at a time, as the user unit `hbots-ci.service`
+  in `hbotsci.slice`.
+- `ci-sandbox.mjs`, worker: the bubblewrap walls. A test run sees the system programs, the tools, the
+  packages and the commit, all read-only, with changes kept in memory; it has no network, no home
+  folder and no environment of ours. An install run reaches `registry.npmjs.org:443` only, through a
+  proxy that refuses private addresses. Every job tries to break out before it starts and stops if
+  one wall does not hold.
+- `ci-common.mjs`: what both halves must work out the same way.
+
+Limits: idle CPU weight and at most 14 of 20 threads, at most 9 GB of memory and never the last
+1.2 GB of what was free at the start, 2 GB of swap, first in line for the kernel's memory killer,
+25 minutes. The job ends itself when the machine drops under 700 MB of free memory. There is no hard
+disk limit: the user's systemd has no io controller. Test runs write nothing to disk, installs do.
+
+Everything on the worker is in `~/hbots-ci`: `bin` (these files, by hash), `repo`, `pnpm`, `browsers`,
+`store`, `deps/<key>` (one folder of packages per lockfile) and `jobs` (logs). Nothing is removed by
+itself. By hand, while `status` says `busy: null`: any `deps/<key>` with its `<key>.json`, any
+`*.partial-*` and any `jobs/*`; the next run makes again what it needs.
