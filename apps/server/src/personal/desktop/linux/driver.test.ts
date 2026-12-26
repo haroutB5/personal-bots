@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { DesktopHelperError } from "../DesktopHelper.ts";
@@ -16,7 +17,7 @@ import { LinuxDesktopHelper } from "./helper.ts";
 import type { LinuxSession } from "./session.ts";
 import { makeFakeWorld, type FakeWorld } from "./testFixtures.ts";
 
-const root = NodePath.join("/tmp/opencode", `pbdesk-test-${process.pid}`);
+const root = NodePath.join(NodeOS.tmpdir(), `pbdesk-test-${process.pid}`);
 const session: LinuxSession = {
   waylandDisplay: "wayland-1",
   xdgRuntimeDir: root,

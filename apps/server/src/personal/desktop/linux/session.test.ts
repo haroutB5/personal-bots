@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - the fixture writes stand-in oracle scripts on PATH.
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
@@ -103,11 +104,11 @@ describe("activeWindow", () => {
 describe("discoverLinuxSession", () => {
   it("fails with a sentence, not a crash, when there is no compositor", async () => {
     const savedPath = process.env.PATH;
-    process.env.PATH = "/tmp/opencode/empty-path-for-discovery";
+    process.env.PATH = NodePath.join(NodeOS.tmpdir(), "empty-path-for-discovery");
     try {
       await expect(
         discoverLinuxSession({
-          XDG_RUNTIME_DIR: "/tmp/opencode/no-such-runtime",
+          XDG_RUNTIME_DIR: NodePath.join(NodeOS.tmpdir(), "no-such-runtime"),
           WAYLAND_DISPLAY: "wayland-9",
           HYPRLAND_INSTANCE_SIGNATURE: "nope",
         }),
@@ -228,7 +229,7 @@ describe("mappedWindows", () => {
 });
 
 const scenarioDir = (name: string): string => {
-  const dir = NodePath.join("/tmp/opencode", `lock-${name}-${process.pid}`);
+  const dir = NodePath.join(NodeOS.tmpdir(), `lock-${name}-${process.pid}`);
   NodeFS.mkdirSync(dir, { recursive: true });
   return dir;
 };

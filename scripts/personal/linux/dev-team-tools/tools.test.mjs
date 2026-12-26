@@ -234,8 +234,14 @@ test('server-tests and e2e gates start together',()=>{
   fs.writeFileSync(fixture,`import fs from 'node:fs';
 const kind=process.argv[2];
 if(kind.startsWith('server-tests')||kind==='e2e'){
-  fs.appendFileSync(process.env.STARTS,String(Date.now())+'\\n');
-  await new Promise((resolve)=>setTimeout(resolve,1500));
+  // Each of the two waits to see the other start. Run one after the other, the first
+  // gives up and fails; a slow PC only makes them wait longer.
+  fs.appendFileSync(process.env.STARTS,kind+'\\n');
+  const until=Date.now()+30000;
+  while(fs.readFileSync(process.env.STARTS,'utf8').trim().split('\\n').length<2){
+    if(Date.now()>until){console.error(kind+' never saw the other gate start');process.exit(1)}
+    await new Promise((resolve)=>setTimeout(resolve,20));
+  }
 }
 if(kind==='e2e') console.log(JSON.stringify({failed:0,journeys:(process.argv[3]||'j0,j1,j2,j3,j4').split(',').map(id=>({id,ok:true}))}));
 else console.log('Tests 3 passed (3)');`);
@@ -244,9 +250,7 @@ else console.log('Tests 3 passed (3)');`);
   const args=['--version','1.2.3','--release',release,'--repo-root',repo,'--releases-dir',releases,'--gates-json',defFile];
   const r=node('gate-evidence.mjs',args,{env:jobEnv(lockBase(),{STARTS:starts})});
   assert.equal(r.status,0,r.stdout+r.stderr);
-  const times=fs.readFileSync(starts,'utf8').trim().split('\n').map(Number);
-  assert.equal(times.length,2);
-  assert.ok(Math.max(...times)-Math.min(...times)<500,`start spread ${Math.max(...times)-Math.min(...times)} ms`);
+  assert.equal(fs.readFileSync(starts,'utf8').trim().split('\n').length,2);
   const evidence=JSON.parse(fs.readFileSync(path.join(dir,'gate-evidence.json'),'utf8'));
   assert.equal(evidence.gates.find((gate)=>gate.id==='server-tests').counts.passed,3);
  }finally{fs.rmSync(root,{recursive:true,force:true})}
@@ -350,8 +354,13 @@ const androidJob=(base,label,extraEnv={},cmd=['sleep','3'])=>{
 };
 test('the android lane runs two Gradle or emulator jobs at once, a third waits; light jobs pass beside them',async()=>{
  const base=lockBase();
- const a=androidJob(base,'gradle-a'),b=androidJob(base,'emulator-b');
- await Promise.all([a.started,b.started]);
+ // Both jobs hold their slot until the checks are done. gradle-a starts first, so
+ // slot 1 is its by order and not by which shell won the race.
+ const hold=['timeout','60','bash','-c',`until [ -e '${base}.go' ]; do sleep 0.05; done`];
+ const a=androidJob(base,'gradle-a',{},hold);
+ await a.started;
+ const b=androidJob(base,'emulator-b',{},hold);
+ await b.started;
  assert.match(fs.readFileSync(`${base}-android.lock`,'utf8'),/label=gradle-a .*lane=android/);
  assert.match(fs.readFileSync(`${base}-android-2.lock`,'utf8'),/label=emulator-b .*lane=android/);
  const third=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-c','--lane','android','--wait-seconds','0','--','true'],{env:a.env});
@@ -361,6 +370,7 @@ test('the android lane runs two Gradle or emulator jobs at once, a third waits; 
  assert.equal(light.status,0,light.stderr);
  const bad=run('bash',[path.join(here,'heavy-job.sh'),'--label','bad','--lane','gpu','--','true'],{env:a.env});
  assert.equal(bad.status,2);
+ fs.writeFileSync(`${base}.go`,'');
  await Promise.all([a.done,b.done]);
  const after=run('bash',[path.join(here,'heavy-job.sh'),'--label','emulator-c','--lane','android','--wait-seconds','0','--','true'],{env:a.env});
  assert.equal(after.status,0,after.stderr);

@@ -1089,15 +1089,19 @@ class Run:
     def ask_approval(self, tag, bot="Developer"):
         """Send SAFETYQ: the fake CLI asks for a Bash approval like Claude Code's safety check does. Waits for the card."""
         self.say(bot, "SAFETYQ")
-        s, ok = self.d.wait(lambda s: self.approval_card(s, bot), 30)
+        command = lambda s: s.first(text=r".*\$AD snapshot -i.*")
+        reason = lambda s: s.first(text=r"Claude Code can't be sure it read this command.*")
+        # The card can draw its title and buttons before its text, so wait for all of
+        # it on one dump instead of reading the text off the first dump with a title.
+        s, ok = self.d.wait(lambda s: self.approval_card(s, bot) and command(s) and reason(s), 30)
         self.shot(f"f10-{tag}-card")
-        if not ok:
+        if ok:
+            return s
+        if not self.approval_card(s, bot):
             raise AssertionError(f"{tag}: no approval card (title, 'Run a command', Approve) appeared")
-        if not s.first(text=r".*\$AD snapshot -i.*"):
+        if not command(s):
             raise AssertionError(f"{tag}: the card does not show the command")
-        if not s.first(text=r"Claude Code can't be sure it read this command.*"):
-            raise AssertionError(f"{tag}: the card does not show the CLI's reason")
-        return s
+        raise AssertionError(f"{tag}: the card does not show the CLI's reason")
 
     def f10(self):
         """Tool approvals (1.67.50): the card, the Chats row, Approve, Deny and the server's 2-minute auto-decline."""
