@@ -297,4 +297,39 @@ describe.skipIf(process.platform === "win32")("a bot turn on the running server"
     expect(second).toContain("saved preferences listed earlier in this chat still apply unchanged");
     expect(second).not.toContain(RULE);
   });
+
+  /** Saves one more rule the way an owner does: told to a bot in another chat. */
+  const teach = async (content: string) => {
+    const chat = await server.openChat();
+    await server.send(
+      chat,
+      `MCPTOOL save_memory ${JSON.stringify({ kind: "preference", content, userRequest: content })}`,
+    );
+  };
+
+  it("sends the list again after a first message whose prompt left it out", async () => {
+    const chat = await server.openChat();
+    // A slash command goes to the CLI as typed, so nothing is put around it.
+    await server.send(chat, "/speedoptimiser slash-first-marker");
+    expect(server.promptHolding("slash-first-marker")).not.toContain(RULE);
+    await server.send(chat, "second-turn-marker please");
+    expect(server.promptHolding("second-turn-marker")).toContain(RULE);
+  });
+
+  it("sends a rule saved during background work after the provider wakes the bot", async () => {
+    const chat = await server.openChat();
+    await server.send(chat, "HELPERS8");
+    const added = "Always finish every answer with the word kumquat.";
+    await teach(added);
+    // The wake turn sends no prompt of its own.
+    const runs = () =>
+      server.query("SELECT status FROM orchestration_v2_projection_runs WHERE thread_id = ?", chat);
+    for (let attempt = 0; attempt < 300; attempt++) {
+      if (runs().length > 1 && runs().every((run) => run.status === "completed")) break;
+      await sleep(200);
+    }
+    expect(runs().length).toBeGreaterThan(1);
+    await server.send(chat, "after-wake-marker");
+    expect(server.promptHolding("after-wake-marker")).toContain(added);
+  });
 });

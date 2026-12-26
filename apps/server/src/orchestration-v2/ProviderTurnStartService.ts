@@ -3512,7 +3512,11 @@ export const layer: Layer.Layer<
           yield* inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
-              if (!compact) yield* launchTurn.onSent;
+              // A native command and a provider's own wake send none of the context built above,
+              // so nothing in it (saved rules, call summaries) may be marked as delivered.
+              const providerWake =
+                message.createdBy === "agent" && message.creationSource === "provider";
+              if (!compact && !slashCommand && !providerWake) yield* launchTurn.onSent;
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(
