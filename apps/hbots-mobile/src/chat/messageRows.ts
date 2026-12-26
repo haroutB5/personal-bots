@@ -42,6 +42,8 @@ export interface RowInputs {
   readonly contextUsed: boolean;
   readonly readStatus: string | null;
   readonly cardContext: CardContext | undefined;
+  /** Only the work row reads it: the last known step of a saved copy, drawn grey and still. */
+  readonly stale: boolean;
   readonly dayLabel: string | null;
   readonly speaker: RowSpeaker | null;
 }
@@ -77,7 +79,8 @@ export function rowInputs(row: Row, ctx: RowContext): RowInputs {
       cardContext = ctx.cardContext;
     }
   }
-  return { row, choice, contextUsed, readStatus, cardContext, dayLabel, speaker };
+  const stale = row.kind === "work" && ctx.cardContext?.stale === true;
+  return { row, choice, contextUsed, readStatus, cardContext, stale, dayLabel, speaker };
 }
 
 /** Nested data is compared this deep; past it only the same object counts as the same. */
@@ -123,6 +126,7 @@ export function sameRowInputs(left: RowInputs, right: RowInputs): boolean {
       left.contextUsed === right.contextUsed &&
       left.readStatus === right.readStatus &&
       left.cardContext === right.cardContext &&
+      left.stale === right.stale &&
       left.dayLabel === right.dayLabel &&
       sameValue(left.speaker, right.speaker, SAME_DEPTH))
   );

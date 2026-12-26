@@ -12,6 +12,8 @@ import {
   listMenuItems,
   newestRow,
   rowStatus,
+  botRowStatus,
+  rowAccessibilityLabel,
   rowSwipeSpec,
   selectionAfterBulk,
   selectionView,
@@ -271,6 +273,28 @@ describe("rowStatus", () => {
       label: "Working",
     });
     expect(rowStatus(rowOf({ id: "a" }))).toEqual({ kind: "none" });
+  });
+
+  it("does not call a chat working from a saved copy, but keeps what needs the owner", () => {
+    expect(rowStatus(rowOf({ id: "a", running: true }), false)).toEqual({
+      kind: "wasWorking",
+      label: "Was working",
+    });
+    expect(rowStatus(rowOf({ id: "a", approvals: true, running: true }), false).kind).toBe(
+      "needsYou",
+    );
+    expect(rowStatus(rowOf({ id: "a" }), false)).toEqual({ kind: "none" });
+    const working = rowOf({ id: "a", running: true });
+    expect(rowAccessibilityLabel(working, false, true)).toMatch(/, working$/u);
+    expect(rowAccessibilityLabel(working, false, false)).toMatch(/, was working$/u);
+  });
+
+  it("gives the bot list the same words", () => {
+    const bot = { live: true, thinking: false, provider: { broken: false } } as never;
+    expect(botRowStatus(bot, 0, true)).toEqual({ label: "Working", tone: "normal" });
+    expect(botRowStatus(bot, 0, false)).toEqual({ label: "Was working", tone: "normal" });
+    const asking = { live: true, needsSecret: true, provider: { broken: false } } as never;
+    expect(botRowStatus(asking, 0, false)).toEqual({ label: "Needs a secret", tone: "review" });
   });
 });
 

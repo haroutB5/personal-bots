@@ -66,9 +66,16 @@ function StepRow({ step }: { readonly step: WorkStep }) {
 
 /**
  * The chat's one live work row. Working shows the current thought or step.
- * Settled collapses to "Worked 2m · 5 steps" and opens to the full log.
+ * Settled collapses to "Worked 2m · 5 steps" and opens to the full log. `live` is false while
+ * the chat shows a saved copy: the last known step stays in place, grey and still.
  */
-export function LiveWorkRow({ work }: { readonly work: RunWork }) {
+export function LiveWorkRow({
+  work,
+  live = true,
+}: {
+  readonly work: RunWork;
+  readonly live?: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
 
   if (work.phase === "idle") return null;
@@ -83,11 +90,19 @@ export function LiveWorkRow({ work }: { readonly work: RunWork }) {
       <View
         style={styles.liveRow}
         accessible
-        accessibilityRole="progressbar"
-        accessibilityLabel={`Working: ${line}`}
+        accessibilityRole={live ? "progressbar" : "text"}
+        accessibilityLabel={live ? `Working: ${line}` : `Last seen working: ${line}`}
       >
-        <PulseDot style={styles.pulseDot} />
-        <Text style={styles.liveText} numberOfLines={1} ellipsizeMode="tail">
+        {live ? (
+          <PulseDot style={styles.pulseDot} />
+        ) : (
+          <View style={[styles.pulseDot, styles.staleDot]} />
+        )}
+        <Text
+          style={[styles.liveText, live ? null : styles.staleText]}
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
           {line}
         </Text>
       </View>
@@ -165,6 +180,8 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     flex: 1,
   },
+  staleDot: { backgroundColor: tokens.textTertiary },
+  staleText: { color: tokens.textTertiary },
   settled: { width: "100%", alignItems: "flex-start" },
   header: {
     flexDirection: "row",

@@ -15,6 +15,7 @@ vi.mock("react-native", async () => {
     ({ children, ...props }: { children?: unknown; [key: string]: unknown }) =>
       h(name, props, children as never);
   return {
+    AppState: { addEventListener: () => ({ remove: () => undefined }) },
     View: component("View"),
     Text: component("Text"),
     Pressable: component("Pressable"),
@@ -56,7 +57,8 @@ afterEach(() => {
 });
 
 function makeNative(options: {
-  readonly phase: "offline" | "error" | "connected";
+  readonly phase: "offline" | "error" | "connected" | "connecting";
+  readonly attempt?: number;
   readonly canRestartLaptop: boolean;
   readonly restartLaptop?: () => Promise<RestartOutcome>;
 }) {
@@ -69,7 +71,7 @@ function makeNative(options: {
       network: "online",
       phase: options.phase,
       stage: null,
-      attempt: 1,
+      attempt: options.attempt ?? 1,
       generation: 1,
       lastFailure: null,
       retryAt: null,
@@ -159,5 +161,31 @@ describe("PersonalOfflineBanner", () => {
 
     const buttons = tree!.root.findAllByProps({ testID: RESTART_TEST_IDS.offlineRestartButton });
     expect(buttons).toHaveLength(0);
+  });
+
+  it("shows nothing for a short drop, then stays put through every retry", () => {
+    vi.useFakeTimers();
+    try {
+      const draw = (phase: "offline" | "connected" | "connecting", attempt: number) => {
+        const native = makeNative({ phase, attempt, canRestartLaptop: true });
+        const element = createElement(PersonalOfflineBanner as never, { native });
+        act(() => {
+          if (tree === null) tree = create(element);
+          else tree.update(element);
+        });
+        return tree!.root.findAllByProps({ accessibilityRole: "alert" }).length > 0;
+      };
+      expect(draw("connecting", 0)).toBe(false);
+      expect(draw("connected", 0)).toBe(false);
+      expect(draw("offline", 1)).toBe(false);
+      act(() => void vi.advanceTimersByTime(1_900));
+      expect(draw("connecting", 1)).toBe(false);
+      act(() => void vi.advanceTimersByTime(200));
+      expect(draw("offline", 2)).toBe(true);
+      expect(draw("connecting", 2)).toBe(true);
+      expect(draw("connected", 0)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

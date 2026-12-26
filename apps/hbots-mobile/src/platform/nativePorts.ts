@@ -6,6 +6,7 @@ import { Alert, AppState, InteractionManager } from "react-native";
 import { wipeNativeLauncher } from "../launcher/nativeLauncher";
 import { wipeNativeNotifications } from "../notifications/nativeNotify";
 import { OUTGOING_INDEX_KEY, parseOutgoingIndex } from "../chat/composerSendModel";
+import { CHAT_SYNC_TIMES_KEY } from "../personal/chatSyncTimes";
 import {
   CACHE_DIRECTORY as THREAD_CACHE_DIRECTORY,
   wipeThreadCache,
@@ -199,6 +200,12 @@ async function wipeOutgoing(): Promise<void> {
   else await SecureStore.deleteItemAsync(secureStoreKey(OUTGOING_INDEX_KEY)).catch(() => undefined);
 }
 
+/** Forgets when each chat last synced. */
+async function wipeChatSyncTimes(): Promise<void> {
+  if (activeKeyValueStore !== null) activeKeyValueStore.removeItem(CHAT_SYNC_TIMES_KEY);
+  else await SecureStore.deleteItemAsync(secureStoreKey(CHAT_SYNC_TIMES_KEY));
+}
+
 /**
  * Everything this phone kept for a signed-in session: cached chats, queued
  * messages and attachments, the app cache folder (HTTP, image, share intake)
@@ -212,6 +219,9 @@ export async function wipeLocalData(): Promise<void> {
   });
   const outgoing = wipeOutgoing().catch((cause: unknown) => {
     console.warn("Could not remove the unsent messages on sign-out.", cause);
+  });
+  const syncTimes = wipeChatSyncTimes().catch((cause: unknown) => {
+    console.warn("Could not remove the chat sync times on sign-out.", cause);
   });
   for (const wipe of [
     wipeThreadCache,
@@ -228,7 +238,7 @@ export async function wipeLocalData(): Promise<void> {
       console.warn("Could not remove local data on sign-out.", cause);
     }
   }
-  await Promise.all([stored, outgoing]);
+  await Promise.all([stored, outgoing, syncTimes]);
 }
 
 export function createFileBlobStore(): BlobStore<NativeBlob> {

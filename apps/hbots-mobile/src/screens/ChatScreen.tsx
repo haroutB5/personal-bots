@@ -8,6 +8,7 @@ import {
   type PersonalBotNotificationMute,
   type PersonalReplyQuote,
 } from "@t3tools/contracts";
+import { isThreadLive } from "@hbots/personal-client/bots/botSummaries";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   IconBellOff,
@@ -111,6 +112,9 @@ import { useNativeBackTarget } from "../shell/useNativeBack";
 import { PermissionCard } from "../notifications/PermissionCard";
 import { permissionCardStore } from "../notifications/permissionCardRuntime";
 import { pendingQuestionRequests } from "@hbots/personal-client/conversation/questionCards";
+import { headerForFreshness, stopOffered } from "../chat/linkFreshness";
+import { useChatSyncedAt } from "../chat/useChatSyncedAt";
+import { useLinkFreshness } from "../chat/useLinkFreshness";
 import { useNow } from "../chat/useNow";
 import { useKeyboardInset } from "../platform/useKeyboardInset";
 import { providerWaitState } from "@hbots/personal-client/conversation/conversationModel";
@@ -178,7 +182,7 @@ export function ChatScreen({
 }) {
   const insets = useSafeAreaInsets();
   const environmentId = native.environmentId;
-  const { shells } = useBotShells(native, environmentId);
+  const { shells, fresh: shellsFresh } = useBotShells(native, environmentId);
   const list = native.bots.usePersonalBotsList(environmentId);
   const profile = native.bots.usePersonalProfile(environmentId);
   const providers = native.useProviders();
@@ -188,6 +192,20 @@ export function ChatScreen({
   const retryThread = useAtomRefresh(chat.states.stateAtom(environmentId, ThreadId.make(threadId)));
   const now = useNow();
   const timeZone = useTimeZone();
+  const running =
+    view.thread?.session?.status === "running" || view.thread?.session?.status === "starting";
+  const synced = connection.phase === "connected" && view.status === "live";
+  // The saved copy may say "Working" from hours ago. The live chat list can confirm it; without
+  // that it is not drawn as live, not even while the chat catches up.
+  const workConfirmed =
+    shellsFresh && shells.some((item) => item.id === threadId && isThreadLive(item));
+  const freshness = useLinkFreshness(native, {
+    subject: threadId,
+    synced,
+    unconfirmedWork: running && !workConfirmed,
+  });
+  const live = freshness === "live";
+  const syncedAt = useChatSyncedAt(native, threadId, { synced, sequence: view.state.sequence });
   const queued = useOutboxRows(threadId);
   const [pending, setPending] = useState<ReadonlyArray<PendingSend>>([]);
   const [replyTo, setReplyTo] = useState<PersonalReplyQuote | null>(null);
@@ -353,6 +371,7 @@ export function ChatScreen({
     botName: record?.bot?.name ?? "Bot",
     providers,
     nowMs: now,
+    stale: !live,
     onOpenChat,
     voiceCallsEnabled: callsEnabled,
     onStartCall: startCall,
@@ -446,7 +465,7 @@ export function ChatScreen({
       ) ?? null,
     [botId, environmentId, native.client.ports.kv],
   );
-  const header = chatHeaderModel({
+  const liveHeader = chatHeaderModel({
     bot: record?.bot ?? null,
     shell,
     title: thread?.title ?? shell?.title ?? null,
@@ -459,6 +478,11 @@ export function ChatScreen({
     fallbackBotName: cachedBot?.name ?? null,
     workingInBackground: cards.workingInBackground,
     liveStatus,
+  });
+  const header = headerForFreshness(liveHeader, freshness, {
+    syncedAtMs: syncedAt,
+    nowMs: now,
+    timeZone,
   });
   const chips = useMemo(
     () =>
@@ -503,7 +527,6 @@ export function ChatScreen({
     });
     return () => cancelAnimationFrame(frame);
   }, [scrollChipIntoView, threadId]);
-  const running = thread?.session?.status === "running" || thread?.session?.status === "starting";
   const hidePreviews = record?.bot != null && hidesBotPreviews(record.bot);
   // The strip shows the open chat even before its link is in the list; the menu does the same.
   const sheetLinks = useMemo(
@@ -1000,7 +1023,7 @@ export function ChatScreen({
       ) : null}
 
       {!searchOpen && thread !== null && helperStatus !== null ? (
-        <HelperStatusChip status={helperStatus} onPress={() => setHelpersOpen(true)} />
+        <HelperStatusChip status={helperStatus} live={live} onPress={() => setHelpersOpen(true)} />
       ) : null}
 
       {!searchOpen && chips.length >= 2 ? (
@@ -1043,7 +1066,12 @@ export function ChatScreen({
                 <View style={[styles.chipDot, styles.chipUnreadDot]} />
               ) : null}
               {chip.state !== "idle" && !chip.current ? (
-                <View style={[styles.chipDot, stateDotStyle(chip.state)]} />
+                <View
+                  style={[
+                    styles.chipDot,
+                    stateDotStyle(!live && chip.state === "working" ? "idle" : chip.state),
+                  ]}
+                />
               ) : null}
               <Text
                 style={[styles.chipText, chip.current ? styles.chipTextCurrent : null]}
@@ -1202,6 +1230,7 @@ export function ChatScreen({
                     bot={record?.bot ?? null}
                     botName={header.botName}
                     working={running}
+                    freshness={freshness}
                     supportsActiveSteering={supportsActiveSteering}
                     replyTo={replyTo}
                     onClearReply={() => setReplyTo(null)}
@@ -1237,7 +1266,7 @@ export function ChatScreen({
         visible={menuOpen}
         title={header.chatTitle ?? "Chat options"}
         bot={record?.bot ?? null}
-        running={running}
+        running={stopOffered(running, freshness)}
         providerWait={providerWait}
         nowMs={now}
         sections={menuSections}
@@ -1290,7 +1319,7 @@ export function ChatScreen({
         }}
       />
       <HelperStatusSheet
-        visible={helpersOpen}
+        visible={helpersOpen && live}
         status={helperStatus}
         nowMs={now}
         onClose={closeHelpers}

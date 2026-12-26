@@ -5,6 +5,8 @@ import { act, createElement } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { tokens } from "../shell/tokens";
+
 vi.mock("react-native", async () => {
   const { createElement: h } = await import("react");
   const component =
@@ -72,7 +74,7 @@ describe("helper status chip", () => {
   it("is one line with the count, models and efforts, and opens the list on tap", () => {
     const onPress = vi.fn();
     act(() => {
-      tree = create(createElement(HelperStatusChip, { status: STATUS, onPress }));
+      tree = create(createElement(HelperStatusChip, { status: STATUS, live: true, onPress }));
     });
     const chip = tree!.root.findByProps({ testID: "helper-status-chip" });
     expect(chip.props.accessibilityLabel).toBe(STATUS.accessibilityLabel);
@@ -81,6 +83,35 @@ describe("helper status chip", () => {
     expect(text.props.children).toBe("2 helpers · Sonnet 5.5 M, Opus 5.5 H");
     act(() => chip.props.onPress());
     expect(onPress).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps its place in a saved copy, but grey, still and with nothing to open", () => {
+    const boxOf = (live: boolean) => {
+      act(() => {
+        tree = create(createElement(HelperStatusChip, { status: STATUS, live, onPress: vi.fn() }));
+      });
+      const chip = tree!.root.findByProps({ testID: "helper-status-chip" });
+      const dot = Object.assign({}, ...chip.findByType("View" as never).props.style) as {
+        readonly backgroundColor: string;
+      };
+      const seen = {
+        box: chip.props.style({ pressed: false }) as unknown,
+        disabled: chip.props.disabled as boolean,
+        label: chip.props.accessibilityLabel as string,
+        dot: dot.backgroundColor,
+      };
+      act(() => tree?.unmount());
+      return seen;
+    };
+    const live = boxOf(true);
+    const stale = boxOf(false);
+    expect(stale.box).toEqual(live.box);
+    expect(live).toMatchObject({ disabled: false, dot: tokens.working });
+    expect(stale).toMatchObject({
+      disabled: true,
+      dot: tokens.textTertiary,
+      label: "Last seen: 2 helpers · Sonnet 5.5 M, Opus 5.5 H",
+    });
   });
 });
 

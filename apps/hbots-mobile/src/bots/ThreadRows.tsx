@@ -22,13 +22,15 @@ function RowContent({
   row,
   now,
   unread,
+  live,
 }: {
   readonly row: BotThreadRow;
   readonly now: number;
   readonly unread: boolean;
+  readonly live: boolean;
 }) {
   useTimeZone();
-  const status = rowStatus(row);
+  const status = rowStatus(row, live);
   return (
     <>
       {unread ? <View style={styles.unreadDot} /> : null}
@@ -47,7 +49,14 @@ function RowContent({
           <View
             style={[
               styles.statusDot,
-              { backgroundColor: status.kind === "working" ? tokens.working : tokens.needs },
+              {
+                backgroundColor:
+                  status.kind === "working"
+                    ? tokens.working
+                    : status.kind === "wasWorking"
+                      ? tokens.textTertiary
+                      : tokens.needs,
+              },
             ]}
           />
           <Text style={styles.statusText} maxFontSizeMultiplier={1.4}>
@@ -96,6 +105,7 @@ function accessibilityActionsOf(actions: {
 export function ActiveThreadRow({
   row,
   now,
+  live,
   unread,
   onOpen,
   onSelect,
@@ -104,6 +114,8 @@ export function ActiveThreadRow({
 }: {
   readonly row: BotThreadRow;
   readonly now: number;
+  /** False while the list is a saved copy. */
+  readonly live: boolean;
   readonly unread: boolean;
   readonly onOpen: (row: BotThreadRow) => void;
   readonly onSelect: (row: BotThreadRow) => void;
@@ -120,7 +132,7 @@ export function ActiveThreadRow({
             if (!longPress.takeFiredHold()) onOpen(row);
           }}
           accessibilityRole="button"
-          accessibilityLabel={rowAccessibilityLabel(row, unread)}
+          accessibilityLabel={rowAccessibilityLabel(row, unread, live)}
           accessibilityActions={accessibilityActionsOf(actions)}
           onAccessibilityAction={(event) => {
             const action = [...actions.leading, ...actions.trailing].find(
@@ -130,7 +142,7 @@ export function ActiveThreadRow({
           }}
           style={styles.rowMain}
         >
-          <RowContent row={row} now={now} unread={unread} />
+          <RowContent row={row} now={now} unread={unread} live={live} />
         </Pressable>
         <Pressable
           onPress={() => onMenu(row)}
@@ -202,12 +214,14 @@ export function SnoozedThreadRow({
 export function ArchivedThreadRow({
   row,
   now,
+  live,
   onOpen,
   onSelect,
   onAction,
 }: {
   readonly row: BotThreadRow;
   readonly now: number;
+  readonly live: boolean;
   readonly onOpen: (row: BotThreadRow) => void;
   readonly onSelect: (row: BotThreadRow) => void;
   readonly onAction: RowAction;
@@ -232,7 +246,7 @@ export function ArchivedThreadRow({
           }}
           style={styles.rowMain}
         >
-          <RowContent row={row} now={now} unread={false} />
+          <RowContent row={row} now={now} unread={false} live={live} />
         </Pressable>
       </View>
     </SwipeActionsRow>
@@ -243,12 +257,14 @@ export function ArchivedThreadRow({
 export function SelectableThreadRow({
   row,
   now,
+  live,
   selected,
   unread,
   onToggle,
 }: {
   readonly row: BotThreadRow;
   readonly now: number;
+  readonly live: boolean;
   readonly selected: boolean;
   readonly unread: boolean;
   readonly onToggle: (row: BotThreadRow) => void;
@@ -258,14 +274,14 @@ export function SelectableThreadRow({
       onPress={() => onToggle(row)}
       accessibilityRole="checkbox"
       accessibilityState={{ checked: selected }}
-      accessibilityLabel={rowAccessibilityLabel(row, unread)}
+      accessibilityLabel={rowAccessibilityLabel(row, unread, live)}
       style={styles.row}
     >
       <View style={[styles.check, selected ? styles.checkOn : null]}>
         {selected ? <Text style={styles.checkMark}>✓</Text> : null}
       </View>
       <View style={styles.rowMain}>
-        <RowContent row={row} now={now} unread={unread} />
+        <RowContent row={row} now={now} unread={unread} live={live} />
       </View>
     </Pressable>
   );

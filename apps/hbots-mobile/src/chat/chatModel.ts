@@ -268,10 +268,6 @@ export function chatSendModelSelection(
   return bot === null ? threadSelection : botEffectiveModelSelection(bot);
 }
 
-export function isOfflineNotice(phase: string): boolean {
-  return phase !== "connected";
-}
-
 export function threadWorkspaceRoot(
   thread: { readonly worktreePath?: string | null } | null,
   environmentId: EnvironmentId | null,

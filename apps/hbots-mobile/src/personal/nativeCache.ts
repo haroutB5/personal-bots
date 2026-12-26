@@ -212,8 +212,13 @@ export async function writeCachedThreadIfNewer(
  */
 export function createNativeEnvironmentCache(
   onThreadRemoved?: (environmentId: string, threadId: string) => void,
+  onThreadSaved?: (threadId: string, snapshotSequence: number) => void,
 ): Persistence.EnvironmentCacheStore["Service"] {
   sealed = false;
+  const noteSaved = (snapshot: ThreadSnapshot, written: boolean) => {
+    if (written) onThreadSaved?.(snapshot.projection.thread.id, snapshot.snapshotSequence);
+    return written;
+  };
   return Persistence.EnvironmentCacheStore.of({
     loadShell: () => Effect.succeed(Option.none<OrchestrationV2ShellSnapshot>()),
     saveShell: () => Effect.void,
@@ -224,12 +229,13 @@ export function createNativeEnvironmentCache(
       }),
     saveThread: (environmentId, snapshot) =>
       Effect.tryPromise({
-        try: () => writeCachedThread(environmentId, snapshot),
+        try: async () => noteSaved(snapshot, await writeCachedThread(environmentId, snapshot)),
         catch: (cause) => persistenceError("save-thread", cause),
       }).pipe(Effect.asVoid),
     saveThreadIfNewer: (environmentId, snapshot, wanted) =>
       Effect.tryPromise({
-        try: () => writeCachedThreadIfNewer(environmentId, snapshot, wanted),
+        try: async () =>
+          noteSaved(snapshot, await writeCachedThreadIfNewer(environmentId, snapshot, wanted)),
         catch: (cause) => persistenceError("save-thread", cause),
       }),
     removeThread: (environmentId, threadId) =>
