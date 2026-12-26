@@ -53,7 +53,40 @@ const lsTree = (ref, dir) => {
   }
 };
 const cache = new Map();
+// One `git cat-file --batch` per ref reads the whole scanned tree; a `git show` per file
+// was most of this gate's time. A path outside these dirs still falls back to `git show`.
+const PREFETCH_DIRS = [
+  "apps/web/src",
+  "packages/contracts/src",
+  "packages/personal-client/src",
+  "apps/hbots-mobile/src",
+];
+const prefetched = new Set();
+const prefetch = (ref) => {
+  if (prefetched.has(ref)) return;
+  prefetched.add(ref);
+  const names = PREFETCH_DIRS.flatMap((dir) => lsTree(ref, dir)).filter((name) =>
+    /\.(?:tsx?|json)$/.test(name),
+  );
+  if (!names.length) return;
+  const out = NodeChildProcess.execFileSync("git", ["-C", repo, "cat-file", "--batch"], {
+    input: names.map((name) => `${ref}:${name}\n`).join(""),
+    maxBuffer: 1 << 28,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let at = 0;
+  for (const name of names) {
+    const eol = out.indexOf(10, at);
+    const header = out.toString("utf8", at, eol);
+    at = eol + 1;
+    if (header.endsWith(" missing")) continue;
+    const size = Number(header.split(" ")[2]);
+    cache.set(`${ref}:${name}`, out.toString("utf8", at, at + size));
+    at += size + 1;
+  }
+};
 const show = (ref, path) => {
+  prefetch(ref);
   const key = `${ref}:${path}`;
   if (!cache.has(key)) {
     try {
