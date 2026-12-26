@@ -1090,6 +1090,9 @@ class Run:
         """Send SAFETYQ: the fake CLI asks for a Bash approval like Claude Code's safety check does. Waits for the card."""
         self.say(bot, "SAFETYQ")
         s, ok = self.d.wait(lambda s: self.approval_card(s, bot), 30)
+        if ok:
+            # The title is drawn before the command and the reason (1.68.16 read the screen in between).
+            s, _ = self.d.wait(lambda s: s.first(text=r".*\$AD snapshot -i.*") and s.first(text=r"Claude Code can't be sure it read this command.*"), 5)
         self.shot(f"f10-{tag}-card")
         if not ok:
             raise AssertionError(f"{tag}: no approval card (title, 'Run a command', Approve) appeared")
@@ -2060,6 +2063,7 @@ class Run:
                 self.f10_filled.append(flow)
             ran.append(flow)
             s0 = self.snap()
+            self.d.anr_taps = 0  # the limit on dismissed system boxes is per flow, so one bad flow does not blind the rest
             try:
                 self.reset()
             except Exception as e:
@@ -2097,6 +2101,8 @@ class Run:
                 verdict, reason = fn()
             except Exception as e:
                 verdict, reason = "FAIL", f"{type(e).__name__}: {str(e)[:160]}"
+            if os.environ.get("VERIFY_FAIL_ONCE") == str(flow):
+                verdict, reason = "FAIL", "failed on purpose (VERIFY_FAIL_ONCE, a check of the retry itself)"
             secs = time.time() - t + (seed_secs if flow == 4 else 0) + (getattr(self, "f10_secs", 0) if flow == 10 else 0)
             tm = self.timing[str(flow)]
             tm["flow"] = split(s2, self.snap())
@@ -2112,9 +2118,45 @@ class Run:
                     self.result(flow, name, "LINK-LOST", f"{reason} (not an app verdict: {prob})", secs)
                     self.link_lost(flow, name, prob, ran)
                     return
+                if os.environ.get("VERIFY_RETRY", "1") != "0":
+                    verdict, reason = self.retry(flow, fn, reason)
+                    prob = self.link_problem(full=True) if verdict == "FAIL" else None
+                    if prob:
+                        self.result(flow, name, "LINK-LOST", f"{reason} (not an app verdict: {prob})", secs)
+                        self.link_lost(flow, name, prob, ran)
+                        return
+                    secs = time.time() - t
             self.result(flow, name, verdict, reason, secs)
         if self.f10_pending:
             self.finish_f10(ran)
+
+    def retry(self, flow, fn, first_reason):
+        """Run a failed flow once more, filmed and with its own logcat. A pass is FLAKY, never a plain PASS."""
+        self.note(f"flow {flow} failed ({first_reason[:200]}); running it once more, filmed")
+        remote = f"/sdcard/retry-f{flow}.mp4"
+        film = subprocess.Popen(self.d.adb + ["shell", f"screenrecord --size 540x1176 --bit-rate 1500000 --time-limit 0 {remote}"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if flow == 10:
+            # The timeout leg cannot overlap other flows now: f10 waits for the server's decline itself.
+            self.f10_early, self.f10_timeout = False, None
+        try:
+            self.d.run("logcat", "-c")
+            self.d.anr_taps = 0
+            self.reset()
+            verdict, reason = fn()
+        except Exception as e:
+            verdict, reason = "FAIL", f"{type(e).__name__}: {str(e)[:160]}"
+        finally:
+            try:
+                self.d.sh("pkill -INT screenrecord")
+                film.wait(timeout=15)
+                self.d.run("pull", remote, f"{self.ev}/retry-f{flow}.mp4")
+                self.d.sh(f"rm -f {remote}")
+            except Exception as e:
+                film.kill()
+                self.note(f"flow {flow}: the film was not saved: {type(e).__name__}")
+            self.save_diag(f"f{flow}-retry")
+        return retry_verdict(verdict, reason, first_reason)
 
     def finish_f10(self, ran):
         """Finish flow 10's timeout leg after the fillers; f10 reports it with the other legs. False when the link was lost."""
@@ -2163,6 +2205,16 @@ class Run:
         self.setup_reason = f"link lost at flow {flow} ({name}), not an app verdict, flows {','.join(left)} not judged, rerun: {prob}"
         self.note(f"LINK LOST: {self.setup_reason}")
         self.shot(f"link-lost-f{flow}")
+
+
+def retry_verdict(verdict, reason, first_reason, flaky_ok=None):
+    """The verdict after a filmed second try. The verdict word stays PASS or FAIL, because the release tools read it;
+    the mark is the word FLAKY that starts the reason. FLAKY fails the run unless VERIFY_FLAKY_OK=1."""
+    if flaky_ok is None:
+        flaky_ok = os.environ.get("VERIFY_FLAKY_OK") == "1"
+    if verdict == "PASS":
+        return ("PASS" if flaky_ok else "FAIL"), f"FLAKY: failed once ({first_reason[:200]}), then passed on the filmed retry"
+    return "FAIL", f"failed twice; first: {first_reason[:200]}; filmed retry: {reason[:200]}"
 
 
 def overlap_order(order, start):
@@ -2296,7 +2348,8 @@ def run_all(r, a):
         open(f"{r.ev}/setup-reason.txt", "w").write(r.setup_reason + "\n")
         r.note(f"SETUP FAILED (exit 2): {r.setup_reason}")
         return 2
-    r.note(f"DONE {len(r.results) - len(fails)} PASS, {len(fails)} FAIL, flows {total:.0f} s")
+    flaky = [str(x[0]) for x in r.results if x[3].startswith("FLAKY")]
+    r.note(f"DONE {len(r.results) - len(fails)} PASS, {len(fails)} FAIL, flows {total:.0f} s" + (f", FLAKY {','.join(flaky)}" if flaky else ""))
     return 1 if fails or not r.results else 0
 
 

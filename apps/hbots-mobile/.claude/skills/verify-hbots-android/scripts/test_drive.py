@@ -159,5 +159,25 @@ class F10DeclineTime(unittest.TestCase):
         self.assertIsNone(drive.decline_seconds([]))
 
 
+class RetryVerdict(unittest.TestCase):
+    def test_a_pass_on_the_second_try_is_marked_and_still_fails_the_run(self):
+        verdict, reason = drive.retry_verdict("PASS", "ok", "no row", flaky_ok=False)
+        self.assertEqual(verdict, "FAIL")
+        self.assertTrue(reason.startswith("FLAKY: failed once (no row)"))
+
+    def test_flaky_passes_only_when_allowed_and_keeps_the_mark(self):
+        verdict, reason = drive.retry_verdict("PASS", "ok", "no row", flaky_ok=True)
+        self.assertEqual(verdict, "PASS")
+        self.assertTrue(reason.startswith("FLAKY"))
+
+    def test_two_failures_stay_a_failure(self):
+        for allowed in (False, True):
+            verdict, reason = drive.retry_verdict("FAIL", "second", "first", flaky_ok=allowed)
+            self.assertEqual(verdict, "FAIL")
+            self.assertFalse(reason.startswith("FLAKY"))
+            self.assertIn("first", reason)
+            self.assertIn("second", reason)
+
+
 if __name__ == "__main__":
     unittest.main()

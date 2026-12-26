@@ -83,14 +83,16 @@ def build_dumper(cache_dir):
     javac = os.path.join(java_home, "bin", "javac")
     if not (platforms and tools and os.path.exists(javac)):
         return None
-    work = os.path.join(cache_dir, "uidump-build")
+    # Two shards may build it at the same moment: each works in its own folder and the last rename wins.
+    work = os.path.join(cache_dir, f"uidump-build-{os.getpid()}")
+    tmp = f"{out}.{os.getpid()}.tmp.zip"
     os.makedirs(work, exist_ok=True)
     env = dict(os.environ, JAVA_HOME=java_home)
     subprocess.run([javac, "--release", "11", "-nowarn", "-cp", os.path.join(sdk, "platforms", platforms[-1], "android.jar"), "-d", work, DUMPER_SRC],
                    check=True, capture_output=True, env=env, timeout=120)
-    subprocess.run([os.path.join(sdk, "build-tools", tools[-1], "d8"), "--min-api", "30", "--output", out + ".tmp.zip", os.path.join(work, "Dumper.class")],
+    subprocess.run([os.path.join(sdk, "build-tools", tools[-1], "d8"), "--min-api", "30", "--output", tmp, os.path.join(work, "Dumper.class")],
                    check=True, capture_output=True, env=env, timeout=120)
-    shutil.move(out + ".tmp.zip", out)
+    shutil.move(tmp, out)
     return out
 
 

@@ -22,8 +22,8 @@ echo "doctor: info checkout version $ver at $(git -C "$ROOT" rev-parse --short=1
 case "${HBOTS_VERIFY_DEVICE:-laptop}" in
 laptop)
   if bash "$HERE/avd.sh" check >/dev/null 2>&1; then ok "AVD $VERIFY_AVD exists"
-  elif [[ -d "$ANDROID_HOME/system-images/android-36/google_apis/x86_64" ]] && command -v avdmanager >/dev/null; then echo "doctor: info AVD $VERIFY_AVD is missing, device.sh up creates it (API 36, 1080x2355 at 480 dpi)"
-  else no "AVD $VERIFY_AVD is missing and the API 36 x86_64 system image or avdmanager is not installed under $ANDROID_HOME"; fi ;;
+  elif [[ -d "$ANDROID_HOME/system-images/android-37.0/google_apis/x86_64" ]] && command -v avdmanager >/dev/null; then echo "doctor: info AVD $VERIFY_AVD is missing, device.sh up creates it (Android 17, 1080x2355 at 480 dpi)"
+  else no "AVD $VERIFY_AVD is missing and the Android 17 (android-37.0) x86_64 system image or avdmanager is not installed under $ANDROID_HOME"; fi ;;
 rig) ok "device route: gaming PC rig (opt in, no heavy-job slot)" ;;
 *) no "HBOTS_VERIFY_DEVICE must be laptop (default) or rig, got '${HBOTS_VERIFY_DEVICE}'" ;;
 esac
@@ -34,13 +34,21 @@ if [[ "${1:-}" == --pre ]]; then
   [[ -f "$apk" ]] || no "no apk at '$apk'"
   if [[ -f "$apk" ]]; then
     abis=$(unzip -Z1 "$apk" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u | paste -sd,)
-    [[ "$abis" == *x86_64* ]] && ok "apk has x86_64 libs ($abis)" || no "apk is not x86_64 ($abis): build one with scripts/build-apk.sh"
+    stored=$(unzip -Zl "$apk" 'lib/*' 2>/dev/null | grep -c ' stor ')
+    if [[ "$abis" == *x86_64* ]]; then ok "apk has x86_64 libs ($abis)"
+    # The emulator runs arm64 code through its translator, but only for libs unpacked at install, which are the compressed ones.
+    elif [[ "$abis" == arm64-v8a && "$stored" -eq 0 ]]; then ok "apk has compressed arm64 libs, the emulator translates them"
+    elif [[ "$abis" == arm64-v8a ]]; then no "apk has $stored uncompressed arm64 libs, which the emulator cannot load (useLegacyPackaging in app.config.ts)"
+    else no "apk has neither x86_64 nor arm64 libs ($abis): build one with scripts/build-apk.sh"; fi
     apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
     certs=$("$apksigner" verify --print-certs "$apk" 2>/dev/null)
     release_sha=$(tr -d '[:space:]' < "$ROOT/apps/hbots-mobile/release-cert.sha256")
     if ! grep -q "SHA-256 digest: " <<< "$certs"; then no "apksigner printed no signer for the apk, cannot tell whose key it is"
     elif [[ -z "$release_sha" ]]; then no "release-cert.sha256 is empty, cannot check the signer"
-    elif grep -q "SHA-256 digest: $release_sha" <<< "$certs"; then no "apk is signed with the RELEASE key, use a throwaway build"
+    elif grep -q "SHA-256 digest: $release_sha" <<< "$certs"; then
+      # The file that ships, on purpose: named by its own hash, so no other release-signed APK slips in.
+      if [[ -n "${VERIFY_RELEASE_APK_SHA256:-}" && "$VERIFY_RELEASE_APK_SHA256" == "$(sha256sum "$apk" | cut -d' ' -f1)" ]]; then ok "apk is the release-signed file named by VERIFY_RELEASE_APK_SHA256"
+      else no "apk is signed with the RELEASE key, use a throwaway build (or name this exact file in VERIFY_RELEASE_APK_SHA256)"; fi
     else ok "apk is signed by a throwaway key, not the release key"; fi
   fi
   for p in "$VERIFY_ADB_PORT" "$VERIFY_EMU_PORT" $((VERIFY_EMU_PORT + 1)); do
