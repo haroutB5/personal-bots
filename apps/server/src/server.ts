@@ -272,6 +272,7 @@ import {
   PersonalServerLayerLive,
   providePersonalGroup,
 } from "./personal/PersonalServerLayerLive.ts";
+import * as ServerActivityReport from "./personal/activity/ServerActivityReport.ts";
 import { layer as PersonalTurnContextLayer } from "./personal/turnContext/PersonalTurnContext.ts";
 import * as PersonalTurnMemory from "./personal/memory/PersonalTurnMemory.ts";
 import { layer as PersonalSkillPickerLayer } from "./personal/skillPicker/PersonalSkillPicker.ts";
@@ -856,6 +857,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   layerThreadPullRequestWorker,
   KeepAwake.layer,
+  ServerActivityReport.layer,
   DelegatedTaskAnalytics.layer,
   Layer.effectDiscard(
     Effect.gen(function* () {
