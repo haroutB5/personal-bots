@@ -518,6 +518,15 @@ try {
   }
 
   checkStable('before the gates');
+  // The same server jobs on the worker machine, in shadow (ci-remote.mjs): it has its own file
+  // and its own lines, and nothing below reads its answer. `remote` is null when it is off.
+  // Loaded here and not at the top, so that no fault in it can keep the gates from running.
+  const remoteGates=['server-tests','server-tsc'];
+  let remote=null;
+  try{
+    const jobs=[...gateRuns.values()].flatMap(run=>run.jobs).filter(j=>remoteGates.includes(j.gate)&&!j.reused).map(j=>({gate:j.gate,index:j.index,cwd:path.relative(v.repo,j.cwd).split(path.sep).join('/')||'.',commands:j.commands}));
+    if(!startDirty)remote=(await import('./ci-remote.mjs')).shadow({repo:v.repo,sha,jobs,logDir});
+  }catch(e){console.warn(`worker (shadow): not started, ${e.message}`)}
   const memStart=meminfo();
   const samples={minAvailMb:memStart.availMb,maxSwapDeltaMb:0,maxLoad:loadavg(),maxCpuInUse:0};
   let cpuInUse=0,memInUse=0,running=0,abortError=null,swapPaused=false;
@@ -583,7 +592,7 @@ try {
     try{process.kill(-bg.pid,'SIGTERM')}catch{}
     if(scope)spawnSync('systemctl',['--user','stop',scope],{stdio:'ignore',timeout:30000});
   };
-  onStop=()=>bgKill('the collector was stopped');
+  onStop=()=>{remote?.stop();bgKill('the collector was stopped')};
   const bgCheck=()=>{
     if(bg.state!=='waiting'&&bg.state!=='running')return;
     if(abortError)return bgKill(`the run is stopping (${abortError.message.split('\n')[0].slice(0,120)})`);
@@ -814,6 +823,8 @@ try {
   if(bg.state==='running')console.log('arm64 build (background): the gates are done; waiting for the build');
   if(bg.done)await bg.done;
   if(bg.state!=='off')fs.writeFileSync(path.join(logDir,'android-build.json'),JSON.stringify({command:bg.command,after:bg.after,state:bg.state,reason:bg.reason??null,exit:bg.exit??null,startOffset:bg.startOffset??null,seconds:bg.seconds??null,scope:bg.scope??null,log:bg.log??null},null,2)+'\n');
+  if(abortError)remote?.stop();
+  else if(remote)await remote.finish(Object.fromEntries([...results].filter(([id])=>remoteGates.includes(id)).map(([id,g])=>[id,{pass:gatePass(g),counts:g.counts,files:gateRuns.get(id).jobs.flatMap(j=>readFileResults(j.files??'').files)}])));
   clearInterval(sampler);
   sweepScope('end of run');
   if(abortError)throw abortError;

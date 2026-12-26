@@ -10,7 +10,7 @@ export const NEVER_RETRIED=/migration|ledger|parity|registry|budget|golden|cover
 const LANE=/^(.*?)\bnode \S*server-test-lane\.mjs (?:all|reuse|isolated)\b([^&|;]*)$/;
 const VITEST=/^(.*?(?:^|[\s/])vp test run)\b([^&|;]*)$/;
 /** The same command, also writing one line per test file; null when it is not a vitest run. */
-export const withFileResults=(command)=>LANE.test(command)||VITEST.test(command)?`${command} --reporter=default --reporter='${REPORTER}'`:null;
+export const withFileResults=(command,reporter=REPORTER)=>LANE.test(command)||VITEST.test(command)?`${command} --reporter=default --reporter='${reporter}'`:null;
 /** What the reporter wrote. `complete` is false when any vitest run died or saw an error outside a test. */
 export function readFileResults(file) {
   let lines;
