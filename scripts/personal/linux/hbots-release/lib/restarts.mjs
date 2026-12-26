@@ -47,7 +47,8 @@ export function unitState(unit) {
  */
 export function crashReason(base, now, allowed = 0) {
   if (!now) return null;
-  const waiting = now.sub.startsWith("auto-restart");
+  // Nobody asked it to stop, so "deactivating" is a dead server whose helpers have not quit yet.
+  const waiting = now.sub.startsWith("auto-restart") || now.active === "deactivating";
   const restarts = Math.max(0, now.restarts - (base?.restarts ?? 0)) + (waiting ? 1 : 0);
   if (restarts > allowed)
     return `the server crashed after the start and systemd brought it back (${restarts} automatic restart${restarts === 1 ? "" : "s"}, last result ${now.result || "unknown"})`;

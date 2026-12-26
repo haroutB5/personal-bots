@@ -6,10 +6,13 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { crashReason } from "../lib/restarts.mjs";
-import { sh, sleep } from "./env.mjs";
+import { HERE, sh, sleep } from "./env.mjs";
 import { prepared } from "./prepare.mjs";
 
 const TERMINAL = ["live_verified", "rolled_back", "rollback_failed", "failed"];
+
+/** What install-units.sh puts beside hbots.service, so this test follows the template. */
+const FAST_RECOVERY = NodePath.join(HERE, "../../systemd/hbots-fast-recovery.conf");
 
 /** The fixture unit with the settings hbots.service has live. */
 function fastRecovery(env) {
@@ -18,13 +21,19 @@ function fastRecovery(env) {
     env.unitFile,
     unit.replace(
       "[Service]\n",
-      "[Service]\nRestart=on-failure\nRestartSec=5\nLimitCORE=0:infinity\n",
+      `[Service]\nRestart=on-failure\n${NodeFS.readFileSync(FAST_RECOVERY, "utf8")
+        .split("\n")
+        .filter((line) => /^\w+=/.test(line))
+        .join("\n")}\n`,
     ),
   );
   NodeAssert.equal(sh("systemctl", ["--user", "daemon-reload"]).status, 0);
-  NodeAssert.equal(
-    sh("systemctl", ["--user", "show", env.unit, "-p", "RestartUSec", "--value"]).stdout.trim(),
-    "5s",
+  NodeAssert.deepEqual(
+    sh("systemctl", ["--user", "show", env.unit, "-p", "RestartUSec,TimeoutStopUSec", "--value"])
+      .stdout.trim()
+      .split("\n")
+      .sort(),
+    ["10s", "5s"],
   );
 }
 
@@ -35,12 +44,16 @@ function breakServer(env, sha, code) {
   NodeFS.writeFileSync(bin, `${code}\n${NodeFS.readFileSync(bin, "utf8")}`);
   const file = NodePath.join(dir, "gate-evidence.json");
   const evidence = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+  // The seal refuses files newer than the gate run, and a busy machine gets here late.
+  evidence.startedAt = evidence.finishedAt = new Date(Date.now() + 1000).toISOString();
   evidence.binSha256 = NodeCrypto.createHash("sha256")
     .update(NodeFS.readFileSync(bin))
     .digest("hex");
   NodeFS.writeFileSync(file, JSON.stringify(evidence));
 }
 
+/** A helper like adb: it stays in the unit and ignores the stop signal, so systemd has to kill it. */
+const stubbornChild = `(await import("node:child_process")).spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });`;
 const die = `process.kill(process.pid, "SIGKILL")`;
 const starts = (env, sha) =>
   NodeFS.readFileSync(NodePath.join(env.home, "logs", "server-fixture.log"), "utf8")
@@ -84,6 +97,10 @@ NodeTest.test("the unit's restart count, not its state, decides what a crash is"
     crashReason({ restarts: 0 }, { ...up, restarts: 0, active: "inactive" }),
     /stopped by itself/,
   );
+  // The process is dead but a helper keeps the unit from starting again.
+  const stopping = { restarts: 3, active: "deactivating", sub: "stop-sigterm", result: "signal" };
+  NodeAssert.match(crashReason({ restarts: 3 }, stopping), /crashed after the start/);
+  NodeAssert.equal(crashReason({ restarts: 3 }, stopping, 1), null);
   // systemctl could not be asked: nothing is claimed, the process check still runs.
   NodeAssert.equal(crashReason({ restarts: 0 }, null), null);
 });
@@ -133,6 +150,43 @@ NodeTest.describe("a server that crashes with RestartSec=5", { concurrency: true
       NodeAssert.equal(starts(env, env.release), 1, "rolled back before systemd started it again");
     },
   );
+
+  NodeTest.it(
+    "a crash with a child that ignores SIGTERM is rolled back all the same",
+    async (t) => {
+      const env = await prepared(t, {}, (e) => {
+        fastRecovery(e);
+        breakServer(e, e.release, `${stubbornChild}\nsetTimeout(() => ${die}, 2000);`);
+      });
+      const result = await release(env, ["--stable-seconds", "10"]);
+      NodeAssert.equal(result.status, "rolled_back", JSON.stringify(result.error));
+      NodeAssert.equal(starts(env, env.release), 1);
+      NodeAssert.equal(env.serverJson().release, env.rollback);
+      // Up to 10 s for the child, then the rollback's own start and smoke test.
+      NodeAssert.ok(seconds(result) > 10, "the child did hold the unit");
+      NodeAssert.ok(seconds(result) < 40, `took ${seconds(result)} s`);
+    },
+  );
+
+  NodeTest.it("systemd itself brings a server with such a child back within 20 s", async (t) => {
+    const env = await prepared(t, {}, (e) => {
+      const once = JSON.stringify(NodePath.join(e.home, "flags", "crash-now"));
+      breakServer(
+        e,
+        e.rollback,
+        `import * as Fs from "node:fs";\n${stubbornChild}\nsetInterval(() => { if (Fs.existsSync(${once})) { Fs.rmSync(${once}); ${die}; } }, 200);`,
+      );
+      fastRecovery(e);
+      NodeAssert.equal(sh("systemctl", ["--user", "restart", e.unit]).status, 0);
+    });
+    const pid = env.serverJson().pid;
+    const crashedAt = Date.now();
+    env.flag("crash-now");
+    while (env.serverJson().pid === pid && Date.now() - crashedAt < 40_000) await sleep(200);
+    const took = (Date.now() - crashedAt) / 1000;
+    NodeAssert.notEqual(env.serverJson().pid, pid);
+    NodeAssert.ok(took > 14 && took < 20, `back after ${took} s`);
+  });
 
   NodeTest.it("both releases crash: rollback_failed, and it says so quickly", async (t) => {
     const env = await prepared(t, {}, (e) => {

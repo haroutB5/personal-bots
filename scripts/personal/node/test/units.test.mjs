@@ -106,7 +106,10 @@ NodeTest.test("install places the no-swap and fast-recovery drop-ins for hbots.s
       home,
       ".config/systemd/user/hbots.service.d/80-fast-recovery.conf",
     );
-    NodeAssert.match(read(recovery), /^LimitCORE=0:infinity\nRestartSec=5$/m);
+    NodeAssert.match(
+      read(recovery),
+      /^LimitCORE=0:infinity\nRestartSec=5\n(?:#.*\n)*TimeoutStopSec=10$/m,
+    );
     NodeAssert.equal(
       read(NodePath.join(home, ".config/systemd/user/hbots.service.d/20-runtime-path.conf")),
       null,
