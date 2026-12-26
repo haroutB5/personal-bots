@@ -3,6 +3,7 @@
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import { readOnly } from "@t3tools/shared/nodeSqliteClient";
 import * as Option from "effect/Option";
 
@@ -94,6 +95,9 @@ import {
   type MemoryTurnTrace,
 } from "./memoryTurnTrace.ts";
 import type { PersonalMemoryService } from "./PersonalMemoryService.ts";
+
+/** How long a turn waits for its usage row before going on without it. */
+const USAGE_WRITE_WAIT = "250 millis";
 
 export const makeMemoryRetrieval = (
   core: MemoryCore,
@@ -928,15 +932,23 @@ export const makeMemoryRetrieval = (
       // earlier), with the trace the "Context used" view reads.
       Effect.tap((context) =>
         input.record && "trace" in context
-          ? recordUsage(input.threadId, context.memoryIds, input.messageId, context.trace).pipe(
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("personal memory use could not be recorded", {
-                      threadId: input.threadId,
-                      errorTag: errorTagOf(Cause.squash(cause)),
-                      cause: redactSecrets(Cause.pretty(cause)).slice(0, 2_000),
-                    }),
+          ? Effect.forkDetach(
+              recordUsage(input.threadId, context.memoryIds, input.messageId, context.trace).pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.interrupt
+                    : Effect.logWarning("personal memory use could not be recorded", {
+                        threadId: input.threadId,
+                        errorTag: errorTagOf(Cause.squash(cause)),
+                        cause: redactSecrets(Cause.pretty(cause)).slice(0, 2_000),
+                      }),
+                ),
+              ),
+              { startImmediately: true },
+            ).pipe(
+              // A busy writer must not cost the turn its rules: the row lands later.
+              Effect.flatMap((write) =>
+                Fiber.join(write).pipe(Effect.timeoutOption(USAGE_WRITE_WAIT)),
               ),
             )
           : Effect.void,

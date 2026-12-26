@@ -125,3 +125,62 @@ it.live("records what a turn used although its lookups run on a reader", () =>
     ]);
   }).pipe(Effect.provide(makeLayer()), Effect.scoped),
 );
+
+it.live("a busy writer does not cost the turn its rules: the usage row lands later", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const memory = yield* PersonalMemoryService;
+    const threadId = ThreadId.make("thread-busy");
+    const botId = PersonalBotId.make("bot-busy");
+    const now = "2026-12-01T00:00:00.000Z";
+    yield* sql`
+      INSERT INTO personal_bots (
+        bot_id, name, description, instructions, avatar_shape, avatar_color,
+        model_selection_json, enabled, sort_order, created_at, updated_at
+      )
+      VALUES (${botId}, 'Busy', '', '', 'blob', '#1A73E8', '{}', 1, 0, ${now}, ${now})
+    `;
+    yield* sql`
+      INSERT INTO personal_bot_threads (thread_id, bot_id, created_at)
+      VALUES (${threadId}, ${botId}, ${now})
+    `;
+    yield* memory.save({
+      scope: "shared",
+      scopeId: null,
+      kind: "preference",
+      source: "user",
+      content: "Answer in one line.",
+    });
+
+    const started = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const writer = yield* Effect.forkChild(
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`UPDATE personal_bots SET description = 'held'`;
+          yield* Deferred.succeed(started, undefined);
+          yield* Deferred.await(release);
+        }),
+      ),
+    );
+    yield* Deferred.await(started);
+
+    const context = yield* beforeDeadline(
+      memory.contextForThread({ threadId, query: "hello", record: true }),
+      2_000,
+    );
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(writer);
+
+    expect(context.kind).toBe("done");
+    if (context.kind === "done") expect(context.value.block).toContain("Answer in one line.");
+
+    const usage = sql`SELECT thread_id AS "threadId" FROM personal_memory_usage`;
+    let rows = yield* usage;
+    for (let attempt = 0; rows.length === 0 && attempt < 100; attempt += 1) {
+      yield* Effect.sleep("20 millis");
+      rows = yield* usage;
+    }
+    expect(rows).toEqual([{ threadId }]);
+  }).pipe(Effect.provide(makeLayer()), Effect.scoped),
+);
