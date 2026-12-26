@@ -92,7 +92,7 @@ describe("bot instruction coverage", () => {
   // wired up later, this fails and the contracts list must be updated with
   // it (which the assertion above then re-derives).
   it("still reports the remaining ACP providers as not carrying instructions", () => {
-    for (const kind of ["cursor"]) {
+    for (const kind of ["cursor", "githubCopilot"]) {
       const entry = coverage.find((candidate) => candidate.driverKind === kind);
       if (entry === undefined) continue;
       assert.isFalse(

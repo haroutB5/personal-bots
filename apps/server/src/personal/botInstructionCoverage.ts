@@ -40,7 +40,7 @@ const callsWithBotInstructions = (source: string): boolean =>
   INSTRUCTIONS_CALL.test(source) && !INSTRUCTIONS_DECLARATION.test(source);
 
 const DRIVER_KIND_PATTERN = /ProviderDriverKind\.make\(\s*"([^"]+)"\s*\)/;
-const DRIVER_KIND_CONSTANT_PATTERN = /\b([A-Z][A-Z0-9_]*_DRIVER_KIND)\b/;
+const DRIVER_KIND_CONSTANT_PATTERN = /\b([A-Z][A-Z0-9_]*_(?:DRIVER_KIND|PROVIDER))\b/;
 // Static `from "./x.ts"` and lazy `import("./x.ts")`: from upstream nightly 6347 on, the
 // Claude and Codex drivers load their adapter on first use (makeLazyProviderAdapter).
 const RELATIVE_IMPORT_PATTERN = /(?:from\s+|import\(\s*)"(\.[^"]+\.ts)"/g;
@@ -84,8 +84,8 @@ const packageImportsOf = (file: string, packagesDirectory: string): ReadonlyArra
 };
 
 /**
- * A driver declares its kind inline, or imports a `*_DRIVER_KIND` constant
- * from a sibling module (fx does the latter).
+ * A driver declares its kind inline, or imports a `*_DRIVER_KIND` (fx) or
+ * `*_PROVIDER` (GitHub Copilot) constant from a sibling module.
  */
 const driverKindOf = (file: string): string | undefined => {
   const source = readFile(file);
