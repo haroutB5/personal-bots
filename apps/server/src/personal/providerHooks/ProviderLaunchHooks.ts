@@ -70,6 +70,8 @@ export interface PrepareTurnInput {
     readonly context?: OrchestrationMessageContext | null | undefined;
   };
   readonly freshContext: boolean;
+  /** The provider thread this turn goes to is a replacement: it holds nothing sent before. */
+  readonly lostNativeThread?: boolean;
   /**
    * The open session this turn is sent on, not the record from before it: what
    * the turn gives a session (the saved rules) is remembered under this one.
@@ -254,7 +256,7 @@ export const makePersonalProviderLaunchHooks = (deps: {
         text: input.message.text,
         context: input.message.context,
         ...(input.driver === undefined ? {} : { driver: input.driver }),
-        freshSession: input.freshContext,
+        freshSession: input.freshContext || input.lostNativeThread === true,
         activeSession: {
           provider: input.session.driver,
           providerInstanceId: input.session.providerInstanceId,

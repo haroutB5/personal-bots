@@ -241,7 +241,18 @@ async function startServer() {
       }
     };
 
+    const write = (sql: string, ...params: Array<string>) => {
+      const database = new NodeSqlite.DatabaseSync(NodePath.join(root, "userdata/statev2.sqlite"));
+      try {
+        database.exec("PRAGMA busy_timeout = 5000");
+        database.prepare(sql).run(...params);
+      } finally {
+        database.close();
+      }
+    };
+
     return {
+      write,
       openChat,
       send,
       promptHolding,
@@ -331,5 +342,18 @@ describe.skipIf(process.platform === "win32")("a bot turn on the running server"
     expect(runs().length).toBeGreaterThan(1);
     await server.send(chat, "after-wake-marker");
     expect(server.promptHolding("after-wake-marker")).toContain(added);
+  });
+
+  it("sends the list again to the thread that replaces a broken one", async () => {
+    const chat = await server.openChat();
+    await server.send(chat, "before-broken-marker");
+    server.write(
+      `UPDATE orchestration_v2_projection_provider_threads
+       SET status = 'error', payload_json = json_set(payload_json, '$.status', 'error')
+       WHERE thread_id = ?`,
+      chat,
+    );
+    await server.send(chat, "after-broken-marker");
+    expect(server.promptHolding("after-broken-marker")).toContain(RULE);
   });
 });

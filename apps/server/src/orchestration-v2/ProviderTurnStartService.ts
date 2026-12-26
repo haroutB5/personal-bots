@@ -1906,6 +1906,8 @@ export const layer: Layer.Layer<
         runId: run.id,
         message,
         freshContext: run.freshContext === true,
+        // The broken native thread is replaced inside a session that may still be live.
+        lostNativeThread: brokenNativeThread,
         session: session.providerSession,
         maxInputChars: PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
         driver: session.driver,
