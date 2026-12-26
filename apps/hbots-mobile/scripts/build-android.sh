@@ -47,32 +47,20 @@ source "$app_dir/scripts/firebase-env.sh"
 
 cd "$app_dir"
 source "$app_dir/scripts/android-prepare.sh"
+source "$app_dir/scripts/android-build.sh"
+pin=$(tr -d '[:space:]' <"$app_dir/release-cert.sha256")
+
+if hbots_repack_on; then
+  if hbots_repack "$apk" "$apk.map" "$pin"; then
+    echo "build-android: repacked, no Gradle build"
+    exit 0
+  fi
+  [[ $HBOTS_REPACK != only ]] || fail "HBOTS_REPACK=only: not running Gradle"
+  base_key=$(hbots_base_key)
+fi
+
 hbots_android_prepare
 (cd android && ./gradlew assembleRelease "${hbots_gradle_args[@]}" -PreactNativeArchitectures=arm64-v8a)
-
-[[ -f $apk ]] || fail "no APK at $apk"
-
-map=$app_dir/android/app/build/generated/sourcemaps/react/release/index.android.bundle.map
-[[ -f $map ]] || fail "no bundle source map at $map"
-node "$app_dir/scripts/check-bundle-duplicates.ts" "$map"
-
-sdk=$ANDROID_HOME
-apksigner=$(find "$sdk/build-tools" -mindepth 2 -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)
-[[ -x $apksigner ]] || fail "apksigner not found under $sdk/build-tools"
-
-signers=$("$apksigner" verify --print-certs "$apk" |
-  sed -n 's/^Signer #\([0-9]*\) certificate SHA-256 digest: \(.*\)$/\1 \2/p')
-[[ $(printf '%s\n' "$signers" | grep -c .) == 1 ]] || fail "expected one signer, got: $signers"
-digest=$(printf '%s\n' "$signers" | cut -d' ' -f2)
-pin=$(tr -d '[:space:]' <"$app_dir/release-cert.sha256")
-[[ $digest == "$pin" ]] || fail "signer $digest does not match release-cert.sha256"
-
-node "$app_dir/scripts/verify-apk.mjs" "$apk"
-
-abis=$(unzip -Z1 "$apk" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u)
-[[ $abis == "arm64-v8a" ]] || fail "expected only arm64-v8a, got: ${abis:-none}"
-
-echo "apk=$apk"
-echo "apk-bytes=$(stat -c %s "$apk")"
-echo "apk-sha256=$(sha256sum "$apk" | cut -d' ' -f1)"
-echo "signer-sha256=$digest"
+bash "$app_dir/scripts/check-apk.sh" "$apk" \
+  "$app_dir/android/app/build/generated/sourcemaps/react/release/index.android.bundle.map"
+if hbots_repack_on; then hbots_keep_base "$base_key" "$apk" "$pin"; fi
