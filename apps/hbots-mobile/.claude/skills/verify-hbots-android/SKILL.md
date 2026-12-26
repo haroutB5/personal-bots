@@ -1,6 +1,6 @@
 ---
 name: verify-hbots-android
-description: "Installs an x86_64 hbots APK on a throwaway Android emulator, pairs it with a throwaway server and a fake Claude bot, and drives seventeen daily-use flows (a phone release runs all seventeen before it arms) the way a thumb does: chat send and reply, swipe-to-quote, long-press then Reply, one camera entry, three photos at once, work card for unread questions only, in-app versus push, open and back with a clean logcat, pinch zoom and landscape in the Computer live view, a delegated task card with its progress points, the helper status chip and helper reports kept out of the chat. Run it before every phone release and before committing changes to the chat screen, composer, attachments, Work view, presence or push code. Does not cover a real arm64 phone, FCM, voice, most of Settings, Team, Files content or light mode."
+description: "Installs an hbots APK on a throwaway Android emulator, pairs it with a throwaway server and a fake Claude bot, and drives nineteen daily-use flows (a phone release runs all nineteen before it arms) the way a thumb does: chat send and reply, swipe-to-quote, long-press then Reply, one camera entry, three photos at once, work card for unread questions only, in-app versus push, open and back with a clean logcat, pinch zoom and landscape in the Computer live view, a delegated task card with its progress points, the helper status chip and helper reports kept out of the chat. Run it before every phone release and before committing changes to the chat screen, composer, attachments, Work view, presence or push code. Does not cover a real arm64 phone, FCM, voice, most of Settings, Team, Files content or light mode."
 ---
 
 # Verify hbots Android
@@ -8,12 +8,22 @@ description: "Installs an x86_64 hbots APK on a throwaway Android emulator, pair
 Surface: the hbots Android app (`apps/hbots-mobile`). One command installs an APK on a throwaway emulator, pairs it to a throwaway server, drives the flows in `features/`, and prints PASS or FAIL per flow with screenshots and logs.
 
 ```bash
-env -u NODE_ENV bash apps/hbots-mobile/.claude/skills/verify-hbots-android/scripts/verify.sh <x86_64.apk> [label] [--only 1,2 | --tier blocking|async --base <live release sha>]
+env -u NODE_ENV bash apps/hbots-mobile/.claude/skills/verify-hbots-android/scripts/verify.sh <apk> [label] [--only 1,2 | --tier blocking|async --base <live release sha>]
 ```
+
+### Two emulators side by side
+
+`verify-shards.sh` takes the same arguments and gives the same exit codes and last RESULT line, but splits the flows over two emulators. Each half is a full `verify.sh` run with its own AVD (`hbots-verify-17`, `hbots-verify-17-2`), ports, server, tunnel and evidence folder. It never puts more than two emulators on the machine, everyone's counted: when one is already up, it runs the flows on the one that is left. The second emulator boots only after the first is up, and both stay off the first physical core, which is left for hbots. Do not run it beside the release gates or another heavy job: on 26 Dec 2026 a run with all 12 cores full had 7 of 19 flows failing from dropped taps, lost characters and timeouts, and held the laptop at 100°C.
+
+Once per AVD, and again after a new system image: `device.sh snapshot` (with `VERIFY_AVD=hbots-verify-17-2` for the second). Later runs load that snapshot instead of booting. When it does not load, the run says `QUICK BOOT FAILED` and boots cold; the `booted in` line always names which boot it was.
+
+### A failed flow is filmed and tried once more
+
+A flow that fails is run once more on its own, with a screen recording and its own logcat in the evidence folder. If it passes then, its line starts with `FLAKY` and says why the first try failed. It is still a FAIL, because a real bug that shows half the time looks the same: watch the film first. `VERIFY_FLAKY_OK=1` lets it count as a PASS, still marked. `VERIFY_RETRY=0` turns the retry off. `VERIFY_FAIL_ONCE=<flow>` forces a first failure, to test the retry itself.
 
 ### A phone release runs all 19 flows before it arms (1.67.56; 19 since the skill picker)
 
-Run `verify.sh <x86_64.apk> <label>` with no `--tier`, with `VERIFY_RELEASE` set to the staged release, before arming, and pass no `--emulator-apk` to `tools/hbots-release-finish.sh`. Opusito's decision after Fable's review (P1, 23 Nov 2026): replayed over the last 25 releases the selector picked all 14 flows for 23 of them, so it saved almost nothing, and the split between tiers could leave a flow in neither (F3). A full run takes about 4.3 min.
+Run `verify.sh <apk> <label>` (or `verify-shards.sh`) with no `--tier`, with `VERIFY_RELEASE` set to the staged release, before arming, and pass no `--emulator-apk` to `tools/hbots-release-finish.sh`. Opusito's decision after Fable's review (P1, 23 Nov 2026): replayed over the last 25 releases the selector picked all 14 flows for 23 of them, so it saved almost nothing, and the split between tiers could leave a flow in neither (F3). A full run takes about 4.3 min.
 
 **Parked, not used by releases:** `select-flows.mjs` and `--tier blocking|async --base <sha>` (the core is setup, flow 1 and flow 8; the rules are in `RULES`; any shared or unsure change selects all 18), and the async emulator tier (`hbots-release-finish.sh --emulator-apk`, which runs `--tier async` against the live release, retries a failed flow once, and rolls back only for a flow that fails twice). Both keep their tests (`select-flows.test.mjs`, `tools.test.mjs`). `node select-flows.mjs --repo . --base <sha> --head HEAD` still prints the split and why.
 
@@ -32,7 +42,7 @@ systemd-run --user --unit=pstack-hbots-verify-wrap-$(date +%s) --collect --worki
 ## Never
 
 - Never run against `~/.personal-bots/dev` or port 38472. `env.sh` refuses port 38472 and any checkout, scratch, evidence, temp, state or log folder inside `~/.personal-bots/dev` (exit 2). `doctor.sh` checks the same and `srv.mjs` refuses a data dir there.
-- Never use the release signing key. `build-apk.sh` makes a throwaway key and `doctor.sh` rejects an APK signed with the release cert (run against the live release APK, it fails with `apk is signed with the RELEASE key`).
+- Never use the release signing key. `build-apk.sh` makes a throwaway key and `doctor.sh` rejects an APK signed with the release cert (`apk is signed with the RELEASE key`), unless `VERIFY_RELEASE_APK_SHA256` is exactly that file's sha256: that is how the APK that will ship is tested itself.
 - Never press Redeem. No flow reaches it.
 - Never put a pairing link, token or key in a log. The driver types the link into the app and does not print it. The dump and logcat saved on a failed pairing have the link and `token=` values blanked first.
 - Never restart or deploy personal-bots. The throwaway server reads the staged release folder read only.
@@ -45,20 +55,20 @@ Not proven: a real arm64 phone, FCM push, the camera itself, voice, reconnect wi
 
 ## Build an APK
 
-Release APKs are arm64 only and crash on the x86_64 emulator, so build the same commit for x86_64:
+An arm64 APK runs on the x86_64 emulator only when its native libraries are compressed (`useLegacyPackaging: true` in `app.config.ts`); `doctor.sh` refuses it otherwise. To build a test APK, `--arch x86_64` (default) or `--arch arm64-v8a`:
 
 ```bash
 env -u NODE_ENV HEAVY_JOB_MEMORY_MAX=7G HEAVY_JOB_SWAP_MAX=8G bash /home/harout/Claude/AI/dev-team/tools/heavy-job.sh --label "builder: hbots apk" --work-dir "$PWD" -- bash apps/hbots-mobile/.claude/skills/verify-hbots-android/scripts/build-apk.sh /path/out.apk
 ```
 
-It signs with a throwaway key, builds x86_64 only, and prints the sha, commit and version. Expect 10 to 20 minutes and several GB of memory. The two caps lift the heavy-job limits (6G memory, 4G swap) that killed the first build. systemd-oomd killed one build under memory pressure anyway, so run it when the gate is quiet. The exit code of the build is the only signal, read it.
+It signs with a throwaway key, builds one ABI, and prints the sha, commit and version. Expect 10 to 20 minutes and several GB of memory. The two caps lift the heavy-job limits (6G memory, 4G swap) that killed the first build. systemd-oomd killed one build under memory pressure anyway, so run it when the gate is quiet. The exit code of the build is the only signal, read it.
 
 ## Launch
 
 `verify.sh` does this in order. Each step can be run alone.
 
-1. `doctor.sh --pre <apk>`. No release armed, port free, no folder inside `~/.personal-bots/dev`, release binary present, fake Claude has `LATEQ`, adb, emulator, python3 and node present, no `.env` in the checkout (`verify.sh` parks a release slot's `.env*` files in `<checkout>/../.<name>.verify-env-hold/` (0700) before the doctor and puts them back on every exit, also on a failure, TERM or INT; a hold left by a killed run is restored first, and when both copies exist the run refuses), APK is x86_64 and signed by a throwaway key (an unreadable signer fails too), the adb and emulator ports free.
-2. `device.sh up`. The laptop emulator `FindX9Pro-QA` on its own adb server (port 5171) and emulator port 5672, headless, 1080 x 2355 at 480 dpi (360 x 785 CSS px, DPR 3), dark, animations off. If the AVD does not exist (a new laptop), `avd.sh ensure` creates it first (API 36 google_apis x86_64 image, `avdmanager`, config patched to 1080 x 2355 at 480 dpi, 2 GB RAM). With `HBOTS_VERIFY_DEVICE=rig`: `rig.sh free`, then `up FindX9Pro-Rig`, each retried up to 5 times, 4 s apart, when the answer is "PC unreachable" or "rig session ended early". The rig session is owned by the run's own process, so it lives until cleanup, and `device.sh down` releases it.
+1. `doctor.sh --pre <apk>`. No release armed, port free, no folder inside `~/.personal-bots/dev`, release binary present, fake Claude has `LATEQ`, adb, emulator, python3 and node present, no `.env` in the checkout (`verify.sh` parks a release slot's `.env*` files in `<checkout>/../.<name>.verify-env-hold/` (0700) before the doctor and puts them back on every exit, also on a failure, TERM or INT; a hold left by a killed run is restored first, and when both copies exist the run refuses), APK is x86_64 (or arm64 with compressed libraries) and signed by a throwaway key (an unreadable signer fails too), the adb and emulator ports free.
+2. `device.sh up`. The laptop emulator `hbots-verify-17` (Android 17) on its own adb server (port 5171) and emulator port 5672, headless, 1080 x 2355 at 480 dpi (360 x 785 CSS px, DPR 3), dark, animations off. If the AVD does not exist (a new laptop), `avd.sh ensure` creates it first (Android 17 google_apis x86_64 image, `avdmanager`, 1080 x 2355 at 480 dpi; the emulator raises its memory to 4 GB). `avdmanager` writes `target=android-0` for this image, which makes Android restart every 15 seconds, so `avd.sh` corrects it. `FindX9Pro-QA` is not used here: it forces a cold boot. With `HBOTS_VERIFY_DEVICE=rig`: `rig.sh free`, then `up FindX9Pro-Rig`, each retried up to 5 times, 4 s apart, when the answer is "PC unreachable" or "rig session ended early". The rig session is owned by the run's own process, so it lives until cleanup, and `device.sh down` releases it.
 3. `srv.mjs start`. A throwaway server on port 34671 with an empty data dir, the fake Claude CLI from `scripts/personal/testing/fake-claude`, and four seeded bots. The personal schedulers run (the data dir is always fresh), so a delegated task starts (flow 14); `VERIFY_SCHEDULERS=off` turns them off.
 4. `tunnel.sh up`. A cloudflared quick tunnel as the user unit `pstack-hbots-verify-tunnel-<run id>`, because the app only pairs over https. It reports `up` only after the public URL answers the server's `/.well-known/t3/environment` with http 200, first with the name resolved through 1.1.1.1 and then through this machine's resolver, which the emulator is expected to share (inferred). Since 15 Dec 2026 Cloudflare publishes the name minutes late (measured 7 and 15 min), so it waits up to 40 minutes (`VERIFY_TUNNEL_WAIT`, seconds) on one tunnel. The URL goes to the run's state file and is never printed.
 5. `drive.py`. Installs the APK, pairs, and drives the flows. Pairing makes up to 3 attempts, each with a fresh link and a freshly started app, 40 s each. A failed attempt saves `pair-fail-<n>-dump.xml`, `pair-fail-<n>-logcat.txt` and a screenshot (the pairing screen draws black, the dump has its text). A setup failure saves `setup-fail-dump.xml` and `setup-fail-logcat.txt` before exit 2.

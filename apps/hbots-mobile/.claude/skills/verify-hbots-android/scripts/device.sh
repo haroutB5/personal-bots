@@ -8,7 +8,10 @@
 #   down  stops exactly what up started, by recorded pid or rig.sh down. Never by name.
 #   snapshot  (laptop only, Faster releases step 7) boots the AVD once, writable, applies the QA presets (dark, 360x785
 #         at DPR 3, animations off, font 1.0, airplane off) and saves quick-boot snapshot hbots-qa-base. `up` then loads it
-#         with -no-snapshot-save -read-only (Harout's guard 3: the snapshot stays pristine) instead of a cold boot. A stamp
+#         with -no-snapshot-save instead of a cold boot. The snapshot stays pristine (Harout's guard 3): the disks are
+#         rolled back to it on every load, and nothing is saved. Not with -read-only: emulator 37.2.13 then cannot load
+#         any snapshot ("This is a disk-only snapshot") and boots cold. So two emulators need two AVDs (verify-shards.sh).
+#         A cold boot is read-only. A stamp
 #         next to it holds SNAP_VERSION and the system image build; a mismatch means a cold boot until snapshot runs again.
 #         HBOTS_VERIFY_SNAPSHOT=off forces the cold boot. App permissions are not in it: drive.py reinstalls the app
 #         each run, runs pm clear, then grants them.
@@ -33,10 +36,42 @@ rig_try() {
 SNAP=hbots-qa-base
 SNAP_VERSION=1   # bump when the presets below change, so old snapshots are not loaded
 SNAP_STAMP="$ANDROID_AVD_HOME/$VERIFY_AVD.avd/$SNAP.hbots-stamp"
-IMG_DIR="$ANDROID_HOME/system-images/android-36/google_apis/x86_64"
-image_build() { printf '%s/r%s' "$(sed -n 's/^ro.system.build.fingerprint=//p' "$IMG_DIR/build.prop" 2>/dev/null | head -1)" "$(sed -n 's/^Pkg.Revision=//p' "$IMG_DIR/source.properties" 2>/dev/null | head -1)"; }
+AVD_CFG="$ANDROID_AVD_HOME/$VERIFY_AVD.avd/config.ini"
+avd_cfg() { sed -n "s/^$1 *= *//p" "$AVD_CFG" 2>/dev/null | tail -1; }
+# The image this AVD really boots, not a fixed one: a snapshot of another image must not count as current. Read when asked,
+# because avd.sh may have made the AVD only a moment ago.
+image_build() {
+  local dir="$ANDROID_HOME/$(avd_cfg image.sysdir.1)" print rev
+  print=$(sed -n 's/^ro.system.build.fingerprint=//p' "$dir/build.prop" 2>/dev/null | head -1); rev=$(sed -n 's/^Pkg.Revision=//p' "$dir/source.properties" 2>/dev/null | head -1)
+  printf '%s/r%s' "${print:-unknown}" "${rev:-unknown}"
+}
 snap_want() { printf 'version=%s image=%s\n' "$SNAP_VERSION" "$(image_build)"; }
+start_emulator() {
+  setsid nohup emulator -avd "$VERIFY_AVD" -port "$VERIFY_EMU_PORT" "$@" -no-window -no-audio -no-boot-anim \
+    -gpu swiftshader_indirect -memory 2048 -accel on > "$LOGS/emulator.log" 2>&1 < /dev/null &
+  put EMU_PID "$!"
+}
+stop_emulator() {
+  local epid; epid=$(get EMU_PID)
+  $(get ADB_PREFIX) emu kill >/dev/null 2>&1
+  for _ in $(seq 1 20); do kill -0 "$epid" 2>/dev/null || break; sleep 1; done
+  if kill -0 "$epid" 2>/dev/null; then kill "$epid" 2>/dev/null; sleep 2; fi
+  ! kill -0 "$epid" 2>/dev/null
+}
+# Quick boot counts only when the emulator says it loaded the snapshot. It never fails by itself: an ignored or broken
+# snapshot is a line in emulator.log and then a cold boot, which went unnoticed in 19 of 23 runs in Dec 2026.
+snap_loaded() {
+  local epid; epid=$(get EMU_PID)
+  for _ in $(seq 1 120); do
+    grep -q "Successfully loaded snapshot '$SNAP'" "$LOGS/emulator.log" && return 0
+    grep -q -i -E 'ignoring -snapshot|-no-snapshot from AVD|failed to load snapshot|performing a (cold boot|full startup)' "$LOGS/emulator.log" && return 1
+    kill -0 "$epid" 2>/dev/null || return 1
+    sleep 0.5
+  done
+  return 1
+}
 snap_ok() {
+  if [[ "$(avd_cfg fastboot.forceColdBoot)" == yes ]]; then echo "device: $VERIFY_AVD has fastboot.forceColdBoot=yes, so no snapshot can load"; return 1; fi
   [[ ${HBOTS_VERIFY_SNAPSHOT:-on} != off && -f "$SNAP_STAMP" && -d "$ANDROID_AVD_HOME/$VERIFY_AVD.avd/snapshots/$SNAP" ]] &&
     [[ "$(cat "$SNAP_STAMP")" == "$(snap_want)" ]]
 }
@@ -44,7 +79,8 @@ wait_boot() {
   local t0=$SECONDS
   timeout 120 $ADBP wait-for-device || { echo "device: adb did not see the emulator in 120 s (see emulator.log)"; exit 2; }
   # Each poll has its own timeout: a single adb shell can block forever on a wedged emulator, and then the 240 s guard never runs.
-  until [[ "$(timeout 5 $ADBP shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; do
+  # boot_completed can be 1 while the window service is still missing (seen on a cold Android 17 boot), and then no preset sticks.
+  until [[ "$(timeout 5 $ADBP shell 'getprop sys.boot_completed; service check window' 2>/dev/null | tr -d '\r' | tr '\n' ' ')" == "1 Service window: found "* ]]; do
     [[ $((SECONDS - t0)) -lt 240 ]] || { echo "device: no boot in 240 s (see emulator.log)"; exit 2; }
     sleep 1
   done
@@ -84,7 +120,15 @@ snapshot)
   if [[ "$($ADBP shell settings get global airplane_mode_on | tr -d '\r')" != 0 ]]; then
     $ADBP shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || $ADBP shell settings put global airplane_mode_on 0
   fi
-  sleep 20   # let the first-boot jobs settle, so the snapshot is not taken mid-dexopt
+  # Let the first-boot jobs settle, so the snapshot is not taken mid-dexopt, and save only a system that stays up.
+  core() { $ADBP shell pidof surfaceflinger system_server 2>/dev/null | tr -d '\r'; }
+  before=""
+  for try in 1 2 3 4; do
+    before=$(core); sleep 20
+    [[ $(wc -w <<< "$before") -eq 2 && "$(core)" == "$before" ]] && break
+    echo "device: Android restarted while settling, waiting again ($try)"; wait_boot; presets; before=""
+  done
+  [[ -n "$before" ]] || { echo "device: Android keeps restarting on $VERIFY_AVD, no snapshot saved"; exit 2; }
   $ADBP emu avd snapshot save "$SNAP" | tr -d '\r' | grep -q OK || { echo "device: snapshot save failed"; exit 2; }
   snap_want > "$SNAP_STAMP"
   echo "device: saved snapshot $SNAP of $VERIFY_AVD in $((SECONDS - t0)) s ($(snap_want | tr -d '\n'))"
@@ -106,23 +150,36 @@ up)
   echo "device: mode=$mode ($reason)"
   put DEVICE_REASON "$(printf '%s' "$reason" | tr '\n=' '  ' | cut -c1-200)"
   if [[ $mode == rig ]]; then
-    put DEVICE_MODE rig; put ADB_PREFIX "adb -P 5091 -s emulator-5592"
+    put DEVICE_MODE rig; put BOOT rig; put ADB_PREFIX "adb -P 5091 -s emulator-5592"
   else
     for p in "$VERIFY_ADB_PORT" "$VERIFY_EMU_PORT" $((VERIFY_EMU_PORT + 1)); do
       ss -ltn 2>/dev/null | grep -q "[:.]$p " && { echo "device: port $p is taken, set VERIFY_ADB_PORT / VERIFY_EMU_PORT"; exit 2; }
     done
     bash "$(dirname "${BASH_SOURCE[0]}")/avd.sh" ensure || { echo "device: no AVD $VERIFY_AVD and it could not be created"; exit 2; }
     kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
-    [[ $kb -ge 3145728 ]] || { echo "device: only $((kb / 1024)) MB free, an emulator needs about 3 GB. Stop something or wait."; exit 2; }
+    [[ $kb -ge 4718592 ]] || { echo "device: only $((kb / 1024)) MB free, an Android 17 emulator takes about 4 GB. Stop something or wait."; exit 2; }
     export ANDROID_ADB_SERVER_PORT=$VERIFY_ADB_PORT
-    if snap_ok; then boot=(-snapshot "$SNAP" -no-snapshot-save); echo "device: quick boot from snapshot $SNAP"
-    else boot=(-no-snapshot); echo "device: cold boot (no current snapshot $SNAP; device.sh snapshot makes one)"; fi
-    setsid nohup emulator -avd "$VERIFY_AVD" -port "$VERIFY_EMU_PORT" -read-only "${boot[@]}" -no-window -no-audio -no-boot-anim \
-      -gpu swiftshader_indirect -memory 2048 -accel on > "$LOGS/emulator.log" 2>&1 < /dev/null &
-    put DEVICE_MODE laptop; put EMU_PID "$!"; put ADB_PREFIX "adb -P $VERIFY_ADB_PORT -s emulator-$VERIFY_EMU_PORT"
+    for _ in $(seq 1 60); do
+      [[ $(running_emulators) -ge $VERIFY_MAX_EMULATORS ]] || break
+      [[ $_ -gt 1 ]] || echo "device: $(running_emulators) emulators already run on this machine, waiting up to 10 min for one to close"
+      sleep 10
+    done
+    [[ $(running_emulators) -lt $VERIFY_MAX_EMULATORS ]] || { echo "device: $VERIFY_MAX_EMULATORS emulators already run on this machine, not starting another"; exit 2; }
+    t0=$SECONDS
+    put DEVICE_MODE laptop; put ADB_PREFIX "adb -P $VERIFY_ADB_PORT -s emulator-$VERIFY_EMU_PORT"; put BOOT cold
+    if snap_ok; then
+      echo "device: quick boot from snapshot $SNAP"
+      start_emulator -snapshot "$SNAP" -no-snapshot-save
+      if snap_loaded; then put BOOT quick
+      else
+        echo "device: QUICK BOOT FAILED, starting again cold: $(grep -m1 -i -E 'ignoring|disk-only|failed to load|error|fatal' "$LOGS/emulator.log")"
+        cp "$LOGS/emulator.log" "$LOGS/emulator-quick-failed.log"
+        stop_emulator || { echo "device: emulator pid $(get EMU_PID) still alive"; exit 2; }
+      fi
+    else echo "device: cold boot (no current snapshot $SNAP; device.sh snapshot makes one)"; fi
+    [[ "$(get BOOT)" == quick ]] || start_emulator -no-snapshot -read-only
   fi
-  ADBP=$(get ADB_PREFIX)
-  t0=$SECONDS
+  ADBP=$(get ADB_PREFIX); t0=${t0:-$SECONDS}
   # An emulator that dies before adb sees it must not hang the run until the heavy-job limit: wait for the device at most 120 s.
   wait_boot
   presets
@@ -139,21 +196,18 @@ up)
     if [[ -n "$b" ]]; then IFS=',][' read -r _ l t _ r bt _ <<< "$b"; $ADBP shell input tap $(( (l + r) / 2 )) $(( (t + bt) / 2 )); fi
     sleep 3
   done
-  echo "device: booted in $((SECONDS - t0)) s, $($ADBP shell getprop ro.build.version.sdk | tr -d '\r') sdk, $($ADBP shell wm size | tr -d '\r' | tail -1), $($ADBP shell wm density | tr -d '\r' | tail -1)"
+  echo "device: booted in $((SECONDS - t0)) s ($(get BOOT) boot), $($ADBP shell getprop ro.build.version.sdk | tr -d '\r') sdk, $($ADBP shell wm size | tr -d '\r' | tail -1), $($ADBP shell wm density | tr -d '\r' | tail -1)"
   ;;
 down)
   mode=$(get DEVICE_MODE)
   if [[ $mode == rig ]]; then bash "$RIG" down 2>&1 | tail -2
   elif [[ $mode == laptop ]]; then
     epid=$(get EMU_PID)
-    $ADBP emu kill >/dev/null 2>&1
-    for _ in $(seq 1 20); do kill -0 "$epid" 2>/dev/null || break; sleep 1; done
-    if kill -0 "$epid" 2>/dev/null; then kill "$epid" 2>/dev/null; sleep 2; fi
-    kill -0 "$epid" 2>/dev/null && { echo "device: emulator pid $epid still alive"; exit 1; }
+    stop_emulator || { echo "device: emulator pid $epid still alive"; exit 1; }
     ANDROID_ADB_SERVER_PORT=$VERIFY_ADB_PORT adb kill-server >/dev/null 2>&1
     echo "device: emulator pid $epid stopped, adb server $VERIFY_ADB_PORT stopped"
   fi
-  sed -i '/^DEVICE_MODE=/d;/^EMU_PID=/d;/^ADB_PREFIX=/d;/^DEVICE_REASON=/d' "$STATE"
+  sed -i '/^DEVICE_MODE=/d;/^EMU_PID=/d;/^ADB_PREFIX=/d;/^DEVICE_REASON=/d;/^BOOT=/d' "$STATE"
   ;;
 *) echo "usage: device.sh up|down|adb ..."; exit 2 ;;
 esac

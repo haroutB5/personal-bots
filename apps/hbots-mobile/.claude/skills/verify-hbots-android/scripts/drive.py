@@ -410,7 +410,10 @@ class Run:
         before = len(self.fake_lines())
         self.d.tap_xy(*self.h["field"])
         time.sleep(0.3)
-        # A long text on a busy machine: smaller chunks with a pause keep the keyboard from dropping characters.
+        # A long text on a busy machine: smaller chunks with a pause keep the keyboard from dropping characters. Two emulators at once
+        # lost part of one longer than a chunk (flow 17, 26 Dec 2026), so those always go in slowly.
+        if len(text) > chunk and not pause:
+            chunk, pause = 20, 0.15
         self.d.type(text, size=chunk, pause=pause)
         self.d.key(111)
         time.sleep(0.4)
@@ -1280,6 +1283,21 @@ class Run:
             s = self.d.dump()
         return s
 
+    def drop_secret_card(self):
+        """Decline a secret card a failed flow 12 left open. While one is open the app hides its screen (FLAG_SECURE), and the card fills
+        Developer's chat, so it turned flows 5, 10 and 19 and flow 12's own second try red (26 Dec 2026)."""
+        self.open_bot("Developer")
+        for _ in range(4):
+            s, card = self.d.wait(self.secret_card, 3)
+            if not card:
+                break
+            decline = next((n for n in self.card_to_bottom(s).find(desc="Decline") if n.clickable), None)
+            if decline:
+                self.d.tap(decline)
+                self.note("reset: declined the secret card flow 12 left open")
+            time.sleep(1.5)
+        self.reset()
+
     def f12(self):
         """Secret request card (1.67.53): Save with no address shows the problem above the buttons, drawn on screen; typing the address clears it and Save stores the key.
         The pending card sets FLAG_SECURE, so the screenshots are black: the checks read the UI dump."""
@@ -1381,6 +1399,12 @@ class Run:
         title = bool(self.f13_find(s, r"Integrations"))
         self.d.tap(self.f13_find(s, r"(?s).*Gmail and Outlook, read through Thunderbird on the laptop.*") or self.f13_find(s, r"(?s)Email.*"))
         t0 = time.time()
+        s, opened = self.d.wait(lambda s: not self.f13_find(s, r"Integrations"), 6)
+        row = self.f13_find(s, r"(?s).*Gmail and Outlook, read through Thunderbird on the laptop.*")
+        if not opened and row:
+            # A busy phone can drop the one tap (2 of 3 runs beside another heavy job, 26 Dec 2026). Tap once more and say so in the log.
+            self.note("the tap on the Email row did not fire, tapping it again")
+            self.d.tap(row)
         s, ok = self.d.wait(lambda s: self.f13_find(s, r"(?s).*Ask a bot to repair email\..*"), 25)
         settle = time.time() - t0
         self.shot("f13-email-no-thunderbird")
@@ -2064,6 +2088,7 @@ class Run:
                 self.f10_filled.append(flow)
             ran.append(flow)
             s0 = self.snap()
+            self.d.anr_taps = 0  # the limit on dismissed system boxes is per flow, so one bad flow does not blind the rest
             try:
                 self.reset()
             except Exception as e:
@@ -2101,6 +2126,8 @@ class Run:
                 verdict, reason = fn()
             except Exception as e:
                 verdict, reason = "FAIL", f"{type(e).__name__}: {str(e)[:160]}"
+            if os.environ.get("VERIFY_FAIL_ONCE") == str(flow):
+                verdict, reason = "FAIL", "failed on purpose (VERIFY_FAIL_ONCE, a check of the retry itself)"
             secs = time.time() - t + (seed_secs if flow == 4 else 0) + (getattr(self, "f10_secs", 0) if flow == 10 else 0)
             tm = self.timing[str(flow)]
             tm["flow"] = split(s2, self.snap())
@@ -2116,9 +2143,53 @@ class Run:
                     self.result(flow, name, "LINK-LOST", f"{reason} (not an app verdict: {prob})", secs)
                     self.link_lost(flow, name, prob, ran)
                     return
+                if os.environ.get("VERIFY_RETRY", "1") != "0":
+                    verdict, reason = self.retry(flow, fn, reason)
+                    prob = self.link_problem(full=True) if verdict == "FAIL" else None
+                    if prob:
+                        self.result(flow, name, "LINK-LOST", f"{reason} (not an app verdict: {prob})", secs)
+                        self.link_lost(flow, name, prob, ran)
+                        return
+                    secs = time.time() - t
             self.result(flow, name, verdict, reason, secs)
+            if flow == 12 and verdict == "FAIL":
+                try:
+                    self.reset()
+                    self.drop_secret_card()
+                except Exception as e:
+                    self.note(f"flow 12: its card may still be open: {type(e).__name__}: {str(e)[:120]}")
         if self.f10_pending:
             self.finish_f10(ran)
+
+    def retry(self, flow, fn, first_reason):
+        """Run a failed flow once more, filmed and with its own logcat. A pass is FLAKY, never a plain PASS."""
+        self.note(f"flow {flow} failed ({first_reason[:200]}); running it once more, filmed")
+        remote = f"/sdcard/retry-f{flow}.mp4"
+        film = subprocess.Popen(self.d.adb + ["shell", f"screenrecord --size 540x1176 --bit-rate 1500000 --time-limit 0 {remote}"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if flow == 10:
+            # The timeout leg cannot overlap other flows now: f10 waits for the server's decline itself.
+            self.f10_early, self.f10_timeout = False, None
+        try:
+            self.d.run("logcat", "-c")
+            self.d.anr_taps = 0
+            self.reset()
+            if flow == 12:
+                self.drop_secret_card()
+            verdict, reason = fn()
+        except Exception as e:
+            verdict, reason = "FAIL", f"{type(e).__name__}: {str(e)[:160]}"
+        finally:
+            try:
+                self.d.sh("pkill -INT screenrecord")
+                film.wait(timeout=15)
+                self.d.run("pull", remote, f"{self.ev}/retry-f{flow}.mp4")
+                self.d.sh(f"rm -f {remote}")
+            except Exception as e:
+                film.kill()
+                self.note(f"flow {flow}: the film was not saved: {type(e).__name__}")
+            self.save_diag(f"f{flow}-retry")
+        return retry_verdict(verdict, reason, first_reason)
 
     def finish_f10(self, ran):
         """Finish flow 10's timeout leg after the fillers; f10 reports it with the other legs. False when the link was lost."""
@@ -2167,6 +2238,16 @@ class Run:
         self.setup_reason = f"link lost at flow {flow} ({name}), not an app verdict, flows {','.join(left)} not judged, rerun: {prob}"
         self.note(f"LINK LOST: {self.setup_reason}")
         self.shot(f"link-lost-f{flow}")
+
+
+def retry_verdict(verdict, reason, first_reason, flaky_ok=None):
+    """The verdict after a filmed second try. The verdict word stays PASS or FAIL, because the release tools read it;
+    the mark is the word FLAKY that starts the reason. FLAKY fails the run unless VERIFY_FLAKY_OK=1."""
+    if flaky_ok is None:
+        flaky_ok = os.environ.get("VERIFY_FLAKY_OK") == "1"
+    if verdict == "PASS":
+        return ("PASS" if flaky_ok else "FAIL"), f"FLAKY: failed once ({first_reason[:200]}), then passed on the filmed retry"
+    return "FAIL", f"failed twice; first: {first_reason[:200]}; filmed retry: {reason[:200]}"
 
 
 def overlap_order(order, start):
@@ -2300,7 +2381,8 @@ def run_all(r, a):
         open(f"{r.ev}/setup-reason.txt", "w").write(r.setup_reason + "\n")
         r.note(f"SETUP FAILED (exit 2): {r.setup_reason}")
         return 2
-    r.note(f"DONE {len(r.results) - len(fails)} PASS, {len(fails)} FAIL, flows {total:.0f} s")
+    flaky = [str(x[0]) for x in r.results if x[3].startswith("FLAKY")]
+    r.note(f"DONE {len(r.results) - len(fails)} PASS, {len(fails)} FAIL, flows {total:.0f} s" + (f", FLAKY {','.join(flaky)}" if flaky else ""))
     return 1 if fails or not r.results else 0
 
 

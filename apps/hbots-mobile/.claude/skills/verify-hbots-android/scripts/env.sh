@@ -29,7 +29,12 @@ done
 mkdir -p "$LOGS" "$S/tmp" "$S/evidence"
 VERIFY_ADB_PORT=${VERIFY_ADB_PORT:-5171}
 VERIFY_EMU_PORT=${VERIFY_EMU_PORT:-5672}
-VERIFY_AVD=${VERIFY_AVD:-FindX9Pro-QA}
+# This skill's own AVD (Android 17, quick boot on), made by avd.sh. FindX9Pro-QA, used until Dec 2026, has
+# fastboot.forceColdBoot=yes, which makes the emulator ignore -snapshot.
+VERIFY_AVD=${VERIFY_AVD:-hbots-verify-17}
+# How many emulators may run on this machine at once, everyone's together (heat and memory).
+VERIFY_MAX_EMULATORS=${VERIFY_MAX_EMULATORS:-2}
+running_emulators() { ps -eo args= | grep -c -E '^[^ ]*/qemu-system-[^ ]* .*-avd ' || true; }
 VERIFY_SERVER_PORT=${VERIFY_SERVER_PORT:-34671}
 [ "$VERIFY_SERVER_PORT" != 38472 ] || refuse "38472 is the live server port"
 VERIFY_RELEASE=${VERIFY_RELEASE:-$(tr -d '[:space:]' < /home/harout/.personal-bots/releases/current.txt 2>/dev/null)}
