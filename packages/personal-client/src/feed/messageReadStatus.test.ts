@@ -17,6 +17,7 @@ import {
   USER_MESSAGE_DELIVERED_KIND,
 } from "./messageReadStatus.ts";
 
+// oxlint-disable-next-line effecttsgo/global-date -- fixed test times as plain ISO strings
 const at = (seconds: number) => new Date(Date.UTC(2026, 8, 27, 10, 0, seconds)).toISOString();
 
 function message(
@@ -122,6 +123,20 @@ describe("deriveLatestMessageReadStatus", () => {
       messageId: "m2",
       status: "read",
     });
+  });
+
+  it("keeps Queued on a message the server holds after Stop, when nothing runs", () => {
+    const input = {
+      items: [message("u1", "user", 5)],
+      activities: [],
+      busy: false,
+      latestTurn: null,
+    };
+    expect(deriveLatestMessageReadStatus({ ...input, pausedMessageIds: new Set(["u1"]) })).toEqual({
+      messageId: "u1",
+      status: "queued",
+    });
+    expect(deriveLatestMessageReadStatus({ ...input, pausedMessageIds: null })).toBeNull();
   });
 
   it("reads the queue choice back after a reload, from the message alone", () => {

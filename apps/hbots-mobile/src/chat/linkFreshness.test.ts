@@ -93,6 +93,7 @@ describe("headerForFreshness", () => {
     modelLabel: "Opus 5.6 · H",
     thinking: true,
     workingInBackground: false,
+    queuePaused: false,
     liveLine: "Running a command",
   };
   const copy = {
@@ -100,7 +101,13 @@ describe("headerForFreshness", () => {
     nowMs: Date.UTC(2026, 11, 26, 18, 0),
     timeZone: "Europe/Kyiv",
   };
-  const quiet = { state: "idle", thinking: false, workingInBackground: false, liveLine: null };
+  const quiet = {
+    state: "idle",
+    thinking: false,
+    workingInBackground: false,
+    queuePaused: false,
+    liveLine: null,
+  };
 
   it("leaves a live header alone", () => {
     expect(headerForFreshness(working, "live", copy)).toBe(working);
@@ -116,6 +123,11 @@ describe("headerForFreshness", () => {
     });
     const background = { ...working, state: "idle", workingInBackground: true } as const;
     expect(headerForFreshness(background, "offline", copy)).toMatchObject(quiet);
+    const paused = { ...working, state: "idle", queuePaused: true, stateLabel: "Paused" } as const;
+    expect(headerForFreshness(paused, "offline", copy)).toMatchObject({
+      ...quiet,
+      stateLabel: "Offline",
+    });
   });
 
   it("says saved copy when nobody noted the time", () => {

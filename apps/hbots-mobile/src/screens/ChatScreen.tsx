@@ -42,6 +42,7 @@ import {
 } from "@hbots/personal-client/composer/outbox";
 import { hidesBotPreviews } from "@hbots/personal-client/conversation/previewPrivacy";
 import { deriveHelperStatus } from "@hbots/personal-client/conversation/helperStatus";
+import { pausedQueueMessageIds } from "@hbots/personal-client/conversation/pausedQueue";
 import { markChatOpen } from "@hbots/personal-client/bots/unreadChats";
 import {
   IDLE_RUN_WORK,
@@ -106,6 +107,7 @@ import { textHitAt } from "../chat/textSelectNative";
 import type { MessageListHandle } from "../chat/MessageList";
 import { useChatCards } from "../chat/useChatCards";
 import { ChatStatusText } from "../chat/ChatStatusText";
+import { PausedQueueBar } from "../chat/PausedQueueBar";
 import { HelperStatusChip, HelperStatusSheet } from "../chat/HelperStatusChip";
 import { useOpenSettled } from "../shell/useOpenSettled";
 import { useNativeBackTarget } from "../shell/useNativeBack";
@@ -263,6 +265,9 @@ export function ChatScreen({
   const interrupt = native.client.useAtomCommand(chat.thread.interruptTurn, {
     reportFailure: false,
   });
+  const resumeQueue = native.client.useAtomCommand(chat.thread.resumeThreadQueue, {
+    reportFailure: false,
+  });
   const loadEarlierCommand = native.client.useAtomCommand(chat.thread.loadEarlierHistory, {
     reportFailure: false,
   });
@@ -396,6 +401,10 @@ export function ChatScreen({
     return active?.capabilities?.turns?.supportsActiveSteering;
   }, [view.projection?.providerSessions]);
   const supportsActiveSteering = negotiatedSteering ?? driverSupportsActiveSteering(activeDriver);
+  const pausedMessageIds = useMemo(
+    () => (view.projection === null ? null : pausedQueueMessageIds(view.projection)),
+    [view.projection],
+  );
   const latestMessageStatus = useMemo(
     () =>
       thread === null
@@ -406,8 +415,9 @@ export function ChatScreen({
             busy: thread.session?.status === "running" || thread.session?.status === "starting",
             latestTurn: thread.latestTurn,
             supportsActiveSteering,
+            pausedMessageIds,
           }),
-    [cards.items, supportsActiveSteering, thread],
+    [cards.items, pausedMessageIds, supportsActiveSteering, thread],
   );
   // A send the transcript now shows arrived: drop its failed bubble and saved copy.
   const arrivedIds = useMemo(
@@ -477,6 +487,7 @@ export function ChatScreen({
     nowMs: now,
     fallbackBotName: cachedBot?.name ?? null,
     workingInBackground: cards.workingInBackground,
+    queuePaused: pausedMessageIds !== null,
     liveStatus,
   });
   const header = headerForFreshness(liveHeader, freshness, {
@@ -999,7 +1010,13 @@ export function ChatScreen({
           <View
             style={[
               styles.stateDot,
-              stateDotStyle(header.workingInBackground ? "working" : header.state),
+              stateDotStyle(
+                header.workingInBackground
+                  ? "working"
+                  : header.queuePaused
+                    ? "waiting"
+                    : header.state,
+              ),
             ]}
           />
           <ChatStatusText
@@ -1222,6 +1239,20 @@ export function ChatScreen({
                   onLayout={(event) => setComposerHeight(event.nativeEvent.layout.height)}
                 >
                   <LiveVoiceCallCard threadId={threadId} />
+                  {live && pausedMessageIds !== null ? (
+                    <PausedQueueBar
+                      count={pausedMessageIds.size}
+                      onResume={async () => {
+                        const result = await resumeQueue({
+                          environmentId,
+                          input: { threadId: ThreadId.make(threadId) },
+                        });
+                        setActionError(
+                          failureText(result, "Couldn't resume the waiting messages."),
+                        );
+                      }}
+                    />
+                  ) : null}
                   <Composer
                     native={native}
                     chat={chat}
