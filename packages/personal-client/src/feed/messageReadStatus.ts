@@ -47,6 +47,8 @@ export function deriveLatestMessageReadStatus(input: {
   readonly busy: boolean;
   readonly latestTurn: OrchestrationLatestTurn | null;
   readonly supportsActiveSteering?: boolean;
+  /** Messages the server holds until the queue is resumed (`pausedQueueMessageIds`). */
+  readonly pausedMessageIds?: ReadonlySet<string> | null;
 }): LatestMessageReadStatus | null {
   let latest: Extract<ConversationItem, { kind: "message" }>["message"] | null = null;
   for (let index = input.items.length - 1; index >= 0; index -= 1) {
@@ -65,6 +67,8 @@ export function deriveLatestMessageReadStatus(input: {
       return { messageId, status: "read" };
     }
   }
+
+  if (input.pausedMessageIds?.has(messageId) === true) return { messageId, status: "queued" };
 
   const turn = input.latestTurn;
   const sentMidTurn =

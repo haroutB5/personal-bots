@@ -18,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import { toChatThread } from "./chatThread.ts";
+import { deriveConversationState, isTurnThinking } from "./conversationModel.ts";
 
 const environmentId = EnvironmentId.make("env-1");
 const threadId = ThreadId.make("thread-1");
@@ -339,6 +340,44 @@ describe("toChatThread", () => {
       activeTurnId: null,
       lastError: "The last turn failed.",
       updatedAt: "2026-06-20T00:00:02.000Z",
+    });
+  });
+
+  describe("a queue the server holds after Stop", () => {
+    const queued = (id: string, ordinal: number, queueHeld: boolean): OrchestrationV2Run => ({
+      ...run(id, "queued", ordinal),
+      startedAt: null,
+      completedAt: null,
+      queueHeld,
+    });
+    const stopped = run("run-1", "interrupted", 1);
+
+    it("shows the stopped turn, not a starting one", () => {
+      const chat = toChatThread(
+        environmentId,
+        projection({ runs: [stopped, queued("run-2", 2, true), queued("run-3", 3, true)] }),
+      );
+      expect(chat.session?.status).toBe("interrupted");
+      expect(chat.latestTurn).toMatchObject({ turnId: "run-1", state: "interrupted" });
+      expect(isTurnThinking(chat)).toBe(false);
+      expect(
+        deriveConversationState({ ...chat, pendingApprovals: [], pendingUserInputs: [] }),
+      ).toBe("idle");
+    });
+
+    it("has no turn when the chat's only message is held", () => {
+      const chat = toChatThread(environmentId, projection({ runs: [queued("run-1", 1, true)] }));
+      expect(chat.session).toBeNull();
+      expect(chat.latestTurn).toBeNull();
+    });
+
+    it("still thinks while a released message waits to start", () => {
+      const chat = toChatThread(
+        environmentId,
+        projection({ runs: [stopped, queued("run-2", 2, false)] }),
+      );
+      expect(chat.session?.status).toBe("starting");
+      expect(isTurnThinking(chat)).toBe(true);
     });
   });
 

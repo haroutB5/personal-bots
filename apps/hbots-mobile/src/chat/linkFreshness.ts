@@ -76,6 +76,7 @@ export function headerForFreshness(
     state: "idle",
     thinking: false,
     workingInBackground: false,
+    queuePaused: false,
     liveLine: null,
   } as const;
   if (freshness === "updating") return { ...quiet, stateLabel: "Updating…", modelLabel: null };

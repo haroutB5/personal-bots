@@ -66,6 +66,30 @@ describe("chatHeaderModel", () => {
     expect(backgroundHeader(null, null, false).stateLabel).toBe("Idle");
   });
 
+  it("says Paused over an idle chat whose queue is held, and nothing over a live turn", () => {
+    const pausedHeader = (latestTurn: unknown) =>
+      chatHeaderModel({
+        bot: null,
+        shell: null,
+        title: "Paused",
+        session: null,
+        latestTurn: latestTurn as never,
+        activities: [],
+        providers: [],
+        contextUsage: null,
+        nowMs: Date.parse("2026-12-26T12:00:00.000Z"),
+        queuePaused: true,
+      });
+    expect(pausedHeader({ turnId: "run-1", state: "interrupted" })).toMatchObject({
+      stateLabel: "Paused",
+      queuePaused: true,
+      liveLine: null,
+    });
+    expect(
+      pausedHeader({ turnId: "run-1", state: "running", assistantMessageId: null }),
+    ).toMatchObject({ stateLabel: "Thinking", queuePaused: false });
+  });
+
   it("says Working in background for a direct chat whose shell has backgroundLiveness=working", () => {
     const directHeader = (backgroundLiveness: "working" | "monitoring" | null) =>
       chatHeaderModel({

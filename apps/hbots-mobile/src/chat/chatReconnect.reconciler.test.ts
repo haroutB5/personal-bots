@@ -174,6 +174,7 @@ const WORKING = {
   modelLabel: "Opus 5.6 · H",
   thinking: false,
   workingInBackground: false,
+  queuePaused: false,
   liveLine: "Running a command",
 } as const;
 

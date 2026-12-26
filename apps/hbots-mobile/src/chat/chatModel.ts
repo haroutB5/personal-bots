@@ -31,6 +31,7 @@ import {
 } from "@hbots/personal-client/conversation/conversationModel";
 import { formatContextWindowTokens } from "@hbots/personal-client/conversation/contextWindowTokens";
 import { WORKING_IN_BACKGROUND_LABEL } from "@hbots/personal-client/conversation/delegationModel";
+import { PAUSED_LABEL } from "@hbots/personal-client/conversation/pausedQueue";
 
 export interface ChatBotRecord {
   readonly bot: PersonalBot;
@@ -50,6 +51,8 @@ export interface ChatHeaderModel {
   readonly thinking: boolean;
   /** No live turn, but the chat's task runs on background work: the dot stays the working colour. */
   readonly workingInBackground: boolean;
+  /** Nothing runs and the server holds the waiting messages until the owner resumes them. */
+  readonly queuePaused: boolean;
   /** What the bot is doing right now ("Running: build APK"), shown in place of the model. */
   readonly liveLine: string | null;
 }
@@ -135,6 +138,8 @@ export function chatHeaderModel(input: {
   readonly fallbackBotName?: string | null;
   /** This chat's task waits on background work (`threadIdsWaitingOnBackground`). */
   readonly workingInBackground?: boolean;
+  /** The chat's waiting messages are held (`pausedQueueMessageIds`). */
+  readonly queuePaused?: boolean;
   /** The live run's step, from `runLiveStatus` over the chat's own projection. */
   readonly liveStatus?: string | null;
 }): ChatHeaderModel {
@@ -155,6 +160,7 @@ export function chatHeaderModel(input: {
     (input.workingInBackground === true ||
       (input.shell !== null && isThreadWorkingInBackground(input.shell))) &&
     state === "idle";
+  const queuePaused = input.queuePaused === true && state === "idle" && !workingInBackground;
   const mute =
     input.bot === null ? { muted: false as const } : botMuteState(input.bot, input.nowMs);
   return {
@@ -166,16 +172,19 @@ export function chatHeaderModel(input: {
     state,
     stateLabel: workingInBackground
       ? WORKING_IN_BACKGROUND_LABEL
-      : conversationHeaderStateLabel({
-          state,
-          thinking,
-          waitingLabel: null,
-          session: input.session,
-          now: new Date(input.nowMs),
-        }),
+      : queuePaused
+        ? PAUSED_LABEL
+        : conversationHeaderStateLabel({
+            state,
+            thinking,
+            waitingLabel: null,
+            session: input.session,
+            now: new Date(input.nowMs),
+          }),
     modelLabel: input.bot === null ? null : botActiveModelShortLabel(input.bot, input.providers),
     thinking,
     workingInBackground,
+    queuePaused,
     // Only while a turn runs: an idle chat's last step is history, not news.
     liveLine: state === "idle" ? null : (input.liveStatus ?? null),
   };

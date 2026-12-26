@@ -605,6 +605,10 @@
       "types": "./src/conversation/helperStatus.ts",
       "import": "./src/conversation/helperStatus.ts"
     },
+    "./conversation/pausedQueue": {
+      "types": "./src/conversation/pausedQueue.ts",
+      "import": "./src/conversation/pausedQueue.ts"
+    },
     "./voice/liveClient": {
       "types": "./src/voice/liveClient.ts",
       "import": "./src/voice/liveClient.ts"

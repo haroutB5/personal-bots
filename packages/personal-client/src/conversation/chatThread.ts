@@ -16,6 +16,7 @@ import type {
   OrchestrationThreadActivity,
 } from "./wireTypes.ts";
 import type { OrchestrationSession } from "@t3tools/contracts";
+import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { humanizeToolName } from "./liveWork.ts";
 
 /**
@@ -220,7 +221,8 @@ export function toChatThread(
     if (MESSAGE_ITEM_TYPES.has(item.type)) continue;
     activities.push(projectTurnActivity(item));
   }
-  const latestRun = projection.runs.at(-1) ?? null;
+  // Same run as the server's shell: a message held after Stop is not a turn that is starting.
+  const latestRun = latestUnheldRun(projection.runs);
   const latestAssistant = messages.findLast((message) => message.role === "assistant") ?? null;
   const latestTurn: OrchestrationLatestTurn | null =
     latestRun === null
