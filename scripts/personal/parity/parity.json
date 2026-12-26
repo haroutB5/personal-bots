@@ -8,9 +8,9 @@
     "registry": "apps/hbots-mobile/src/parity.ts"
   },
   "totals": {
-    "items": 460,
+    "items": 461,
     "byKind": {
-      "screen": 79,
+      "screen": 80,
       "sheet": 25,
       "action": 64,
       "card": 24,
@@ -21,7 +21,7 @@
     "byStatus": {
       "done": 402,
       "planned": 0,
-      "n/a": 58,
+      "n/a": 59,
       "unassigned": 0
     },
     "userActions": 169,
@@ -368,7 +368,7 @@
       "id": "screen:routes/_chat.settings.providers.tsx#settings-providers",
       "kind": "screen",
       "title": "/settings/providers",
-      "web": "routes/_chat.settings.providers.tsx:54",
+      "web": "routes/_chat.settings.providers.tsx:53",
       "route": "/settings/providers",
       "component": "SettingsProvidersRoute",
       "layout": false,
@@ -991,6 +991,18 @@
       "web": "routes/welcome.tsx:28",
       "route": "/welcome",
       "component": "WelcomeRouteView",
+      "layout": false,
+      "scope": "developer-view",
+      "status": "n/a",
+      "reason": "Upstream T3 developer view (Settings > Developer view). Plan section 2 leaves terminal, diff, review and upstream settings out of the phone app."
+    },
+    {
+      "id": "screen:routes/wrapped.tsx#wrapped",
+      "kind": "screen",
+      "title": "/wrapped",
+      "web": "routes/wrapped.tsx:6",
+      "route": "/wrapped",
+      "component": "WrappedPage",
       "layout": false,
       "scope": "developer-view",
       "status": "n/a",
