@@ -64,6 +64,15 @@ export const ALLOWED_STRINGS: ReadonlyArray<AllowedStrings> = [
     why: "A help link in the shared connect error helper. The phone never renders it.",
   },
   {
+    id: "shared-update-help-links",
+    ruleId: "eas-owner",
+    strings: [
+      "https://github.com/pingdotgg/t3code/blob/main/docs/user/updating.md",
+      '"/pingdotgg/t3code/blob/main/docs/"',
+    ],
+    why: "Upstream 6805: the server-update help link and the prefix that recognises it. The phone never calls either.",
+  },
+  {
     id: "shared-hosted-app-url",
     ruleId: "upstream-host",
     strings: ["https://app.t3.codes"],

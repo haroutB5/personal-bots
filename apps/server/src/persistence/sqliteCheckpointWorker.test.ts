@@ -178,8 +178,7 @@ const mountDevice = (filename: string): { major: number; minor: number } => {
       String.fromCharCode(Number.parseInt(oct, 8)),
     );
     if (real !== mountPath && !real.startsWith(`${mountPath}/`)) continue;
-    // A later line on the same path is mounted over the earlier one.
-    if (best === undefined || mountPath.length >= best.path.length) {
+    if (best === undefined || mountPath.length > best.path.length) {
       best = { path: mountPath, major: major!, minor: minor! };
     }
   }

@@ -29,6 +29,8 @@ const ALLOWED_BUNDLE_TEXT = [
   'description: "Checked-in project configuration for T3 Code (t3.json). See https://t3.codes for documentation."',
   "const link = `t3code://pair?${new URLSearchParams([[n, e]])}`;",
   'const help = "https://github.com/pingdotgg/t3code/blob/main/docs/user/t3-connect-troubleshooting.md#x";',
+  "const update = `https://github.com/pingdotgg/t3code/blob/main/docs/user/updating.md#${s}`;",
+  'const prefix = "/pingdotgg/t3code/blob/main/docs/";',
   'const hosted = "https://app.t3.codes";',
 ].join("\n");
 
@@ -37,8 +39,8 @@ describe("bundle scan rules", () => {
     expect(scanBundle(`ok\n${text}\nok`).map((finding) => finding.ruleId)).toContain(ruleId);
   });
 
-  it("passes with only the five allowed strings", () => {
-    expect(ALLOWED_STRINGS).toHaveLength(5);
+  it("passes with only the six allowed entries", () => {
+    expect(ALLOWED_STRINGS).toHaveLength(6);
     expect(scanBundle(ALLOWED_BUNDLE_TEXT)).toEqual([]);
   });
 
