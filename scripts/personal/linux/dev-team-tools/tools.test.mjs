@@ -301,7 +301,7 @@ else console.log('Tests 3 passed (3)');`);
  // The waterfall: printed, and kept in the evidence with every planned gate.
  assert.match(together.stdout,/^gate timing: \d+ s wall, \d+ s if serial; budget \d+ of \d+ cores/m);
  assert.match(together.stdout,/^  server-tests +whole +start +\d+ s +\d+ s +2 jobs PASS/m);
- assert.equal(together.evidence.timing.rows.length,10);
+ assert.equal(together.evidence.timing.rows.length,11,"ten gates and the pre-gate");
  assert.equal(together.evidence.gates.find(g=>g.id==='server-tests').timing.jobs.length,2);
  const serial=once({GATE_CPU_BUDGET:'1'});
  const sorted=serial.rows.map(([,at])=>at).sort((a,b)=>a-b);
@@ -442,8 +442,8 @@ test('a changed test that no gate runs is printed, recorded and noted',()=>{
   git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
   fs.writeFileSync(path.join(repo,'source'),'fixture');git('add','.');git('commit','-qm','base');
   const base=git('rev-parse','HEAD');
-  fs.mkdirSync(path.join(repo,'packages/shared/src'),{recursive:true});
-  fs.writeFileSync(path.join(repo,'packages/shared/src/Orphan.test.ts'),'export {};\n');
+  fs.mkdirSync(path.join(repo,'packages/tailscale/src'),{recursive:true});
+  fs.writeFileSync(path.join(repo,'packages/tailscale/src/Orphan.test.ts'),'export {};\n');
   git('add','-A');git('commit','-qm','a test no gate runs');
   const sha=git('rev-parse','HEAD'),release=sha.slice(0,12),dir=path.join(releases,release);
   fs.mkdirSync(path.join(dir,'dist'),{recursive:true});fs.writeFileSync(path.join(dir,'dist/bin.mjs'),'fixture artifact');
@@ -458,14 +458,14 @@ else console.log('Tests 3 passed (3)');`);
   const args=['--version','1.2.3','--release',release,'--repo-root',repo,'--releases-dir',releases,'--gates-json',defFile];
   const dry=node('gate-evidence.mjs',[...args,'--dry-run'],{env:{...process.env,HBOTS_HEAVY_JOB_HELD:''}});
   assert.equal(dry.status,0,dry.stdout+dry.stderr);
-  assert.match(dry.stdout,/^not run by any gate: packages\/shared\/src\/Orphan\.test\.ts$/m);
+  assert.match(dry.stdout,/^not run by any gate: packages\/tailscale\/src\/Orphan\.test\.ts$/m);
   const r=node('gate-evidence.mjs',args,{env:jobEnv(lockBase())});
   assert.equal(r.status,0,r.stdout+r.stderr);
-  assert.match(r.stdout,/^not run by any gate: packages\/shared\/src\/Orphan\.test\.ts$/m);
+  assert.match(r.stdout,/^not run by any gate: packages\/tailscale\/src\/Orphan\.test\.ts$/m);
   const evidence=JSON.parse(fs.readFileSync(path.join(dir,'gate-evidence.json'),'utf8'));
-  assert.deepEqual(evidence.gateScope.notRun,['packages/shared/src/Orphan.test.ts']);
+  assert.deepEqual(evidence.gateScope.notRun,['packages/tailscale/src/Orphan.test.ts']);
   const notes=fs.readFileSync(path.join(repo,'docs/releases',fs.readdirSync(path.join(repo,'docs/releases'))[0]),'utf8');
-  assert.match(notes,/^- not run by any gate: packages\/shared\/src\/Orphan\.test\.ts$/m);
+  assert.match(notes,/^- not run by any gate: packages\/tailscale\/src\/Orphan\.test\.ts$/m);
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });
 test('a change that edits a gate command in its own gates file runs the base command and the edit is reported',()=>{
@@ -618,7 +618,7 @@ test('a dry run prints each gate with the table reason and runs nothing',()=>{
   assert.match(r.stdout,/dry run: 0 of 9 gates would run/);
   r=dry(server);
   assert.equal(r.status,0,r.stdout+r.stderr);
-  assert.match(r.stdout,/^server-tests: SELECTED \[5\] \(server-tests inputs changed: apps\/server\/src\/index\.ts; selected 5 test files\)$/m);
+  assert.match(r.stdout,/^server-tests: SELECTED \[6\] \(server-tests inputs changed: apps\/server\/src\/index\.ts; selected 6 test files\)$/m);
   assert.match(r.stdout,/^server-tsc: WHOLE \(server-tsc inputs changed: apps\/server\/src\/index\.ts\)$/m);
   assert.match(r.stdout,/^e2e: SELECTED \[12\] /m);
   assert.match(r.stdout,/^hbots-mobile-kotlin: SKIP /m);

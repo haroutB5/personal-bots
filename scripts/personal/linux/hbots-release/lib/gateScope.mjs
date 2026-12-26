@@ -424,6 +424,7 @@ const RELEASE_TOOL_GROUPS = [
     prefix: "scripts/personal/linux/dev-team-tools/",
     tests: [
       "scripts/personal/linux/dev-team-tools/tools.test.mjs",
+      "scripts/personal/linux/dev-team-tools/gate-runner.test.mjs",
       "scripts/personal/linux/dev-team-tools/linux-ports.test.mjs",
     ],
   },
@@ -432,6 +433,7 @@ const RELEASE_TOOL_GROUPS = [
     tests: [
       "scripts/personal/linux/hbots-release/tests",
       "scripts/personal/linux/dev-team-tools/tools.test.mjs",
+      "scripts/personal/linux/dev-team-tools/gate-runner.test.mjs",
       "scripts/personal/linux/dev-team-tools/linux-ports.test.mjs",
     ],
   },
