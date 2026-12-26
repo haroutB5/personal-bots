@@ -133,6 +133,7 @@ const operationOf = (
       return { type: "session.revert.commit", input };
     }
     if (method === "DELETE" && rest === "/revert") return { type: "session.revert.clear", input };
+    if (method === "GET" && rest === "/inbox") return { type: "session.inbox.list", input };
     const inbox = /^\/inbox\/([^/]+)$/.exec(rest);
     if (method === "DELETE" && inbox !== null) {
       const inboxID = decodeURIComponent(inbox[1] ?? "");
@@ -283,18 +284,25 @@ export const replayServer = (
             Effect.succeed(false)
           : Effect.sync(() => options.alive?.current ?? true),
       environment: {},
-      ...(options?.external ? {} : { processExit: options?.processExit ?? Effect.never }),
+    };
+    const lent = () => {
+      const exits = controller.exits;
+      const exited = Effect.suspend(() => (controller.exits > exits ? Effect.void : Effect.never));
+      return {
+        ...connection,
+        ...(options?.external ? {} : { processExit: options?.processExit ?? exited }),
+      };
     };
     const borrowers = options?.borrowers;
     const connections = options?.connections;
-    const lend = <A, E, R>(use: (lent: typeof connection) => Effect.Effect<A, E, R>) =>
+    const lend = <A, E, R>(use: (connection: ReturnType<typeof lent>) => Effect.Effect<A, E, R>) =>
       connections === undefined
-        ? use(connection)
+        ? Effect.suspend(() => use(lent()))
         : Effect.acquireUseRelease(
             Effect.sync(() => {
               connections.opened += 1;
             }),
-            () => use(connection),
+            () => use(lent()),
             () =>
               Effect.sync(() => {
                 connections.closed += 1;

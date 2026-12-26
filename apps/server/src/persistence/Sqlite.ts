@@ -29,7 +29,7 @@ import {
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
-const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
+export const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
 
 /** FULL fsyncs every commit on the main thread, so a busy disk blocks it; NORMAL fsyncs at checkpoints and a power cut can lose only post-checkpoint commits. `T3CODE_SQLITE_SYNCHRONOUS=full` restores FULL. */
 export const sqliteSynchronousFromEnv = (value: string | undefined): "NORMAL" | "FULL" => {

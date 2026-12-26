@@ -37,6 +37,8 @@ export interface OpenCode2Connection extends OpenCode2Client.OpenCode2Api {
   readonly environment: NodeJS.ProcessEnv;
   /** Only owned processes have an authoritative lifetime signal. */
   readonly processExit?: Effect.Effect<void>;
+  /** Ends an owned process once its borrowers let go, and lends it to no one else. */
+  readonly retire?: Effect.Effect<void>;
 }
 
 export interface OpenCode2BotEnvironment {
@@ -286,6 +288,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
         Effect.map((connection) => ({
           ...connection,
           processExit: server.exitCode.pipe(Effect.asVoid),
+          retire: botOwner.retire(server),
         })),
         Effect.flatMap(use),
       ),
@@ -299,6 +302,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
               ...latest,
               alive: server.isRunning,
               processExit: server.exitCode.pipe(Effect.asVoid),
+              retire: owner.retire(server),
             })
           : Effect.die(new Error("OpenCode 2 server was lent before verification.")),
       );

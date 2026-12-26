@@ -3,6 +3,7 @@
   "compilerOptions": { "composite": false, "incremental": true },
   "include": [
     "src/**/*.d.ts",
+    "src/components/wrapped/mobileWrappedEntry.tsx",
     "src/**/*.test.ts",
     "src/**/*.test.tsx",
     "test/browserSetup.ts",

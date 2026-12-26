@@ -64,6 +64,7 @@ describe("extraMcpServers provider adapter wiring", () => {
       mcpSession: session,
       backgroundCompaction: false,
       lateBackgroundCompaction: false,
+      mcpToolRefresh: false,
     });
     expect(params.config["mcp_servers.t3-code"]).toBeDefined();
     expect(params.config["mcp_servers.ext-executor"]).toEqual({

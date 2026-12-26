@@ -172,6 +172,27 @@ export interface T3AcpInstructionState {
   readonly personalBot?: boolean;
 }
 
+export function t3AcpInstructions(state: T3AcpInstructionState): string {
+  return [
+    state.interactionMode === "plan"
+      ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
+      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
+    ...(state.hasT3Mcp
+      ? [
+          ...(state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
+          ...(state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
+          t3OrchestrationInstructionsFor(state.personalBot === true).trim(),
+          ...(state.toolExposure === "deferred-proxy"
+            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
+            : []),
+          state.personalBot === true
+            ? T3_CODE_ACP_PERSONAL_MCP_FALLBACK_INSTRUCTIONS
+            : T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+        ]
+      : []),
+  ].join("\n\n");
+}
+
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
 export function t3AcpPromptWithInstructions(input: {
   readonly prompt: string;
@@ -188,25 +209,7 @@ export function t3AcpPromptWithInstructions(input: {
   ) {
     return input.prompt;
   }
-  const instructions = [
-    input.state.interactionMode === "plan"
-      ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
-      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
-    ...(input.state.hasT3Mcp
-      ? [
-          ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
-          ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          t3OrchestrationInstructionsFor(input.state.personalBot === true).trim(),
-          ...(input.state.toolExposure === "deferred-proxy"
-            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
-            : []),
-          input.state.personalBot === true
-            ? T3_CODE_ACP_PERSONAL_MCP_FALLBACK_INSTRUCTIONS
-            : T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
-        ]
-      : []),
-  ];
-  return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  return `<t3_code_instructions>\n${t3AcpInstructions(input.state)}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
 const T3_PROMPT_START = /^<t3_code(?:_orchestration)?_instructions>/;

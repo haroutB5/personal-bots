@@ -183,6 +183,7 @@ const PROVIDER_LABELS: Readonly<Record<UsageProviderKind, string>> = {
   grok: "Grok",
   antigravity: "Antigravity",
   deepseek: "DeepSeek",
+  githubCopilot: "GitHub Copilot",
   muse: "Muse",
   pi: "Pi",
 };
@@ -200,6 +201,7 @@ const SHORT_PROVIDER_LABELS: Readonly<Record<UsageProviderKind, string>> = {
   grok: "Grok",
   antigravity: "Antigravity",
   deepseek: "DeepSeek",
+  githubCopilot: "GitHub Copilot",
   muse: "Muse",
   pi: "Pi",
 };

@@ -294,7 +294,11 @@ export const ProviderEvents = {
 
   turnInterrupted: (
     threadId: ThreadId,
-    options: { readonly promptDropped?: true; readonly reason?: string } = {},
+    options: {
+      readonly promptDropped?: true;
+      readonly reason?: string;
+      readonly childTurnsContinue?: true;
+    } = {},
   ) =>
     builder(
       threadId,

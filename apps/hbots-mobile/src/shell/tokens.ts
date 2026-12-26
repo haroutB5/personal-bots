@@ -38,6 +38,7 @@ const PROVIDER_HEX: Record<UsageProviderKind, string> = {
   antigravity: "#3987e5",
   codex: "#008300",
   deepseek: "#4d6bfe",
+  githubCopilot: "#8c8c88",
   cursor: "#8c8c88",
   grok: "#8c8c88",
   muse: "#8c8c88",

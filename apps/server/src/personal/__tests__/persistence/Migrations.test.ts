@@ -48,8 +48,8 @@ describe("runMigrations", () => {
 
       yield* runMigrations();
 
-      const indexes = yield* sql<{ readonly name: string }>`
-        SELECT name FROM sqlite_master
+      const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
+        SELECT name, sql FROM sqlite_master
         WHERE type = 'index' AND tbl_name = 'orchestration_events' AND sql IS NOT NULL
       `;
       const indexNames = indexes.map((row) => row.name);
@@ -62,6 +62,12 @@ describe("runMigrations", () => {
       ]) {
         assert.include(indexNames, kept);
       }
+      // Upstream 185 makes this one partial and drops stream_sequence, which the fork keeps for
+      // rollbacks to 1.68.18 (rollback16818Reads.test.ts runs that release's reads).
+      assert.include(
+        indexes.find((row) => row.name === "idx_orch_events_command_id")?.sql,
+        "WHERE command_id IS NOT NULL",
+      );
       const events = yield* sql<{ readonly correlation_id: string | null }>`
         SELECT correlation_id FROM orchestration_events WHERE event_id = 'event-1'
       `;

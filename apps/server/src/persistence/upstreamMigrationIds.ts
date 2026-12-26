@@ -140,6 +140,10 @@ export const UPSTREAM_MIGRATION_IDS: Readonly<Record<string, number>> = {
   "179_ContextHandoffWindowIndex": 255,
   "180_ScopedMessageSearchThreadTriggers": 256,
   "181_RefreshEscapeSearchText": 257,
+  "182_WorkflowStepMessage": 258,
+  "183_DeletedThreadCleanupClaims": 259,
+  "184_LatestAuthoredMessageIndex": 260,
+  "185_FewerEventIndexWrites": 261,
 };
 
 /**

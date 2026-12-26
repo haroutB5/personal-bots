@@ -830,6 +830,22 @@ const migrationEntries = [
   ],
   // Upstream 181_RefreshEscapeSearchText, renumbered (see upstreamMigrationIds.ts).
   [257, "RefreshEscapeSearchText", () => import("./Migrations/181_RefreshEscapeSearchText.ts")],
+  // Upstream 182_WorkflowStepMessage, renumbered (see upstreamMigrationIds.ts).
+  [258, "WorkflowStepMessage", () => import("./Migrations/182_WorkflowStepMessage.ts")],
+  // Upstream 183_DeletedThreadCleanupClaims, renumbered (see upstreamMigrationIds.ts).
+  [
+    259,
+    "DeletedThreadCleanupClaims",
+    () => import("./Migrations/183_DeletedThreadCleanupClaims.ts"),
+  ],
+  // Upstream 184_LatestAuthoredMessageIndex, renumbered (see upstreamMigrationIds.ts).
+  [
+    260,
+    "LatestAuthoredMessageIndex",
+    () => import("./Migrations/184_LatestAuthoredMessageIndex.ts"),
+  ],
+  // Upstream 185_FewerEventIndexWrites, renumbered (see upstreamMigrationIds.ts).
+  [261, "FewerEventIndexWrites", () => import("./Migrations/185_FewerEventIndexWrites.ts")],
   // Ids are contiguous. The migrator runs only ids above the latest applied
   // one, so every new migration (ours or upstream's) takes the next free id;
   // never deploy a gap. Upstream migrations keep their file name and are
@@ -840,10 +856,10 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
 // hbots ids: upstream's list (60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99,
-// 130, 133, 134, 139, 149, 153, 161, 163, 165, 168, 181) mapped through UPSTREAM_MIGRATION_IDS.
+// 130, 133, 134, 139, 149, 153, 161, 163, 165, 168, 181, 184, 185) mapped through UPSTREAM_MIGRATION_IDS.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   120, 122, 123, 125, 127, 128, 131, 132, 149, 150, 153, 154, 156, 167, 171, 174, 175, 178, 208,
-  210, 215, 225, 229, 237, 239, 241, 244, 257,
+  210, 215, 225, 229, 237, 239, 241, 244, 257, 260, 261,
 ]);
 
 // The newest migration that can outlast the fixed 30-minute deadline of older service launchers on
@@ -1054,7 +1070,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
   yield* Effect.gen(function* () {
     const prefetch =
-      latestRecordedId > 0 && pending.some(([id]) => id === 215 || id === 225 || id === 229) // upstream 139, 149, 153
+      latestRecordedId > 0 &&
+      pending.some(([id]) => id === 215 || id === 225 || id === 229 || id === 261) // upstream 139, 149, 153, 185
         ? yield* migrationPrefetch()
         : undefined;
     for (const [index, [id, name]] of pending.entries()) {

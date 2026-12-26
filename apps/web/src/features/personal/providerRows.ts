@@ -6,8 +6,6 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 
-import { isProviderSettingsUpdateCandidate } from "~/components/ProviderUpdateLaunchNotification.logic";
-
 import { resolveBotProvider } from "./botSummaries";
 import { formatRetryTime } from "./conversationModel";
 import { formatBalanceAmount, USAGE_CARD_DRIVERS } from "./usagePresentation";
@@ -214,6 +212,17 @@ export interface ProviderRowInput {
   readonly bots: ReadonlyArray<PersonalBot>;
   readonly install: ProviderInstallState | null;
   readonly now: Date;
+}
+
+/** Whether Settings can run the update itself, in one click. */
+function isProviderSettingsUpdateCandidate(provider: ServerProvider): boolean {
+  return (
+    provider.enabled &&
+    provider.compatibilityAdvisory?.latestVersionStatus !== "broken" &&
+    provider.compatibilityAdvisory?.latestVersionStatus !== "unsupported" &&
+    provider.versionAdvisory?.status === "behind_latest" &&
+    provider.versionAdvisory.canUpdate === true
+  );
 }
 
 /** One provider's row. Pure: everything comes from the snapshot, the bots and the install stream. */

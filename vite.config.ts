@@ -8,6 +8,7 @@ import {
   FORK_CONTRACTS_BARREL_PATHS,
   FORK_EFFECT_BARREL_PATHS,
 } from "./oxlint-plugin-t3code/fork-contracts-barrel-paths.ts";
+import { testWorkerLimit } from "./packages/shared/src/testing/workerLimit.ts";
 import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.json" with { type: "json" };
 
 const TEST_EXCLUDE = [
@@ -415,6 +416,7 @@ const config = defineConfig({
     },
   },
   test: {
+    ...testWorkerLimit(),
     environment: "node",
     // Fixture subprocesses must not inherit the outer task runner’s cache policy.
     env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "", T3_CACHED_TEST_INCLUDE: "" },
