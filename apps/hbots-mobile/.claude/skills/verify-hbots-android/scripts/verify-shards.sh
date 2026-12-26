@@ -6,8 +6,9 @@
 # Each shard is one verify.sh run with its own emulator and AVD ($VERIFY_AVD, $VERIFY_AVD-2, made when missing), adb server, throwaway server, tunnel,
 # evidence folder and heavy-job slot. shard-plan.mjs shares out the flows. Fewer shards run when other emulators are up:
 # the machine never has more than VERIFY_MAX_EMULATORS (2) in total.
-# The laptop also runs hbots, and two emulators at full speed held it at 100C: each shard gets at most VERIFY_SHARD_CPU
-# (450% of the laptop's 1200%) through heavy-job.sh, and the next one boots only when the one before it is up.
+# The laptop also runs hbots, and two emulators booting together held it at 100C: the next one boots only when the one before it is
+# up, and all of them stay off the first physical core. Not a CPU quota: that freezes an emulator for the rest of each 0.1 s in
+# which it goes over, and frozen phones drop taps (7 and 15 failed on an idle laptop, 26 Dec 2026).
 # Env: as verify.sh. VERIFY_ADB_PORT, VERIFY_EMU_PORT and VERIFY_SERVER_PORT are the first shard's; the next ones count up.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -51,7 +52,8 @@ plan=$(node "$HERE/shard-plan.mjs" plan "$SHARDS" ${ONLY:+"$ONLY"}) || fail "no 
 mapfile -t PLAN <<< "$plan"
 ALL=$(IFS=,; echo "${PLAN[*]}")
 GROUP="${HBOTS_VERIFY_EVIDENCE:-$S/evidence}/$LABEL-shards-$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -p "$GROUP"
-export HEAVY_JOB_CPU_QUOTA=${VERIFY_SHARD_CPU:-450%}
+cpus=$(node -p 'const s = require("fs").readFileSync("/sys/devices/system/cpu/cpu0/topology/thread_siblings_list", "utf8").trim().split(",").flatMap((r) => { const [a, b = a] = r.split("-").map(Number); return Array.from({ length: b - a + 1 }, (_, i) => a + i); }); Array.from({ length: Number(process.argv[1]) }, (_, i) => i).filter((c) => !s.includes(c)).join(",")' "$(nproc --all)" 2>/dev/null)
+pin=(); [[ -n "$cpus" ]] && taskset -c "$cpus" true 2>/dev/null && pin=(taskset -c "$cpus")
 for i in "${!PLAN[@]}"; do
   # 90 s at most: a first shard that waits for a slot or never boots must not hold up the second.
   for (( w = 0; i > 0 && w < 90; w++ )); do
@@ -61,7 +63,7 @@ for i in "${!PLAN[@]}"; do
   echo "verify-shards: shard $n runs flows ${PLAN[$i]}"
   env VERIFY_ENV_PARKED=1 HBOTS_VERIFY_EVIDENCE="$GROUP" VERIFY_AVD="$avd" VERIFY_ADB_PORT=$((VERIFY_ADB_PORT + i * 10)) \
     VERIFY_EMU_PORT=$((VERIFY_EMU_PORT + i * 2)) VERIFY_SERVER_PORT=$((VERIFY_SERVER_PORT + i * 10)) \
-    bash "$HERE/verify.sh" "$APK" "s$n" --only "${PLAN[$i]}" > >(tee "$GROUP/s$n.log" | sed -u "s/^/s$n | /") 2>&1 &
+    "${pin[@]}" bash "$HERE/verify.sh" "$APK" "s$n" --only "${PLAN[$i]}" > >(tee "$GROUP/s$n.log" | sed -u "s/^/s$n | /") 2>&1 &
   pids+=("$!")
 done
 codes=()
