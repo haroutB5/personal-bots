@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { readOnly } from "@t3tools/shared/nodeSqliteClient";
 import type * as SqlError from "effect/sql/SqlError";
 
 import {
@@ -583,8 +584,9 @@ export const make = Effect.gen(function* () {
   return {
     insert,
     get,
-    listByThread,
-    getTranscript,
+    // Screen reads only, so a reader. The rest decide a write and stay on the writer.
+    listByThread: (threadId, limit) => readOnly(listByThread(threadId, limit)),
+    getTranscript: (callId) => readOnly(getTranscript(callId)),
     setSummary,
     listNeedingSummary,
     recordSummaryAttempt,

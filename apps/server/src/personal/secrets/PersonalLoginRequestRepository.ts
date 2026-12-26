@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { readOnly } from "@t3tools/shared/nodeSqliteClient";
 
 export class PersonalLoginRequestRepository extends Context.Service<
   PersonalLoginRequestRepository,
@@ -28,6 +29,9 @@ export const layer = Layer.effect(
       sql.literal(`request_id AS "requestId", task_id AS "taskId", thread_id AS "threadId",
     bot_id AS "botId", origin, label, reason, tab_id AS "tabId", status,
     saved, created_at AS "createdAt", expires_at AS "expiresAt"`);
+    // On a reader, so the Logins screen does not queue behind the writer. Nothing is
+    // missed: these rows are written one committed statement at a time, under the
+    // request service's lock, before the next read can start.
     const list: PersonalLoginRequestRepository["Service"]["list"] = (threadId) =>
       (threadId === undefined
         ? sql`SELECT ${columns} FROM personal_login_requests WHERE status IN ('pending', 'filling') ORDER BY created_at`
@@ -37,6 +41,7 @@ export const layer = Layer.effect(
         Effect.mapError(
           () => new PersonalLoginsError({ message: "Could not read login requests." }),
         ),
+        readOnly,
       );
     const insert: PersonalLoginRequestRepository["Service"]["insert"] = (row) =>
       sql`

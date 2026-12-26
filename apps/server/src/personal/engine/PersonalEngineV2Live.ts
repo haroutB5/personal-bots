@@ -1091,6 +1091,7 @@ const make = Effect.gen(function* () {
           toolName: typeof row.toolName === "string" ? row.toolName : null,
         })),
       ),
+      NodeSqliteClient.readOnly,
       Effect.mapError(engineError("liveToolSteps")),
     );
   };
@@ -1154,6 +1155,7 @@ const make = Effect.gen(function* () {
           };
         }),
       ),
+      NodeSqliteClient.readOnly,
       Effect.mapError(engineError("liveReplyTexts")),
     );
   };
