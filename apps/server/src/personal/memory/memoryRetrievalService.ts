@@ -873,6 +873,9 @@ export const makeMemoryRetrieval = (
       ].map((entry) => entry.memoryId);
       const blockInput = {
         preferences: sentPreferenceEntries,
+        // State is lost on a restart or a failed send, so any full list may follow an older one.
+        replacesEarlier:
+          input.session !== undefined && (listed.length > 0 || (previous?.ids.size ?? 0) > 0),
         droppedPreferences,
         preferencesRepeat: repeat
           ? { count: previous?.ids.size ?? listed.length }

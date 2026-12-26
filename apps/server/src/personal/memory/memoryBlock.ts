@@ -104,6 +104,8 @@ const LEFT_OUT_NAMED = 8;
 export function formatMemoryBlock(input: {
   readonly preferences: ReadonlyArray<PersonalMemoryEntry>;
   readonly relevant: ReadonlyArray<PersonalMemoryEntry>;
+  /** The full list goes into a conversation that may hold an older one, which it replaces. */
+  readonly replacesEarlier?: boolean | undefined;
   /** Older preferences left out by the caps. */
   readonly droppedPreferences?: number | undefined;
   readonly preferencesRepeat?:
@@ -154,6 +156,11 @@ export function formatMemoryBlock(input: {
       }
     }
   } else {
+    if (input.replacesEarlier === true) {
+      lines.push(
+        "- This is the current list of saved preferences. One shown earlier in this chat that is not in it has been forgotten or changed and no longer applies, unless it belongs to an app or to the older preferences this block says are not listed.",
+      );
+    }
     lines.push(...input.preferences.map(memoryLine));
     if ((input.droppedPreferences ?? 0) > 0) {
       lines.push(
