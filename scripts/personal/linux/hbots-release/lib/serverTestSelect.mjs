@@ -143,6 +143,7 @@ export function gitReader(repo, sha) {
       return cache.get(file) ?? null;
     },
     prefetch,
+    immutable: true,
   };
 }
 
@@ -197,7 +198,8 @@ const IMPORT_RE =
 // the tree is near 255 characters.
 const NAMED_SOURCE_RE = /[A-Za-z0-9_$@.\-/]{1,255}\.(?:ts|tsx|mts|cts|mjs|cjs|js|jsx)\b/g;
 
-export function selectServerTests({ reader, changedPaths, detail = false }) {
+// The import graph depends on the tree only, never on the changed paths.
+function buildGraph(reader) {
   const tests = SERVER_GATE_DIRS.flatMap((dir) =>
     reader.listFiles(`${SERVER_PKG_DIR}/${dir}`),
   ).filter(isTest);
@@ -217,7 +219,12 @@ export function selectServerTests({ reader, changedPaths, detail = false }) {
     [...reader.listFiles(SERVER_PKG_DIR), ...packageFiles].filter((file) => TEXT.test(file)),
   );
   const { resolveSpec } = makeResolver(reader, packages);
+  const barrels = new Map();
   const isBarrel = (file) => {
+    if (!barrels.has(file)) barrels.set(file, readsAsBarrel(file));
+    return barrels.get(file);
+  };
+  const readsAsBarrel = (file) => {
     const source = reader.read(file)?.replace(/\/\/.*$/gm, "");
     if (!source) return false;
     return (
@@ -347,6 +354,20 @@ export function selectServerTests({ reader, changedPaths, detail = false }) {
     }
   }
   const graphModules = new Set(seen);
+  return { tests, reverse, graphModules };
+}
+
+// A reader over a tree that cannot change (one commit, or a cached checkout) sets
+// `immutable`, and its graph is built once however many plans are asked of it.
+const graphs = new WeakMap();
+function graphOf(reader) {
+  if (!reader.immutable) return buildGraph(reader);
+  if (!graphs.has(reader)) graphs.set(reader, buildGraph(reader));
+  return graphs.get(reader);
+}
+
+export function selectServerTests({ reader, changedPaths, detail = false }) {
+  const { tests, reverse, graphModules } = graphOf(reader);
 
   // Any changed file the graph reaches counts, wherever it lives: a server test can
   // import or mock a file under apps/hbots-mobile.

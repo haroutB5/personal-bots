@@ -15,6 +15,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { planChecks } from "../lib/gateScope.mjs";
 import { fsReader } from "../lib/serverTestSelect.mjs";
+import { cachedReader } from "./plannerReplay.mjs";
 
 const HERE = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 const REPO = NodePath.resolve(HERE, "../../../../..");
@@ -70,8 +71,11 @@ const PROBES = [
 
 // A whole plan runs every test, so it is recorded as "whole" and never counts as a loss.
 const WHOLE = "whole";
+// One reader for every probe: the tree does not change under the run, so it is
+// read and its import graph built once.
+const reader = cachedReader(fsReader(REPO));
 const plan = (file) =>
-  planChecks([file], { reader: fsReader(REPO) }).plans.find((entry) => entry.id === "server-tests");
+  planChecks([file], { reader }).plans.find((entry) => entry.id === "server-tests");
 const select = (file) => {
   const found = plan(file);
   return found.mode === "whole" ? WHOLE : found.args;

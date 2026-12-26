@@ -56,6 +56,7 @@ export function cachedReader(reader) {
     listFiles: memo(reader.listFiles),
     exists: memo(reader.exists),
     read: memo(reader.read),
+    immutable: true,
   };
 }
 
