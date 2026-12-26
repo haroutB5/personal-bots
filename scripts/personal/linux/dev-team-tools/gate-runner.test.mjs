@@ -68,21 +68,24 @@ function fixture(run) {
 const [,,id,args]=process.argv;fs.appendFileSync(process.env.FAKE_VP+'/ran',id+'\\n');
 if(id==='e2e')console.log(JSON.stringify({failed:0,journeys:(args||'j0,j1,j2,j3,j4').split(',').map(id=>({id,ok:true}))}));else if(/tests$/.test(id))console.log('Tests 3 passed (3)');`);
     const lane='NODE_ENV=test node ../../scripts/personal/node/server-test-lane.mjs all {args}';
-    const defs=(command=lane)=>[
-      {id:'server-tests',kind:'vitest',cwd:'apps/server',commands:[`${command} ${ALWAYS.map(n=>`src/${n}.test.ts`).join(' ')}`]},
+    const guards=ALWAYS.map(n=>`src/${n}.test.ts`).join(' ');
+    // `shards`: a whole run as the 1.68.20 gates file wrote it, the always-run files on shard 1 only.
+    const defs=(command=lane,shards=false)=>[
+      {id:'server-tests',kind:'vitest',cwd:'apps/server',commands:[`${command} ${guards}`],
+        ...(shards?{concurrent:[[`${lane.replace('{args}','--shard=1/2 {args}')} ${guards}`],[lane.replace('{args}','--shard=2/2 {args}')]]}:{})},
       ...['server-tsc','web-tests','web-tsc','personal-client','hbots-mobile','hbots-mobile-kotlin','parity','release-tools'].map(id=>({id,kind:id==='web-tests'?'vitest':id.endsWith('tsc')?'tsc':'node',cwd:'.',commands:[`node '${other}' ${id}`]})),
       {id:'e2e',kind:'e2e',cwd:'.',commands:[`node '${other}' e2e {args}`]}];
     const kernel=path.join(fake,'kernel');fs.writeFileSync(kernel,'');
     const store=path.join(root,'gate-results');
     let count=0;
-    const gate=({command,env={},behaviour={}}={})=>{
+    const gate=({command,shards,env={},behaviour={}}={})=>{
       const sha=git('rev-parse','HEAD'),release=sha.slice(0,12),dir=path.join(releases,release);
       fs.mkdirSync(path.join(dir,'dist'),{recursive:true});fs.writeFileSync(path.join(dir,'dist/bin.mjs'),'artifact');
       fs.writeFileSync(path.join(dir,'VERSION'),`version=1.2.3\nsha=${release}\ndirty=false\n`);
       const vp=path.join(root,'fake');
       for(const f of fs.readdirSync(vp))if(f!=='kernel')fs.rmSync(path.join(vp,f));
       fs.writeFileSync(path.join(vp,'behaviour.json'),JSON.stringify(behaviour));
-      const defFile=path.join(root,`gates-${++count}.json`);fs.writeFileSync(defFile,JSON.stringify(defs(command)));
+      const defFile=path.join(root,`gates-${++count}.json`);fs.writeFileSync(defFile,JSON.stringify(defs(command,shards)));
       const args=['--version','1.2.3','--release',release,'--repo-root',repo,'--releases-dir',releases];
       const full={...process.env,HEAVY_JOB_BASE:path.join(root,'heavy'),HEAVY_JOB_MEMORY_HIGH:'off',FAKE_VP:vp,GATE_KERNEL_LOG:kernel,GATE_SKIP_PREFLIGHT:'1',GATE_MEM_RESERVE_MB:'0',...env};
       // With it, a `node --test` started by the collector would skip its files.
@@ -254,6 +257,22 @@ test('a planned test file that never reports fails the gate',()=>fixture(f=>{
   const r=f.gate({behaviour:{[T('d')]:['silent']}});
   assert.equal(r.code,1,r.out);assert.match(r.out,/1 planned files never ran: src\/personal\/d\.test\.ts/);
   assert.deepEqual(r.server.unreported,[T('d')]);
+}));
+
+test('a whole server run fails when a planned file never ran, and an always-run file counts as planned',()=>fixture(f=>{
+  const GUARDS=ALWAYS.map(n=>`src/${n}.test.ts`),PLANNED=[...NAMES.map(T),...GUARDS].sort();
+  f.put('apps/server/vite.config.ts','export default {};\n');f.commit('server test config');
+  const whole=(options)=>f.gate({shards:true,...options});
+  const good=whole();
+  assert.equal(good.code,0,good.out);assert.equal(good.server.mode,'whole');assert.ok(good.server.commands.length>2);
+  assert.deepEqual(good.ran.filter(x=>x.startsWith('src/')).sort(),PLANNED);
+  assert.deepEqual([good.server.counts.plannedFiles,good.server.counts.files,good.server.unreported],[PLANNED.length,PLANNED.length,undefined]);
+  // One inside the gate folders, one that only the command names; with and without kept results.
+  for(const [file,env] of [[T('d'),{}],['src/testUtils/migrationTemplate.test.ts',{}],[T('d'),{GATE_REUSE:'off'}]]){
+    const r=whole({behaviour:{[file]:['silent']},env});
+    assert.equal(r.code,1,r.out);assert.ok(r.out.includes(`1 planned files never ran: ${file}`),r.out);
+    assert.deepEqual(r.server.unreported,[file]);assert.equal(r.evidence.ok,false);
+  }
 }));
 
 test('a gate that ran during a kernel memory error runs again, and fails if it happens again',()=>fixture(f=>{

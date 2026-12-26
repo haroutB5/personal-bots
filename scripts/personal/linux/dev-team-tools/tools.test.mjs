@@ -528,7 +528,9 @@ test('server-tests gate runs two whole shards and one selected lane',()=>{
   assert.match(lane[0],new RegExp(`--shard=${index+1}/2`));
   assert.match(lane[0],/\{args\}/,'the planner fills the folders or the selected tests');
  }
- assert.match(gate.concurrent[0][0],/Migrations\.registry\.test\.ts/,'the always-run list rides the whole first shard');
+ const [first,second]=gate.concurrent.map(lane=>lane[0].replace(/--shard=\d/,'--shard=N'));
+ assert.match(first,/Migrations\.registry\.test\.ts/,'a whole run names the always-run list');
+ assert.equal(second,first,'each shard splits its own list, so both must be the same');
  assert.equal(gate.commands?.length,1,'a selected set uses one lane');
  assert.match(gate.commands[0],/\{args\}/);
  assert.doesNotMatch(gate.commands[0],/--shard/);

@@ -11,7 +11,9 @@
       [
         "NODE_ENV=test node ../../scripts/personal/node/server-test-lane.mjs all --shard=1/2 {args} src/persistence/Migrations.registry.test.ts src/testUtils/migrationTemplate.test.ts src/provider/AgentContextBudget.test.ts src/personal/agentContextBudget.test.ts src/personal/personalContextBudget.test.ts src/personal/botInstructionCoverage.test.ts"
       ],
-      ["NODE_ENV=test node ../../scripts/personal/node/server-test-lane.mjs all --shard=2/2 {args}"]
+      [
+        "NODE_ENV=test node ../../scripts/personal/node/server-test-lane.mjs all --shard=2/2 {args} src/persistence/Migrations.registry.test.ts src/testUtils/migrationTemplate.test.ts src/provider/AgentContextBudget.test.ts src/personal/agentContextBudget.test.ts src/personal/personalContextBudget.test.ts src/personal/botInstructionCoverage.test.ts"
+      ]
     ]
   },
   {

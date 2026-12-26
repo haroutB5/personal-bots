@@ -381,10 +381,11 @@ try {
     }
     return lanes;
   };
+  // What a whole server run must cover; asked for with reuse off too, see serverFiles.
+  const reader=reuseLib&&scopeModule.gitReader(v.repo,sha);
+  reuse.allServer=reuseLib&&serverDef?reuseLib.allServerTests(reader):[];
   if(reuse.mode!=='off'){
     const serverPlan=toRun.find(p=>p.def.id==='server-tests');
-    const reader=scopeModule.gitReader(v.repo,sha);
-    reuse.allServer=reuseLib.allServerTests(reader);
     const planned=!serverPlan?[]:serverPlan.plan.mode==='selected'?serverPlan.plan.args:reuse.allServer;
     const jobs=toRun.filter(p=>p.def.id!=='server-tests').flatMap(p=>jobsOf(p).map(commands=>({key:jobKeyOf(p.def,commands),gate:p.def.id})));
     const found=reuseLib.findReusable({dir:storeDir,repo:v.repo,sha,fingerprint:reuse.fingerprint,serverTests:planned,serverCommand,jobs,reader});
@@ -602,26 +603,31 @@ try {
     }
     if(bg.state==='waiting'&&bgReady())bgStart();
   };
-  // Which server test files ran, which were taken from an earlier run, and any the plan
-  // named that vitest never reported: said aloud, so a file cannot drop out unseen.
+  // Which server test files ran and which were taken from an earlier run. A planned file that
+  // vitest never reported fails the gate, also in a whole run: its plan is every test file in the
+  // gate folders of this tree plus the always-run files the command names, so nothing in it may
+  // be missing (1.68.20 planned 752 and ran 752).
   const serverFiles=(run,g)=>{
     const read=run.jobs.map(j=>readFileResults(j.files??''));
     const ran=new Set(read.flatMap(r=>r.files.map(f=>f.file)));
-    // With files left out on purpose, a run that cannot say which ones it did proves nothing.
-    if(reuse.skipServer?.size&&!read.every(r=>r.complete)&&g.exit===0){g.exit=1;console.log('server-tests: FAIL, a run did not say which test files it finished')}
+    const reports=run.jobs.some(j=>j.commands.some(c=>withFileResults(c)));
+    // A run that cannot say which files it did proves nothing.
+    const complete=read.every(r=>r.complete);
+    if(reports&&!complete&&g.exit===0){g.exit=1;console.log('server-tests: FAIL, a run did not say which test files it finished')}
     if(!ran.size)return;
-    g.counts.files=ran.size;
+    const {def,plan}=run.p;
+    const named=[...(def.commands??[]),...(def.concurrent??[]).flat()].flatMap(c=>c.split(/\s+/)).filter(t=>GUARD_TOKEN.test(t));
+    const planned=[...new Set([...(plan.mode==='selected'?plan.args:reuse.allServer),...(reader?named.filter(f=>reader.exists(`apps/server/${f}`)):[])])];
+    g.counts.files=ran.size;g.counts.plannedFiles=planned.length;
     if(reuse.skipServer?.size){
       g.reused=[...(g.reused??[]),...[...reuse.skipServer].map(([file,held])=>({file,run:held.run,sha:held.sha}))];
       for(const held of reuse.skipServer.values())for(const k of ['passed','skipped'])g.counts[k]+=held.tests?.[k]??0;
       g.counts.reusedFiles=reuse.skipServer.size;
     }
-    const planned=run.p.plan.mode==='selected'?run.p.plan.args:reuse.allServer??[];
-    const silent=read.every(r=>r.complete)?planned.filter(f=>!ran.has(f)&&!reuse.skipServer?.has(f)):[];
+    const silent=complete?planned.filter(f=>!ran.has(f)&&!reuse.skipServer?.has(f)):[];
     if(silent.length){
       g.unreported=silent;
-      // Named one by one they must run; a whole run is the base release's own folder list.
-      if((run.p.plan.mode==='selected'||reuse.skipServer?.size)&&g.exit===0)g.exit=1;
+      if(g.exit===0)g.exit=1;
       console.log(`server-tests: ${silent.length} planned files never ran: ${silent.slice(0,5).join(', ')}`);
     }
   };
