@@ -52,7 +52,7 @@
     "kind": "vitest",
     "title": "Personal client package tests",
     "cwd": "packages/personal-client",
-    "commands": ["NODE_ENV=test vp test run", "npx tsc --noEmit"]
+    "commands": ["NODE_ENV=test vp test run --no-isolate", "npx tsc --noEmit"]
   },
   {
     "id": "hbots-mobile",
@@ -68,7 +68,7 @@
     "cwd": "apps/hbots-mobile",
     "commands": [
       "EXPO_NO_GIT_STATUS=1 npx expo prebuild --platform android --no-install",
-      "cd android && ./gradlew {args} --no-daemon --console=plain"
+      "cd android && ./gradlew {args} --build-cache --no-daemon --console=plain"
     ]
   },
   {
