@@ -40,12 +40,15 @@ Verification stamp (`verifyStamp.mjs`): each commit message carries a line that 
 
 ## What a real run does
 
+`hbots ship` (`../hbots-ship/README.md`) runs all of this for a release. The commands here are what it calls.
+
 1. Guards: pinned helpers, unit and smoke CLI, seal of dist/node_modules/tools copy/gate evidence, concurrency rule 5, release notes check, gate evidence check, migration levels from git, backup plan (reflink + disk), active release, no other waiter.
-2. Idle gate: 4 quiet looks 30 s apart from the process tree, the unit's cgroup (`cgroup.procs`, `cpu.stat`), the newest `events.*.log` and the heavy-job lock. Never reads the database. Waits up to 48 h.
+2. Idle gate. The server reports by itself in `<state dir>/server-activity.json` whether a bot turn runs or waits to run (every change, and every 10 s). When that report is fresh, comes from the running server and says idle since 15 s, 2 quiet looks 5 s apart are enough. A report that is missing, older than 25 s, from another process or contradicted by what the runner sees falls back to the outside look alone: 4 quiet looks 15 s apart. A report that says busy always waits, also when the outside looks quiet; `--ignore-server-report` is the way out if it is wrong. The outside look reads the process tree, the unit's cgroup (`cgroup.procs`, `cpu.stat`), the newest `events.*.log` and the heavy-job lock. Never reads the database. Waits up to 48 h.
 3. Takes the heavy-job gate (`omarchy-heavy.lock`) EXCLUSIVE, so no build starts until verified and both heavy-job slots wait it out, re-verifies the seal, takes a last 3 s idle look.
 4. Sets `current.txt`, writes the update-restart marker (keeps the Cloudflare tunnel), then either `systemctl --user restart hbots.service` or (big release) stop, reflink copy of the data files, start. With `--compact-db`, the stopped window also verifies the backup copy and VACUUMs the live database.
 5. Smoke with a 120 s stability window; checks A (version, listener, cgroup, sw.js, push 401, key files) run inside it; checks B (log scans, migration evidence from the startup log) after it.
 6. Any failure: binary rollback (`current.txt` back, restart, smoke on the old release), result `rolled_back` or `rollback_failed`.
+   Any restart of the new release that the runner did not ask for counts as a failure, also when systemd has already brought it back (`80-fast-recovery.conf` restarts it after 5 s). The rollback itself tolerates one.
 7. The fresh backup copy is checkpointed and integrity-checked afterwards at `nice 10 ionice -c3`, then old backups are pruned to `--backup-keep`.
 8. App sheet live line, result JSON, notice to the CTO thread (always, in a finally block).
 

@@ -54,6 +54,7 @@ hbots ops CLI
   prune      remove old releases
   sync       upstream merge or dependency update, gated and rolled back
   units      install user systemd units (Linux)
+  ship       a whole release, from its branch to the live record (Linux; ship --help)
   version    print this tool's repository and Node version
 
 Common options: --root dev|prod  --home <dir>  --json  --help
@@ -175,6 +176,12 @@ function printStatus(status, asJson) {
 }
 
 async function main() {
+  // Its own options and help. Loaded only here: the launcher folder runs this file without it.
+  if (process.argv[2] === "ship") {
+    const { cli } = await import("../linux/hbots-ship/ship.mjs");
+    await cli(process.argv.slice(3));
+    return process.exitCode;
+  }
   const { command, values } = parse(process.argv.slice(2));
   if (!command || values.help) {
     process.stdout.write(COMMANDS);

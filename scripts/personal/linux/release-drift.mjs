@@ -51,7 +51,7 @@ const REQUIRED_TOOLS = [
   "notify-release.mjs",
   "ops-common.mjs",
 ];
-const DROP_INS = {
+export const DROP_INS = {
   "hbots-runtime-path.conf": "hbots.service.d/20-runtime-path.conf",
   "hbots-no-swap.conf": "hbots.service.d/50-no-swap.conf",
   "hbots-fast-recovery.conf": "hbots.service.d/80-fast-recovery.conf",

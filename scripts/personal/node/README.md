@@ -42,6 +42,11 @@ node scripts/personal/node/hbots.mjs prune --keep 5          # dry run
 release notes do not pass; `release --version x.y.z --release <sha12> [--activate]`
 is the explicit guard-then-activate path. A rollback is exempt.
 
+`build` reuses the web client of an earlier release when nothing it is built from
+changed: every tracked file counts, except the few folders in `NOT_INPUTS`
+(`lib/webBuild.mjs`), plus the tool versions. `web-build.json` in the release says
+which build it came from; `--rebuild-web` builds it anyway.
+
 `build` only stages. `activate` (or `restart --release`) is the one switch that
 writes `releases/current.txt`, exactly like the PowerShell tools.
 
