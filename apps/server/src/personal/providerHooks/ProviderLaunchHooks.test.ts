@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { MessageId, PersonalTaskId, RunId, ThreadId } from "@t3tools/contracts";
+import { MessageId, PersonalTaskId, ProviderDriverKind, RunId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -56,7 +56,10 @@ const turnInput = (overrides: Partial<PrepareTurnInput> = {}): PrepareTurnInput 
   runId: RunId.make("run-1"),
   message: { id: MESSAGE, text: "hello", context: null },
   freshContext: false,
-  existingSession: undefined,
+  session: {
+    driver: ProviderDriverKind.make("claudeAgent"),
+    createdAt: DateTime.makeUnsafe("2026-12-16T09:00:00.000Z"),
+  },
   maxInputChars: 100_000,
   ...overrides,
 });

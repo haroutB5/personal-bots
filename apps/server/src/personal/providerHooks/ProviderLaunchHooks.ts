@@ -69,13 +69,15 @@ export interface PrepareTurnInput {
     readonly context?: OrchestrationMessageContext | null | undefined;
   };
   readonly freshContext: boolean;
-  readonly existingSession:
-    | {
-        readonly driver: ProviderDriverKind;
-        readonly providerInstanceId?: ProviderInstanceId | null | undefined;
-        readonly createdAt: DateTime.Utc;
-      }
-    | undefined;
+  /**
+   * The open session this turn is sent on, not the record from before it: what
+   * the turn gives a session (the saved rules) is remembered under this one.
+   */
+  readonly session: {
+    readonly driver: ProviderDriverKind;
+    readonly providerInstanceId?: ProviderInstanceId | null | undefined;
+    readonly createdAt: DateTime.Utc;
+  };
   /** The provider's turn input limit, so a carried chat tail leaves room for the turn. */
   readonly maxInputChars: number;
   /** The driver this turn runs on, so personal instructions can use its own wording. */
@@ -252,14 +254,11 @@ export const makePersonalProviderLaunchHooks = (deps: {
         context: input.message.context,
         ...(input.driver === undefined ? {} : { driver: input.driver }),
         freshSession: input.freshContext,
-        activeSession:
-          input.existingSession === undefined
-            ? undefined
-            : {
-                provider: input.existingSession.driver,
-                providerInstanceId: input.existingSession.providerInstanceId,
-                createdAt: input.existingSession.createdAt,
-              },
+        activeSession: {
+          provider: input.session.driver,
+          providerInstanceId: input.session.providerInstanceId,
+          createdAt: input.session.createdAt,
+        },
       });
       const handoff =
         input.freshContext && isFreshTaskTurn(input.message.context)

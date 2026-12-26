@@ -290,5 +290,11 @@ describe.skipIf(process.platform === "win32")("a bot turn on the running server"
     expect(
       server.query("SELECT thread_id FROM personal_memory_usage WHERE thread_id = ?", chat),
     ).not.toEqual([]);
+
+    // The session now holds the list, from its very first turn: the next turn only reminds.
+    await server.send(chat, "and after that?");
+    const second = server.promptHolding("and after that?");
+    expect(second).toContain("saved preferences listed earlier in this chat still apply unchanged");
+    expect(second).not.toContain(RULE);
   });
 });
