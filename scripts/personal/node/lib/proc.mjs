@@ -3,7 +3,7 @@
 // root. Nothing here matches by process name, and nothing kills an unverified
 // PID.
 import fs from "node:fs";
-import os from "node:os";
+import * as NodeOS from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { pbHome } from "./paths.mjs";
@@ -342,7 +342,7 @@ const BOOT_CLOCK_MARGIN_MS = 10_000;
 // corrected after boot can make a running server look older than the boot.
 function leftFromEarlierBoot(runtime, baseDir) {
   const recorded = Date.parse(runtime.startedAt);
-  const bootedAt = Date.now() - os.uptime() * 1000;
+  const bootedAt = Date.now() - NodeOS.uptime() * 1000;
   if (!Number.isFinite(recorded) || recorded >= bootedAt - BOOT_CLOCK_MARGIN_MS) return false;
   return !samePath(commandLine(Number(runtime.pid)), baseDir);
 }
