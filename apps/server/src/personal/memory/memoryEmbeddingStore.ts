@@ -191,12 +191,16 @@ export const makeMemoryEmbeddingStore = (
             loadingPromise = new Promise<void>((resolve) => {
               resolveLoad = resolve;
             });
-            try {
-              yield* loadEffect;
-            } finally {
-              loadingPromise = undefined;
-              resolveLoad();
-            }
+            // Effect generators skip `finally` when interrupted (Stop), which left every later
+            // search waiting on this promise until a restart.
+            yield* loadEffect.pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  loadingPromise = undefined;
+                  resolveLoad();
+                }),
+              ),
+            );
           }),
       });
 
