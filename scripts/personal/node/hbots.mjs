@@ -40,7 +40,8 @@ const SNAPSHOT_SCRIPT = path.join(repoRoot, "scripts", "personal", "sqlite-snaps
 const COMMANDS = `
 hbots ops CLI
 
-  build      stage a release (default: no activation)
+  build      stage a release (default: no activation); reuses the web client of an earlier
+             release when nothing it is built from changed (--rebuild-web builds it anyway)
   activate   point current.txt at a release (refused without gate evidence)
   release    check a staged release's notes and gate evidence, then activate it
   start      start the server detached against a data root
@@ -73,6 +74,7 @@ function parse(argv) {
       "copy-externals": { type: "boolean", default: false },
       activate: { type: "boolean", default: false },
       "skip-build": { type: "boolean", default: false },
+      "rebuild-web": { type: "boolean", default: false },
       "skip-gate": { type: "boolean", default: false },
       "skip-smoke": { type: "boolean", default: false },
       "allow-dirty": { type: "boolean", default: false },
@@ -190,6 +192,7 @@ async function main() {
         paths,
         copyExternals: values["copy-externals"],
         skipBuild: values["skip-build"],
+        rebuildWeb: values["rebuild-web"],
         nodeExe,
       });
       if (values.activate) {

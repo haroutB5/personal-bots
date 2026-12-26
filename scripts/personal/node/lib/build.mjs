@@ -5,6 +5,13 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import { loadRepoEnv, readText, utcStamp } from "./util.mjs";
+import {
+  WEB_BUILD_FILE,
+  findReusableClient,
+  placeClient,
+  recordClient,
+  webBuildKey,
+} from "./webBuild.mjs";
 
 const REQUIRED_DIST = ["bin.mjs", "client/index.html", "claude-history-worker.mjs"];
 const REQUIRED_PUBLIC_CONFIG = ["T3CODE_RELAY_URL", "T3CODE_CLERK_PUBLISHABLE_KEY"];
@@ -47,6 +54,43 @@ function runVp(repoRoot, args, nodeExe, env) {
   });
   if (result.error) throw new Error(`Could not run vp: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`vp ${args.join(" ")} failed (exit ${result.status}).`);
+}
+
+/** The server half of the build. It bundles whatever client lies in apps/web/dist. */
+function runServerBuild(repoRoot, nodeExe, env) {
+  const result = NodeChildProcess.spawnSync(nodeExe, ["scripts/cli.ts", "build"], {
+    cwd: NodePath.join(repoRoot, "apps", "server"),
+    env,
+    stdio: "inherit",
+    windowsHide: true,
+  });
+  if (result.error) throw new Error(`Could not run the server build: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`The server build failed (exit ${result.status}).`);
+}
+
+/** Builds web client and server. Returns { key, reusedFrom, reason } for the record and the log. */
+function buildBoth({ repoRoot, releasesDir, envValues, nodeExe, rebuildWeb }) {
+  const env = { ...process.env };
+  for (const [key, value] of Object.entries(envValues)) if (value) env[key] = value;
+  Object.assign(env, {
+    PATH: `${NodePath.join(repoRoot, "node_modules", ".bin")}${NodePath.delimiter}${env.PATH ?? ""}`,
+  });
+  const before = webBuildKey({ repoRoot, env });
+  const reusable = rebuildWeb ? null : findReusableClient({ releasesDir, key: before.key });
+  if (reusable) {
+    process.stdout.write(
+      `Web client unchanged since ${reusable.builtBy}: reusing it from release ${reusable.release}. Building the server...\n`,
+    );
+    placeClient({ repoRoot, client: reusable.client });
+    runServerBuild(repoRoot, nodeExe, env);
+    return { key: before.key, builtBy: reusable.builtBy };
+  }
+  const why = rebuildWeb ? "asked for" : (before.reason ?? "no staged release has the same inputs");
+  process.stdout.write(`Building web client (${why}) and server (vp run --filter t3 build)...\n`);
+  runVp(repoRoot, ["run", "--filter", "t3", "build"], nodeExe, env);
+  // An input that changed while the build ran would be recorded wrongly.
+  const after = webBuildKey({ repoRoot, env });
+  return before.key && before.key === after.key ? { key: before.key, builtBy: null } : null;
 }
 
 export function assertPublicConfig(repoRoot) {
@@ -101,6 +145,7 @@ export function stageRelease({
   paths,
   copyExternals = false,
   skipBuild = false,
+  rebuildWeb = false,
   releaseName = null,
   nodeExe = process.execPath,
   builtAt = new Date(),
@@ -117,15 +162,9 @@ export function stageRelease({
     name = `${sha}-dirty-${builtAt.getFullYear()}${p(builtAt.getMonth() + 1)}${p(builtAt.getDate())}${p(builtAt.getHours())}${p(builtAt.getMinutes())}${p(builtAt.getSeconds())}`;
   }
 
-  if (!skipBuild) {
-    process.stdout.write("Building web client and server (vp run --filter t3 build)...\n");
-    const env = { ...process.env };
-    for (const [key, value] of Object.entries(envValues)) if (value) env[key] = value;
-    Object.assign(env, {
-      PATH: `${NodePath.join(repoRoot, "node_modules", ".bin")}${NodePath.delimiter}${env.PATH ?? ""}`,
-    });
-    runVp(repoRoot, ["run", "--filter", "t3", "build"], nodeExe, env);
-  }
+  const web = skipBuild
+    ? null
+    : buildBoth({ repoRoot, releasesDir: paths.releasesDir, envValues, nodeExe, rebuildWeb });
 
   const dist = NodePath.join(repoRoot, "apps", "server", "dist");
   for (const required of REQUIRED_DIST) {
@@ -148,7 +187,12 @@ export function stageRelease({
   const releaseDist = NodePath.join(releaseDir, "dist");
   NodeFS.mkdirSync(releaseDir, { recursive: true });
   NodeFS.rmSync(releaseDist, { recursive: true, force: true });
-  NodeFS.cpSync(dist, releaseDist, { recursive: true, dereference: false });
+  NodeFS.cpSync(dist, releaseDist, {
+    recursive: true,
+    dereference: false,
+    mode: NodeFS.constants.COPYFILE_FICLONE,
+  });
+  NodeFS.rmSync(NodePath.join(releaseDir, WEB_BUILD_FILE), { force: true });
 
   const releaseModules = NodePath.join(releaseDir, "node_modules");
   const serverModules = NodePath.join(repoRoot, "apps", "server", "node_modules");
@@ -236,8 +280,17 @@ export function stageRelease({
     `${[...version, `client=${clientEntry}`].join("\n")}\n`,
   );
 
+  if (web)
+    recordClient({
+      releaseDir,
+      key: web.key,
+      builtBy: web.builtBy ?? name,
+      stagedAt: builtAtText,
+    });
+
   return {
     name,
+    webReused: Boolean(web?.builtBy),
     dir: releaseDir,
     sha,
     branch,
