@@ -50,18 +50,18 @@ The 13 earlier entries in `scripts/personal/sync/held-upstream.json` were checke
 - **Signed phone app**: 1.68.19, versionCode 1068019, 55,472,529 bytes, sha256 `250cad0535234affd82bc45ffbbdc4fcf74e70e861c84fe41db918a7a1f978f5`, pinned signer `bf2aaabe...af76f`.
 - **Gates** on `fdda2e6c1678`: all 10 PASS. See the next section for what was rerun and why.
 
-The migration, upgrade and rules runs were made on `9b7f63ed4707`. The five commits after it change only tests, test helpers and generated ledgers, not the server or the phone app.
+The migration, upgrade and rules runs were made on `9b7f63ed4707`. The four commits after it change only tests, test helpers and generated ledgers, not the server or the phone app.
 
 ## How the gates were run
 
-`/tmp` was at its user quota all afternoon: 8.5 GB of it is the scratch folder of another, finished session (`dddd4f5f`), which I did not delete. Three earlier runs failed partly because of that. The last run put the gate temp folders in `/dev/shm`, and server-test shards 3 and 4 in `/var/tmp`, with `shm-tmp.mjs`. The gate tool itself was not changed.
+`/tmp` was at its user quota all afternoon: 8.5 GB of it is the scratch folder of another, finished session (`dddd4f5f`), which I did not delete. Earlier runs used a sandbox with its own `/tmp`, which broke three tests by itself, or hit the quota. The final runs put the gate temp folders in `/dev/shm`, and server-test shards 3 and 4 in `/var/tmp`, with `shm-tmp.mjs`. The gate tool itself was not changed.
 
 - Nine gates passed in one run on the final commit (`gates-fdda2e6c1678-run1.log`).
 - `server-tests` needed four tries on that commit and was merged into the same evidence with the tool's `--merge`:
   1. 43 file-serving tests failed, because the app refuses to serve files under `/dev`.
   2. `WorkspaceSearchIndex.test.ts`, "rereads the folders that changed", failed once. It then passed 16 of 16 times alone and in both later runs. The test file is unchanged from main, so I call it flaky; I did not find the cause.
   3. 22 desktop-control tests failed, because they write to `/tmp/opencode` and the quota was full.
-  4. All passed: 728 files (`gates-fdda2e6c1678-server-try3.log`).
+  4. All passed: 745 test files, 7 skipped (`gates-fdda2e6c1678-server-try3.log`).
 - Real failures found on the way and fixed: the coverage scan did not know GitHub Copilot, the context budget is 2 bytes lower, the parity ledger lacked `/wrapped`, one web test expected the old text Not authenticated, and one release-tool count was already out of date on main (44, main selects 47 since 1.68.18).
 
 ## Needs the lead's OK
