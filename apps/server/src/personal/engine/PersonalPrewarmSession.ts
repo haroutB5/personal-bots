@@ -9,11 +9,20 @@
  * carries the bot's session instructions and personal facts, exactly as the
  * turn-start path passes them, so a prewarmed session answers as the bot.
  *
+ * A prewarm only opens a chat that is at rest. A live session changes what the
+ * next turn start does with a broken native thread or with a turn the provider
+ * never settled, and the send would fail, so those chats are left to the send.
+ *
  * The services are looked up optionally. The websocket handler has all of them;
  * a narrower host (or a unit test) that does not gets `unsupported` instead of
  * a boot failure, and `PersonalProvidersV2Live` stays usable on its own.
  */
-import type { ModelSelection, ThreadId } from "@t3tools/contracts";
+import {
+  isDelegatedAppThread,
+  type ModelSelection,
+  type OrchestrationV2Run,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -36,6 +45,14 @@ export class PersonalPrewarmSession extends Context.Service<
   }
 >()("t3/personal/engine/PersonalPrewarmSession") {}
 
+const UNSETTLED_RUN_STATUSES: ReadonlyArray<OrchestrationV2Run["status"]> = [
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+];
+
 export const layerLive = Layer.effect(
   PersonalPrewarmSession,
   Effect.gen(function* () {
@@ -55,18 +72,33 @@ export const layerLive = Layer.effect(
           return "unsupported" as const;
         }
         const thread = yield* projections.value.getThread(input.threadId);
-        const projection = yield* projections.value.getThreadRecords(input.threadId, [
-          "providerThreads",
-          "providerSessions",
-        ]);
+        const projection = yield* projections.value.getThreadRecords(
+          input.threadId,
+          ["providerThreads", "providerSessions", "runs", "providerTurns"],
+          { runStatuses: UNSETTLED_RUN_STATUSES, runningProviderTurnsOnly: true },
+        );
         if (thread.deletedAt !== null) return "missing" as const;
         if (thread.archivedAt !== null) return "archived" as const;
         const providerThread =
           projection.providerThreads.find(
             (candidate) => candidate.id === thread.activeProviderThreadId,
           ) ?? projection.providerThreads.at(-1);
-        if (providerThread === undefined || providerThread.providerSessionId === null) {
+        if (
+          providerThread === undefined ||
+          providerThread.providerSessionId === null ||
+          providerThread.providerInstanceId !== input.modelSelection.instanceId ||
+          // Also "error": the turn start replaces a broken native thread only when not live.
+          (providerThread.status !== "idle" && providerThread.status !== "not_loaded")
+        ) {
           return "missing" as const;
+        }
+        if (
+          projection.runs.some((run) => UNSETTLED_RUN_STATUSES.includes(run.status)) ||
+          projection.providerTurns.some(
+            (turn) => turn.providerThreadId === providerThread.id && turn.status === "running",
+          )
+        ) {
+          return "busy" as const;
         }
         const providerSessionId = providerThread.providerSessionId;
         if (yield* sessions.value.isLive(providerSessionId)) return "live" as const;
@@ -80,9 +112,15 @@ export const layerLive = Layer.effect(
           (candidate) => candidate.id === providerSessionId,
         );
         const nativeId = providerThread.nativeThreadRef?.nativeId;
+        const itemIdentityVersion = providerThread.nativeMetadata?.itemIdentityVersion;
         yield* sessions.value.open({
           threadId: input.threadId,
           providerSessionId,
+          initialTurnAllowsPromptSuggestions: !isDelegatedAppThread(thread),
+          expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
+          ...(itemIdentityVersion === undefined
+            ? {}
+            : { initialProviderItemIdentityVersion: itemIdentityVersion }),
           modelSelection: input.modelSelection,
           runtimePolicy: resolved,
           ...(instructions._tag === "Some" ? { systemInstructions: instructions.value } : {}),

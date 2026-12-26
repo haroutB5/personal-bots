@@ -24,24 +24,42 @@ const selection = {
   model: "opus",
 };
 
-const projection = (input?: { readonly archived?: boolean; readonly active?: boolean }) => ({
+interface ProjectionInput {
+  readonly archived?: boolean;
+  readonly active?: boolean;
+  readonly threadStatus?: string;
+  readonly runStatus?: string;
+  readonly turnStatus?: string;
+  readonly instanceId?: string;
+}
+
+const projection = (input?: ProjectionInput) => ({
   thread: {
     id: THREAD,
     deletedAt: null,
     archivedAt: input?.archived === true ? DateTime.makeUnsafe("2026-11-01T00:00:00.000Z") : null,
     activeProviderThreadId: input?.active === false ? null : PROVIDER_THREAD,
+    lineage: { relationshipToParent: null },
+    delegatedFrom: null,
   },
   providerThreads: [
     {
       id: PROVIDER_THREAD,
+      driver: "claudeAgent",
+      providerInstanceId: input?.instanceId ?? "claudeAgent",
       providerSessionId: PROVIDER_SESSION,
+      status: input?.threadStatus ?? "idle",
       nativeThreadRef: { driver: "claudeAgent", nativeId: "native-1" },
+      nativeMetadata: { itemIdentityVersion: 2 },
     },
   ],
   providerSessions: [{ id: PROVIDER_SESSION, driver: "claudeAgent" }],
+  runs: [{ status: input?.runStatus ?? "completed" }],
+  providerTurns: [{ providerThreadId: PROVIDER_THREAD, status: input?.turnStatus ?? "completed" }],
 });
 
 const setup = (options?: {
+  readonly thread?: ProjectionInput;
   readonly archived?: boolean;
   readonly live?: boolean;
   readonly instructions?: string;
@@ -56,7 +74,9 @@ const setup = (options?: {
         getThreadRecords: () =>
           options?.projectionThrows === true
             ? Effect.die("projection unavailable")
-            : Effect.succeed(projection({ archived: options?.archived === true })),
+            : Effect.succeed(
+                projection({ archived: options?.archived === true, ...options?.thread }),
+              ),
       } as never),
     ),
     Layer.provide(
@@ -109,6 +129,33 @@ describe("personal prewarm session", () => {
       expect(opens[0]?.initialNativeThreadId).toBe("native-1");
     });
   });
+
+  it.effect("opens with the same driver and item identity facts as the turn start", () => {
+    const { run, opens } = setup();
+    return Effect.gen(function* () {
+      expect(yield* run).toBe("started");
+      expect(opens[0]?.expectedDriver).toBe("claudeAgent");
+      expect(opens[0]?.initialProviderItemIdentityVersion).toBe(2);
+    });
+  });
+
+  // A live session stops the next turn start from opening a fresh one in place of the broken
+  // native thread, and makes it interrupt a turn the new process never knew, so the send fails.
+  for (const [name, thread, outcome] of [
+    ["a provider thread in error", { threadStatus: "error" }, "missing"],
+    ["a chat with a queued run", { runStatus: "queued" }, "busy"],
+    ["a chat with a starting run", { runStatus: "starting" }, "busy"],
+    ["a turn the provider never settled", { turnStatus: "running" }, "busy"],
+    ["a provider thread of another instance", { instanceId: "antigravity" }, "missing"],
+  ] as const) {
+    it.effect(`leaves ${name} to the send`, () => {
+      const { run, opens } = setup({ thread });
+      return Effect.gen(function* () {
+        expect(yield* run).toBe(outcome);
+        expect(opens).toHaveLength(0);
+      });
+    });
+  }
 
   it.effect("does not open a session that is already live", () => {
     const { run, opens } = setup({ live: true });
