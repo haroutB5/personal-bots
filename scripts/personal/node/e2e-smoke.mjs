@@ -19,7 +19,7 @@ import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
-import { runLanes } from "./e2e-lanes.mjs";
+import { runLanes, wantedJourneys } from "./e2e-lanes.mjs";
 import { foundRootFor } from "./throwaway.mjs";
 
 const HERE = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
@@ -109,10 +109,13 @@ if (Number(args.lanes) > 1) {
   const listed = NodeChildProcess.spawnSync(process.execPath, [RUNNER, "--list"], {
     encoding: "utf8",
   });
-  const known = JSON.parse(listed.stdout);
-  const ids = wanted
-    ? [...known.defaults, ...known.selftests].filter((id) => wanted.includes(id))
-    : known.defaults;
+  let ids;
+  try {
+    ids = wantedJourneys(JSON.parse(listed.stdout), wanted);
+  } catch (error) {
+    console.error(`e2e-smoke: ${error.message}${listed.stderr ? `\n${listed.stderr}` : ""}`);
+    process.exit(2);
+  }
   if (ids.length > 1) {
     await runLanes({
       smoke: NodeURL.fileURLToPath(import.meta.url),

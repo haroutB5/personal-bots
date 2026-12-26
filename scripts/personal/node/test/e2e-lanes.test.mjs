@@ -1,7 +1,7 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 
-import { mergeLaneResults, splitIntoLanes } from "../e2e-lanes.mjs";
+import { mergeLaneResults, splitIntoLanes, wantedJourneys } from "../e2e-lanes.mjs";
 
 const ids = ["a", "offline-screens", "offline-queue", "b", "cold-load-drop"];
 const ran = (laneIds, ok = true) => ({
@@ -41,4 +41,19 @@ NodeTest.test("a failed, silent or incomplete lane fails the whole run", () => {
   NodeAssert.match(silent.failures.join("\n"), /b: not run/);
   const short = mergeLaneResults(["a", "b"], [{ ...ran(["a"]), ids: ["a", "b"] }]);
   NodeAssert.equal(short.exit, 2);
+});
+
+NodeTest.test("a lane that prints a pass but exits with an error, or by a signal, fails", () => {
+  for (const code of [1, null]) {
+    const merged = mergeLaneResults(["a", "b"], [ran(["a"]), { ...ran(["b"]), code }]);
+    NodeAssert.notEqual(merged.exit, 0);
+    NodeAssert.match(merged.failures.join("\n"), /lane b: exit/);
+  }
+});
+
+NodeTest.test("a journey name nobody knows is an error, not a shorter run", () => {
+  const known = { defaults: ["a", "b"], selftests: ["s"] };
+  NodeAssert.deepEqual(wantedJourneys(known, null), ["a", "b"]);
+  NodeAssert.deepEqual(wantedJourneys(known, ["s", "b"]), ["b", "s"]);
+  NodeAssert.throws(() => wantedJourneys(known, ["a", "typo"]), /unknown journey: typo/);
 });

@@ -39,8 +39,11 @@ export function mergeLaneResults(ids, lanes) {
   const journeys = [];
   let exit = 0;
   for (const lane of lanes) {
-    const code = lane.result?.exit ?? (lane.code || 2);
-    exit = Math.max(exit, [0, 1, 2, 3].includes(code) ? code : 2);
+    // Both must say it passed: a lane can print a good result and still die in its cleanup.
+    for (const code of [lane.code, lane.result?.exit ?? 2])
+      exit = Math.max(exit, [0, 1, 2, 3].includes(code) ? code : 2);
+    if (lane.result?.exit === 0 && lane.code !== 0)
+      failures.push(`lane ${lane.ids.join(",")}: exit ${lane.code} after a passing result`);
     failures.push(...(lane.result?.failures ?? [`lane ${lane.ids.join(",")}: no result`]));
     leftovers.push(...(lane.result?.leftovers ?? []));
     journeys.push(...(lane.result?.journeys ?? []));
@@ -54,6 +57,15 @@ export function mergeLaneResults(ids, lanes) {
   journeys.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
   const passed = journeys.filter((journey) => journey.ok).length;
   return { exit, passed, failed: journeys.length - passed, failures, journeys, leftovers };
+}
+
+/** The journeys to run, in run.mjs's order. Throws on a name it does not know. */
+export function wantedJourneys(known, wanted) {
+  if (wanted === null) return known.defaults;
+  const all = [...known.defaults, ...known.selftests];
+  const unknown = wanted.filter((id) => !all.includes(id));
+  if (unknown.length > 0) throw new Error(`unknown journey: ${unknown.join(", ")}`);
+  return all.filter((id) => wanted.includes(id));
 }
 
 /** Runs the lanes, prints each one's output when it ends, and exits with the merged result. */
