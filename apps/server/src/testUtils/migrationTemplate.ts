@@ -12,27 +12,27 @@ const store = globalThis as typeof globalThis & { __hbotsMigrationTemplate?: Tem
 
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
-const capture = (sql: SqlClient.SqlClient, result: unknown) =>
-  Effect.gen(function* () {
-    const schema = yield* sql<{ name: string; sql: string }>`
+const capture = Effect.fn("migrationTemplate.capture")(function* (
+  sql: SqlClient.SqlClient,
+  result: unknown,
+) {
+  const schema = yield* sql<{ name: string; sql: string }>`
       SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid`;
-    // Shadow tables of a virtual table are created, and seeded, by the virtual table itself.
-    const kinds = yield* sql<{ name: string; type: string }>`
+  // Shadow tables of a virtual table are created, and seeded, by the virtual table itself.
+  const kinds = yield* sql<{ name: string; type: string }>`
       SELECT name, type FROM pragma_table_list WHERE schema = 'main'`;
-    const kindOf = new Map(kinds.map((row) => [row.name, row.type]));
-    const statements = schema
-      .filter((row) => kindOf.get(row.name) !== "shadow" && !row.name.startsWith("sqlite_"))
-      .map((row) => row.sql);
-    const rows: Array<Template["rows"][number]> = [];
-    for (const table of kinds) {
-      if (table.type !== "table" || table.name === "sqlite_schema") continue;
-      const values = yield* sql.unsafe<Record<string, unknown>>(
-        `SELECT * FROM ${quote(table.name)}`,
-      );
-      if (values.length > 0) rows.push({ table: table.name, values });
-    }
-    return { statements, rows, result } satisfies Template;
-  });
+  const kindOf = new Map(kinds.map((row) => [row.name, row.type]));
+  const statements = schema
+    .filter((row) => kindOf.get(row.name) !== "shadow" && !row.name.startsWith("sqlite_"))
+    .map((row) => row.sql);
+  const rows: Array<Template["rows"][number]> = [];
+  for (const table of kinds) {
+    if (table.type !== "table" || table.name === "sqlite_schema") continue;
+    const values = yield* sql.unsafe<Record<string, unknown>>(`SELECT * FROM ${quote(table.name)}`);
+    if (values.length > 0) rows.push({ table: table.name, values });
+  }
+  return { statements, rows, result } satisfies Template;
+});
 
 const restore = (sql: SqlClient.SqlClient, template: Template) =>
   sql.withTransaction(
@@ -50,19 +50,18 @@ const restore = (sql: SqlClient.SqlClient, template: Template) =>
     }),
   );
 
-export const restoreOrBuild = <A, E, R>(
+export const restoreOrBuild = Effect.fn("migrationTemplate.restoreOrBuild")(function* <A, E, R>(
   sql: SqlClient.SqlClient,
   migrate: Effect.Effect<A, E, R>,
-) =>
-  Effect.gen(function* () {
-    const [found] = yield* sql<{ n: number }>`SELECT count(*) AS n FROM sqlite_master`;
-    if (Number(found?.n) > 0) return yield* migrate;
-    const template = store.__hbotsMigrationTemplate;
-    if (template) {
-      yield* restore(sql, template);
-      return template.result as A;
-    }
-    const result = yield* migrate;
-    store.__hbotsMigrationTemplate = yield* capture(sql, result);
-    return result;
-  });
+) {
+  const [found] = yield* sql<{ n: number }>`SELECT count(*) AS n FROM sqlite_master`;
+  if (Number(found?.n) > 0) return yield* migrate;
+  const template = store.__hbotsMigrationTemplate;
+  if (template) {
+    yield* restore(sql, template);
+    return template.result as A;
+  }
+  const result = yield* migrate;
+  store.__hbotsMigrationTemplate = yield* capture(sql, result);
+  return result;
+});

@@ -1,6 +1,5 @@
 // --compact-db tests: a fixture statev2.sqlite with deleted rows (a freelist) and a message search index,
 // driven through the real runner and a throwaway systemd unit. Nothing here touches the live hbots data.
-import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

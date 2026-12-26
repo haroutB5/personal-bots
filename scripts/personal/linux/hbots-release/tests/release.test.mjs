@@ -1,7 +1,6 @@
 // Fixture tests for the Linux release runner. Run: node --NodeTest.test --NodeTest.test-concurrency=1 tests/
 // Wrapped by the heavy-job lock: bash dev-team/tools/heavy-job.sh --label hbots-release-tests -- node --NodeTest.test ...
 // Each case builds its own throwaway world (tests/env.mjs); nothing touches the live hbots service or data.
-import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
