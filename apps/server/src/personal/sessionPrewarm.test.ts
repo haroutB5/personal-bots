@@ -6,6 +6,7 @@ import {
   PersonalBotId,
   type PersonalBotThread,
   ProviderInstanceId,
+  type ProviderSession,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -14,6 +15,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "@effect/vitest";
 
+import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { PersonalEngine } from "./engine/PersonalEngine.ts";
 import { PersonalProviders, type PersonalPrewarmOutcome } from "./engine/PersonalProviders.ts";
 import { PersonalProvidersError } from "./engine/errors.ts";
@@ -24,6 +27,7 @@ import {
   type PersonalSessionPrewarmOutcome,
   sendModelSelection,
 } from "./sessionPrewarm.ts";
+import { makePersonalWsSessionPrewarmer } from "./ws/services.ts";
 
 const threadId = ThreadId.make("thread-1");
 const botId = PersonalBotId.make("bot-1");
@@ -46,6 +50,8 @@ function setup(input?: {
   /** Thread id -> when its latest turn was requested (none: never). */
   const turns = new Map<string, string>();
   const calls: Array<{ threadId: ThreadId; modelSelection: ModelSelection }> = [];
+  /** Chats whose prewarmed process the reaper has stopped since. */
+  const released = new Set<string>();
   const link: PersonalBotThread | null =
     input?.link === null
       ? null
@@ -61,8 +67,16 @@ function setup(input?: {
       prewarm: (request) =>
         Effect.suspend(() => {
           calls.push(request);
-          return input?.reactorOutcome ?? Effect.succeed("started" as const);
+          return Effect.yieldNow.pipe(
+            Effect.andThen(input?.reactorOutcome ?? Effect.succeed("started" as const)),
+          );
         }),
+      listSessions: () =>
+        Effect.sync(() =>
+          calls
+            .filter((call) => !released.has(call.threadId))
+            .map((call) => ({ threadId: call.threadId }) as ProviderSession),
+        ),
     }),
     Layer.mock(PersonalBotRepository)({
       getThreadLink: () => Effect.succeed(Option.fromNullOr(link)),
@@ -106,8 +120,18 @@ function setup(input?: {
       Effect.flatMap((prewarmer) => use(prewarmer.prewarm)),
       Effect.provide(layer),
     );
-  return { calls, run, turns };
+  return { calls, run, turns, released };
 }
+
+const connectionLayer = Layer.mergeAll(
+  Layer.mock(ProviderRegistry)({}),
+  Layer.mock(ProviderInstanceRegistry)({}),
+  Layer.mock(PersonalBotRepository)({
+    getThreadLink: () => Effect.succeed(Option.none()),
+  }),
+  Layer.mock(PersonalGroupService)({}),
+  Layer.mock(PersonalEngine)({}),
+);
 
 describe("personal session prewarm", () => {
   it.effect("prewarms a bot chat with the model the composer will send", () =>
@@ -243,6 +267,53 @@ describe("personal session prewarm", () => {
 
       expect(outcomes).toEqual(["started", "too-many-unused", "started"]);
       expect(calls.map((call) => call.threadId)).toEqual([threadId, second]);
+    }),
+  );
+
+  // The chat's shell still says it has a session after the process is gone, so only the
+  // live sessions can say whether a prewarm still costs anything.
+  it.effect("frees the cap once a prewarmed session has been released", () =>
+    Effect.gen(function* () {
+      const { run, released } = setup({ maxUnused: 1, debounceMs: 0 });
+      const second = ThreadId.make("thread-2");
+
+      const outcomes = yield* run((prewarm) =>
+        Effect.gen(function* () {
+          const first = yield* prewarm(threadId);
+          released.add(threadId);
+          return [first, yield* prewarm(second)];
+        }),
+      );
+
+      expect(outcomes).toEqual(["started", "started"]);
+    }),
+  );
+
+  it.effect("holds the cap when chats are warmed at the same moment", () =>
+    Effect.gen(function* () {
+      const { calls, run } = setup({ maxUnused: 1 });
+
+      const outcomes = yield* run((prewarm) =>
+        Effect.all([prewarm(threadId), prewarm(ThreadId.make("thread-2"))], {
+          concurrency: "unbounded",
+        }),
+      );
+
+      expect(outcomes).toEqual(["started", "too-many-unused"]);
+      expect(calls).toHaveLength(1);
+    }),
+  );
+
+  // Every websocket connection builds its own prewarmer, and the phone reconnects often.
+  it.effect("keeps the debounce across connections", () =>
+    Effect.gen(function* () {
+      const connection = makePersonalWsSessionPrewarmer.pipe(
+        Effect.flatMap((prewarmer) => prewarmer.prewarm(ThreadId.make("thread-reconnect"))),
+        Effect.provide(connectionLayer),
+      );
+
+      expect(yield* connection).not.toBe("debounced");
+      expect(yield* connection).toBe("debounced");
     }),
   );
 

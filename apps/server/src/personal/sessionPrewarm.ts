@@ -4,6 +4,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 
 import { PersonalEngine } from "./engine/PersonalEngine.ts";
 import { PersonalProviders, type PersonalPrewarmOutcome } from "./engine/PersonalProviders.ts";
@@ -33,6 +34,16 @@ export type PersonalSessionPrewarmOutcome =
 
 export { sendModelSelection };
 
+/** What the prewarmers of one server share: the debounce and the cap. */
+export const makeSessionPrewarmState = () => ({
+  lastAttemptMs: new Map<ThreadId, number>(),
+  /** Chats a session was started for, with when; null while it is starting. */
+  unused: new Map<ThreadId, string | null>(),
+  gate: Semaphore.makeUnsafe(1),
+});
+
+export type SessionPrewarmState = ReturnType<typeof makeSessionPrewarmState>;
+
 /**
  * Opening a personal bot chat starts its Claude session in the background, so
  * the first message after a pause does not wait 1.5-2.6 s for it. The session is
@@ -46,6 +57,7 @@ export const makePersonalSessionPrewarmer = (options?: {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly debounceMs?: number;
   readonly maxUnused?: number;
+  readonly state?: SessionPrewarmState;
 }) =>
   Effect.gen(function* () {
     const providers = yield* PersonalProviders;
@@ -54,23 +66,33 @@ export const makePersonalSessionPrewarmer = (options?: {
     const engine = yield* PersonalEngine;
     const debounceMs = options?.debounceMs ?? SESSION_PREWARM_DEBOUNCE_MS;
     const maxUnused = options?.maxUnused ?? SESSION_PREWARM_MAX_UNUSED;
-    const lastAttemptMs = new Map<ThreadId, number>();
-    /** Chats this prewarmer started a session for, with when. */
-    const prewarmedAt = new Map<ThreadId, string>();
+    const { lastAttemptMs, unused, gate } = options?.state ?? makeSessionPrewarmState();
 
-    /** Forgets prewarms that were used (a turn since) or whose session is gone. */
+    /** Forgets prewarms that were used (a turn since) or whose process is gone. */
     const countUnused = Effect.gen(function* () {
-      for (const [threadId, at] of prewarmedAt) {
-        const thread = yield* engine.getThread(threadId);
-        const unused =
+      const live = new Set((yield* providers.listSessions()).map((session) => session.threadId));
+      for (const [threadId, at] of unused) {
+        if (at === null) continue;
+        const thread = live.has(threadId) ? yield* engine.getThread(threadId) : Option.none();
+        const stillUnused =
           Option.isSome(thread) &&
-          thread.value.session !== null &&
-          thread.value.session.status !== "stopped" &&
           (thread.value.latestTurn === null || thread.value.latestTurn.requestedAt < at);
-        if (!unused) prewarmedAt.delete(threadId);
+        if (!stillUnused) unused.delete(threadId);
       }
-      return prewarmedAt.size;
+      return unused.size;
     });
+
+    /** Takes one of the unused places before the start, so chats opened together cannot overshoot. */
+    const claim = (threadId: ThreadId) =>
+      gate.withPermits(1)(
+        Effect.gen(function* () {
+          const count = yield* countUnused;
+          if (unused.has(threadId)) return true;
+          if (count >= maxUnused) return false;
+          unused.set(threadId, null);
+          return true;
+        }),
+      );
 
     const decide = (threadId: ThreadId) =>
       Effect.gen(function* () {
@@ -94,14 +116,20 @@ export const makePersonalSessionPrewarmer = (options?: {
         if (activeSelection.instanceId !== thread.value.modelSelection.instanceId) {
           return "provider-switch" as const;
         }
-        if ((yield* countUnused) >= maxUnused) return "too-many-unused" as const;
         const startedAt = DateTime.formatIso(yield* DateTime.now);
-        const outcome = yield* providers.prewarm({
-          threadId,
-          modelSelection: activeSelection,
-        });
-        if (outcome === "started") prewarmedAt.set(threadId, startedAt);
-        return outcome;
+        if (!(yield* claim(threadId))) return "too-many-unused" as const;
+        return yield* providers.prewarm({ threadId, modelSelection: activeSelection }).pipe(
+          Effect.tap((outcome) =>
+            Effect.sync(() => {
+              if (outcome === "started") unused.set(threadId, startedAt);
+            }),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (unused.get(threadId) === null) unused.delete(threadId);
+            }),
+          ),
+        );
       });
 
     const prewarm = (threadId: ThreadId): Effect.Effect<PersonalSessionPrewarmOutcome> =>

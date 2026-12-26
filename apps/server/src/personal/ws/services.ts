@@ -17,7 +17,7 @@ import * as PersonalPushService from "../push/PersonalPushService.ts";
 import * as PersonalRoutineService from "../routines/PersonalRoutineService.ts";
 import * as PersonalLoginService from "../secrets/PersonalLoginService.ts";
 import * as PersonalSecretService from "../secrets/PersonalSecretService.ts";
-import { makePersonalSessionPrewarmer } from "../sessionPrewarm.ts";
+import { makePersonalSessionPrewarmer, makeSessionPrewarmState } from "../sessionPrewarm.ts";
 import * as PersonalTaskService from "../tasks/PersonalTaskService.ts";
 
 /**
@@ -58,8 +58,12 @@ export const makePersonalWsServices = () =>
 
 export type PersonalWsServices = Effect.Success<ReturnType<typeof makePersonalWsServices>>;
 
-/** The per-chat prewarm debounce outlives one connection, like the services above. */
-export const makePersonalWsSessionPrewarmer = makePersonalSessionPrewarmer().pipe(
+/** The prewarm debounce and cap are per server, not per connection. */
+const sessionPrewarmState = makeSessionPrewarmState();
+
+export const makePersonalWsSessionPrewarmer = makePersonalSessionPrewarmer({
+  state: sessionPrewarmState,
+}).pipe(
   Effect.provide(
     PersonalProvidersV2Live.pipe(
       Layer.provideMerge(Layer.merge(PersonalPrewarmSessionLayer, PersonalProviderSessionsLayer)),
