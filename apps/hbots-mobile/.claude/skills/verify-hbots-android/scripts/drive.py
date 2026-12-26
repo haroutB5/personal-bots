@@ -410,7 +410,10 @@ class Run:
         before = len(self.fake_lines())
         self.d.tap_xy(*self.h["field"])
         time.sleep(0.3)
-        # A long text on a busy machine: smaller chunks with a pause keep the keyboard from dropping characters.
+        # A long text on a busy machine: smaller chunks with a pause keep the keyboard from dropping characters. Two emulators at once
+        # lost part of one longer than a chunk (flow 17, 26 Dec 2026), so those always go in slowly.
+        if len(text) > chunk and not pause:
+            chunk, pause = 20, 0.15
         self.d.type(text, size=chunk, pause=pause)
         self.d.key(111)
         time.sleep(0.4)
@@ -1279,6 +1282,21 @@ class Run:
             s = self.d.dump()
         return s
 
+    def drop_secret_card(self):
+        """Decline a secret card a failed flow 12 left open. While one is open the app hides its screen (FLAG_SECURE), and the card fills
+        Developer's chat, so it turned flows 5, 10 and 19 and flow 12's own second try red (26 Dec 2026)."""
+        self.open_bot("Developer")
+        for _ in range(4):
+            s, card = self.d.wait(self.secret_card, 3)
+            if not card:
+                break
+            decline = next((n for n in self.card_to_bottom(s).find(desc="Decline") if n.clickable), None)
+            if decline:
+                self.d.tap(decline)
+                self.note("reset: declined the secret card flow 12 left open")
+            time.sleep(1.5)
+        self.reset()
+
     def f12(self):
         """Secret request card (1.67.53): Save with no address shows the problem above the buttons, drawn on screen; typing the address clears it and Save stores the key.
         The pending card sets FLAG_SECURE, so the screenshots are black: the checks read the UI dump."""
@@ -1380,6 +1398,12 @@ class Run:
         title = bool(self.f13_find(s, r"Integrations"))
         self.d.tap(self.f13_find(s, r"(?s).*Gmail and Outlook, read through Thunderbird on the laptop.*") or self.f13_find(s, r"(?s)Email.*"))
         t0 = time.time()
+        s, opened = self.d.wait(lambda s: not self.f13_find(s, r"Integrations"), 6)
+        row = self.f13_find(s, r"(?s).*Gmail and Outlook, read through Thunderbird on the laptop.*")
+        if not opened and row:
+            # A busy phone can drop the one tap (2 of 3 runs beside another heavy job, 26 Dec 2026). Tap once more and say so in the log.
+            self.note("the tap on the Email row did not fire, tapping it again")
+            self.d.tap(row)
         s, ok = self.d.wait(lambda s: self.f13_find(s, r"(?s).*Ask a bot to repair email\..*"), 25)
         settle = time.time() - t0
         self.shot("f13-email-no-thunderbird")
@@ -2127,6 +2151,12 @@ class Run:
                         return
                     secs = time.time() - t
             self.result(flow, name, verdict, reason, secs)
+            if flow == 12 and verdict == "FAIL":
+                try:
+                    self.reset()
+                    self.drop_secret_card()
+                except Exception as e:
+                    self.note(f"flow 12: its card may still be open: {type(e).__name__}: {str(e)[:120]}")
         if self.f10_pending:
             self.finish_f10(ran)
 
@@ -2143,6 +2173,8 @@ class Run:
             self.d.run("logcat", "-c")
             self.d.anr_taps = 0
             self.reset()
+            if flow == 12:
+                self.drop_secret_card()
             verdict, reason = fn()
         except Exception as e:
             verdict, reason = "FAIL", f"{type(e).__name__}: {str(e)[:160]}"

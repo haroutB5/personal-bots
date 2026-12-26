@@ -13,7 +13,7 @@ env -u NODE_ENV bash apps/hbots-mobile/.claude/skills/verify-hbots-android/scrip
 
 ### Two emulators side by side
 
-`verify-shards.sh` takes the same arguments and gives the same exit codes and last RESULT line, but splits the flows over two emulators. Each half is a full `verify.sh` run with its own AVD (`hbots-verify-17`, `hbots-verify-17-2`), ports, server, tunnel and evidence folder. It never puts more than two emulators on the machine, everyone's counted: when one is already up, it runs the flows on the one that is left.
+`verify-shards.sh` takes the same arguments and gives the same exit codes and last RESULT line, but splits the flows over two emulators. Each half is a full `verify.sh` run with its own AVD (`hbots-verify-17`, `hbots-verify-17-2`), ports, server, tunnel and evidence folder. It never puts more than two emulators on the machine, everyone's counted: when one is already up, it runs the flows on the one that is left. The second emulator boots only after the first is up, and each gets at most 450% CPU (`VERIFY_SHARD_CPU`). Do not run it beside the release gates or another heavy job: on 26 Dec 2026 a run with all 12 cores full had 7 of 19 flows failing from dropped taps, lost characters and timeouts, and held the laptop at 100°C.
 
 Once per AVD, and again after a new system image: `device.sh snapshot` (with `VERIFY_AVD=hbots-verify-17-2` for the second). Later runs load that snapshot instead of booting. When it does not load, the run says `QUICK BOOT FAILED` and boots cold; the `booted in` line always names which boot it was.
 
