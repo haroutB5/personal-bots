@@ -88,6 +88,7 @@ import {
   botVoiceCallsEnabled,
 } from "@hbots/personal-client/voice/botVoiceCalls";
 import { Composer } from "../chat/Composer";
+import { sessionPrewarmDue } from "../chat/sessionPrewarmTrigger";
 import { secureFormTarget, type SecureScreen } from "../chat/secretGuard";
 import type { ComposerControl } from "../chat/Composer";
 import { buildChatChips, chatContextUsage, chatHeaderModel, findChatBot } from "../chat/chatModel";
@@ -215,7 +216,6 @@ export function ChatScreen({
   const [searchBusy, setSearchBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [enteredVia] = useState(entry);
-  const prewarmed = useRef(false);
   // eslint-disable-next-line react/purity -- open latency starts once per mount
   const openedAt = useRef(performance.now());
   const openLogged = useRef(false);
@@ -587,15 +587,6 @@ export function ChatScreen({
 
   const hasThread = thread !== null;
   useEffect(() => (hasThread ? holdChat(threadId) : undefined), [hasThread, threadId]);
-
-  useEffect(() => {
-    if (prewarmed.current || thread !== null) return;
-    prewarmed.current = true;
-    const frame = requestAnimationFrame(() => {
-      void prewarm({ environmentId, input: { threadId: ThreadId.make(threadId) } });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [environmentId, prewarm, thread, threadId]);
 
   useEffect(() => {
     markChatOpen(threadId, true);
@@ -1225,6 +1216,10 @@ export function ChatScreen({
                     }}
                     onSent={() => permissionCardStore.messageSent()}
                     control={composerControl}
+                    onTyping={(typed) => {
+                      if (!sessionPrewarmDue(`${environmentId}:${threadId}`, typed)) return;
+                      void prewarm({ environmentId, input: { threadId: ThreadId.make(threadId) } });
+                    }}
                     onUseSecureForm={(kind) => {
                       const target = secureFormTarget(cards.items, kind);
                       if (target.kind === "card") revealCard(target.itemId);

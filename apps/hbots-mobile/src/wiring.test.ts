@@ -90,6 +90,28 @@ describe("the chat screen holds its chat", () => {
   });
 });
 
+describe("a chat's session is prewarmed by typing, not by opening it", () => {
+  const screen = source("./screens/ChatScreen.tsx");
+
+  it("prewarms from one place, the composer's typing callback", () => {
+    expect(after(screen, "prewarm(")).toHaveLength(1);
+    const typing = after(screen, "onTyping={");
+
+    expect(typing).toHaveLength(1);
+    expect(typing[0]).toContain("sessionPrewarmDue(");
+    expect(typing[0]).toContain("prewarm(");
+  });
+
+  it("reports what the owner types in the box", () => {
+    const changes = after(source("./chat/Composer.tsx"), "onChangeText={").filter((handler) =>
+      handler.includes("setDraft("),
+    );
+
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toContain("onTyping?.(value)");
+  });
+});
+
 describe("the app checks for an update when the connection returns", () => {
   const app = source("./App.tsx");
   const effects = after(app, "useEffect(").filter((effect) =>

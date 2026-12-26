@@ -214,6 +214,7 @@ export function Composer({
   onSent,
   control,
   onUseSecureForm,
+  onTyping,
 }: {
   readonly native: NativePersonal;
   readonly chat: ChatEnvironment;
@@ -234,6 +235,8 @@ export function Composer({
   readonly control?: { current: ComposerControl | null } | undefined;
   /** Opens where a password or key found in a message can be given safely. */
   readonly onUseSecureForm?: ((kind: SecretKind) => void) | undefined;
+  /** Told the box's text each time the owner types in it. */
+  readonly onTyping?: ((text: string) => void) | undefined;
 }) {
   const key = draftKey(native.environmentId, threadId);
   const outgoingKey = outgoingStorageKey(native.environmentId, threadId);
@@ -1363,6 +1366,7 @@ export function Composer({
                   setDismissedTrigger(null);
                 }
                 setDraft((current) => ({ ...current, text: value }));
+                onTyping?.(value);
               }}
               onSelectionChange={(event) => setCursor(event.nativeEvent.selection.end)}
               onKeyPress={(event) => {
