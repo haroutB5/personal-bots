@@ -34,7 +34,6 @@ else if(action==='cat'){
   });
   const body=JSON.stringify({schema:1,id:spec.id,nonce:spec.nonce,commit:spec.commit,tree:how==='tree'?'0'.repeat(40):spec.tree,toolchain:spec.toolchain,abort:null,kernel:{available:true,lines:[]},install:{cold:false},escape:{test:[{what:'x',held:true}]},jobs,host:'fake'});
   // Edited on the worker after it was signed: the result itself, or only a log.
-  if(args[1]==='result.json')process.stdout.write(how==='result'?body.replace('"exit":0','"exit": 0'):body);
-  else if(args[1]==='result.sig')process.stdout.write(sign(key,Buffer.from(body)));
-  else process.stdout.write(how==='log'?text[args[1]].replace('2 passed','3 passed')+' ':text[args[1]]);
+  const answer=(name)=>name==='result.json'?(how==='result'?body.replace('"exit":0','"exit": 0'):body):name==='result.sig'?sign(key,Buffer.from(body)):how==='log'?text[name].replace('2 passed','3 passed')+' ':text[name];
+  say(Object.fromEntries(args.slice(1).map(name=>[name,Buffer.from(answer(name)).toString('base64')])));
 }

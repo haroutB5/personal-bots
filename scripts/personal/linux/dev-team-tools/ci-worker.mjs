@@ -260,7 +260,8 @@ async function runJob(id) {
     state.phase='gates';beat();
     const started=Date.now();
     await timed('gates',()=>new Promise((resolve)=>{
-      const queue=[...spec.jobs],budget=spec.memoryMb-256;let mem=0,running=0;
+      // The biggest first: started last, it would run on its own at the end.
+      const queue=[...spec.jobs].sort((a,b)=>b.memMb-a.memMb),budget=spec.memoryMb-256;let mem=0,running=0;
       const pump=()=>{
         if(result.abort)queue.length=0;
         for(let i=0;i<queue.length;){
@@ -318,11 +319,11 @@ const actions={
   status:([id])=>({...JSON.parse(readPlain(path.join(jobDir(id),'state.json'),1024*1024)),now:Date.now(),alive:busyWith()===id}),
   // Only ever this tool's own unit, and only while it runs the job that was named.
   stop:([id])=>{jobDir(id);if(busyWith()!==id)return {stopped:false};systemctl('stop',UNIT);return {stopped:true}},
-  cat:([id,name])=>{
+  cat:([id,...names])=>Object.fromEntries(names.map(name=>{
     const file=name==='result.json'||name==='result.sig'?path.join(jobDir(id),name):LOG_NAME.test(name??'')?path.join(jobDir(id),'logs',name):null;
     if(!file)throw new Error('bad file name');
-    process.stdout.write(readPlain(file,LOG_CAP));return null;
-  },
+    return [name,readPlain(file,LOG_CAP).toString('base64')];
+  })),
 };
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url)){
   const [action,...args]=process.argv.slice(2);

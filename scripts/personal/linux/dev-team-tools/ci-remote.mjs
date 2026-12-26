@@ -4,6 +4,7 @@
 //
 //   node ci-remote.mjs run --commit SHA [--repo-root DIR] [--gates server-tests,server-tsc]
 //        [--out DIR] [--against gate-evidence.json]
+//        (--against runs the commands that evidence recorded and compares the counts)
 //   node ci-remote.mjs status | enable [--host NAME] | disable
 //
 // `run` exits 0 for a proven pass, 1 for a proven failure and 75 when the remote run proves
@@ -72,7 +73,7 @@ export function connection(config) {
     async ask(action,args=[],options={}) {
       const r=await remote(`HBOTS_CI_ROOT="${root}" exec "${node}" "${bin}/ci-worker.mjs" ${[action,...args].join(' ')}`,{timeoutMs:30_000,...options});
       if(r.code!==0)throw fail(action,r);
-      return options.raw?r.stdout:JSON.parse(r.stdout.toString('utf8').trim().split('\n').at(-1));
+      return JSON.parse(r.stdout.toString('utf8').trim().split('\n').at(-1));
     },
   };
 }
@@ -166,16 +167,18 @@ export async function startRemote({repo,sha,jobs,config,out,browsersDir=config.b
       await sleep(config.pollMs??POLL_MS);
     }
   };
+  // Many files in one connection: sshd turns some away when twenty come at once.
+  const fetchFiles=async(names)=>{const got=await worker.ask('cat',[spec.id,...names],{timeoutMs:120_000});return names.map(name=>{if(typeof got[name]!=='string')throw new Error(`the worker did not send ${name}`);return Buffer.from(got[name],'base64')})};
   const pull=async()=>{
-    const [bytes,sig]=await Promise.all(['result.json','result.sig'].map(name=>worker.ask('cat',[spec.id,name],{raw:true})));
+    const [bytes,sig]=await fetchFiles(['result.json','result.sig']);
     fs.mkdirSync(out,{recursive:true});
     fs.writeFileSync(path.join(out,'result.json'),bytes);
     // Nothing in the file is used, not even the names of its logs, before its signature holds.
     if(!signatureHolds(key,bytes,sig.toString('utf8').trim()))return unusable('the result is not signed with the key of this job');
     const result=JSON.parse(bytes.toString('utf8')),files=new Map();
     const names=result.jobs.flatMap(j=>[j.log,j.files]).filter(name=>LOG_NAME.test(name??''));
-    await Promise.all(names.map(async(name)=>{const data=await worker.ask('cat',[spec.id,name],{raw:true,timeoutMs:120_000});files.set(name,data);fs.writeFileSync(path.join(out,name),data)}));
-    if(result.install?.cold)try{fs.writeFileSync(path.join(out,'install.log'),await worker.ask('cat',[spec.id,'install.log'],{raw:true}))}catch{}
+    if(names.length)for(const [i,data] of (await fetchFiles(names)).entries()){files.set(names[i],data);fs.writeFileSync(path.join(out,names[i]),data)}
+    if(result.install?.cold)try{fs.writeFileSync(path.join(out,'install.log'),(await fetchFiles(['install.log']))[0])}catch{}
     return {...judge({spec,key,bytes,signature:sig.toString('utf8').trim(),files,out}),spec,timings,result};
   };
   const wait=async()=>{
@@ -308,7 +311,12 @@ export function shadow({repo,sha,jobs,logDir,config=readConfig(),log=console.log
   };
 }
 
-/** The whole server gates of a commit, cut the way the collector cuts them. */
+/** The very commands an evidence file recorded, so that its counts can be compared one to one. */
+export function evidenceJobs(evidence,gates=REMOTE_GATES) {
+  return gates.flatMap(id=>{const g=evidence.gates?.find(x=>x.id===id);return (g?.commands??[]).map((c,index)=>({gate:id,index,cwd:g.cwd??'.',commands:[c.command]}))});
+}
+
+/** The whole server gates of a commit, every file in exactly one lane. */
 export async function wholeJobs({repo,sha,gates=REMOTE_GATES,lanes=LIMITS.lanes}) {
   const m=gateScopeModule(repo);
   if(!m)throw new Error('this tree has no gate planner');
@@ -321,7 +329,9 @@ export async function wholeJobs({repo,sha,gates=REMOTE_GATES,lanes=LIMITS.lanes}
     if(id==='server-tests'){
       const lane=/(server-test-lane\.mjs) all\b/,shard=/--shard=\d+\/2\b/;
       if(list.length!==2||!list.every(l=>l.length===1&&lane.test(l[0])&&shard.test(l[0])))throw new Error('the server-tests gate has a shape this tool does not know');
-      list=[...Array.from({length:lanes},(_,i)=>[list[i?1:0][0].replace(shard,`--shard=${i+1}/${lanes}`).replace(lane,'$1 reuse')]),[list[0][0].replace(/ ?--shard=\d+\/2\b/,'').replace(lane,'$1 isolated')]];
+      // Every lane gets the first shard's file list. Each lane works out the split for itself, so with
+      // unequal lists (the repo names a few extra files in shard 1) some files run twice and some never.
+      list=[...Array.from({length:lanes},(_,i)=>[list[0][0].replace(shard,`--shard=${i+1}/${lanes}`).replace(lane,'$1 reuse')]),[list[0][0].replace(/ ?--shard=\d+\/2\b/,'').replace(lane,'$1 isolated')]];
     }
     return list.map((commands,index)=>({gate:id,index,cwd:def.cwd??'.',commands}));
   });
@@ -348,16 +358,18 @@ async function main() {
   const repo=path.resolve(v['repo-root']??process.cwd()),lanes=Number(v.lanes)||LIMITS.lanes;
   const sha=(await gitOf(repo)('rev-parse','--verify',`${v.commit}^{commit}`)).trim();
   const out=path.resolve(v.out??fs.mkdtempSync(path.join(os.tmpdir(),'hbots-ci-remote-')));
+  const against=v.against?JSON.parse(fs.readFileSync(v.against,'utf8')):null;
   let result;
   try{
-    const jobs=await wholeJobs({repo,sha,gates:v.gates?.split(',')??REMOTE_GATES,lanes});
+    const gates=v.gates?.split(',')??REMOTE_GATES;
+    const jobs=against?.sha===sha?evidenceJobs(against,gates):await wholeJobs({repo,sha,gates,lanes});
     const handle=await startRemote({repo,sha,jobs,config:{...config,limits:{...config.limits,lanes}},out,log:console.log});
     for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{void handle.stop().then(()=>process.exit(130))});
     result=await handle.wait();
   }catch(e){result={verdict:'unusable',why:e.message,gates:{},timings:{}}}
   const s=summary(result);
-  if(v.against){
-    const e=JSON.parse(fs.readFileSync(v.against,'utf8'));
+  if(against){
+    const e=against;
     s.compared=e.sha!==sha?{error:`the evidence is for ${e.sha}`}:Object.fromEntries(Object.entries(result.gates).map(([id,g])=>{const l=e.gates.find(x=>x.id===id);return [id,l?compareGate(g,{pass:l.exit===0,counts:l.counts}):null]}));
   }
   fs.mkdirSync(out,{recursive:true});

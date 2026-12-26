@@ -54,6 +54,8 @@ export function sandboxArgs(p) {
   ro('/usr','/usr');
   args.push('--symlink','usr/bin','/bin','--symlink','usr/bin','/sbin','--symlink','usr/lib','/lib','--symlink','usr/lib','/lib64');
   for(const file of ETC)args.push('--ro-bind-try',file,file);
+  // One test drives a real Brave: /usr/bin/brave is a script that starts this.
+  args.push('--ro-bind-try','/opt/brave-bin','/opt/brave-bin');
   for(const name of p.etcFiles)ro(path.join(p.etcDir,name),`/etc/${name}`);
   args.push('--proc','/proc','--dev','/dev');
   args.push('--perms','1777','--size',String((p.tmpMb??4096)*MB),'--tmpfs','/tmp','--perms','0700','--dir','/tmp/hbots-gate-ci');

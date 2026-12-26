@@ -11,7 +11,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {JOB_ID,LOG_NAME,depsKeyOf,folderHash,installInputs,pnpmPins,readPlain,sha256,sign} from './ci-common.mjs';
 import {IN,proxyDecision,publicAddress,sandboxArgs,startProxy,writeEtc} from './ci-sandbox.mjs';
-import {compareGate,countsOf,judge,preflightProblem,readConfig,shadow,startRemote,wholeJobs} from './ci-remote.mjs';
+import {compareGate,countsOf,evidenceJobs,judge,preflightProblem,readConfig,shadow,startRemote,wholeJobs} from './ci-remote.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url)),tree=path.resolve(here,'../../../..');
 for(const key of Object.keys(process.env))if(/^GATE_/.test(key))delete process.env[key];
@@ -120,7 +120,7 @@ test('the sandbox is built from nothing: no home, no run folder, no network, onl
   assert.ok(!args.includes('--bind')&&!args.includes('--dev-bind'),'a test run can write to nothing on disk');
   assert.match(all,/--overlay-src \/w\/deps --overlay-src \/w\/repo --tmp-overlay \/work\/hbots/);
   const sources=args.flatMap((a,i)=>/^--ro-bind/.test(a)?[args[i+1]]:[]);
-  for(const s of sources)assert.ok(s==='/usr'||s.startsWith('/w/')||s.startsWith('/etc/'),s);
+  for(const s of sources)assert.ok(s==='/usr'||s==='/opt/brave-bin'||s.startsWith('/w/')||s.startsWith('/etc/'),s);
   assert.ok(!sources.some(s=>/^\/(?:home|run|var|root|etc)?$/.test(s)));
   const install=sandboxArgs({...p,kind:'install',proxyDir:'/w/p',storeDir:'/w/store'});
   assert.deepEqual(install.flatMap((a,i)=>a==='--bind'?[install[i+1]]:[]),['/w/deps','/w/store']);
@@ -199,9 +199,15 @@ test('the whole server gate is cut into lanes that cover it once',async()=>{
   assert.equal(server.length,8);
   assert.deepEqual(server.slice(0,7).map(c=>/ reuse --shard=(\d\/7) /.exec(c)?.[1]),['1/7','2/7','3/7','4/7','5/7','6/7','7/7']);
   assert.match(server[7],/ isolated (?!.*--shard)/);
-  // The guards ride along once in the shared lanes, and are named for the isolated one.
-  assert.equal(server.slice(0,7).filter(c=>/Migrations\.registry/.test(c)).length,1);
+  // Every lane works out the split from its own list: unequal lists would leave files out.
+  assert.equal(new Set(server.slice(0,7).map(c=>c.replace(/--shard=\d\/7/,''))).size,1);
+  assert.match(server[0],/Migrations\.registry/);
   assert.equal(jobs.filter(j=>j.gate==='server-tsc').length,1);
+});
+
+test('a comparison runs the very commands the evidence recorded',()=>{
+  const evidence={gates:[{id:'server-tests',cwd:'apps/server',commands:[{command:'a --shard=1/2',exit:0},{command:'a --shard=2/2',exit:0}]},{id:'other',commands:[{command:'x'}]}]};
+  assert.deepEqual(evidenceJobs(evidence),[{gate:'server-tests',index:0,cwd:'apps/server',commands:['a --shard=1/2']},{gate:'server-tests',index:1,cwd:'apps/server',commands:['a --shard=2/2']}]);
 });
 
 // ---- The laptop's side of a run, against a stand-in worker --------------------------------------
