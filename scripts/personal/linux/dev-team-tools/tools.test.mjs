@@ -1057,7 +1057,7 @@ else console.log('Tests 1 passed (1)');`);
   // Nested in a heavy-job scope it does not own, the collector leaves that scope alone.
   const sibling=path.join(root,'sibling.pid'),unit=`heavy-job-${process.pid}${Date.now()%100000}`;
   const nested=run('systemd-run',['--user','--scope','--quiet','--collect',`--unit=${unit}`,'--','bash','-c',
-   `sleep 300 & echo $! > '${sibling}'; '${process.execPath}' '${path.join(here,'gate-evidence.mjs')}' "$@"`,'x',...args],
+   `sleep 300 >/dev/null 2>&1 & echo $! > '${sibling}'; '${process.execPath}' '${path.join(here,'gate-evidence.mjs')}' "$@"`,'x',...args],
    {env:jobEnv(lockBase(),{GATE_MEM_RESERVE_MB:'0',GATE_SKIP_PREFLIGHT:'1'}),timeout:60000});
   const sib=Number(fs.readFileSync(sibling,'utf8'));
   let sibAlive=true;try{process.kill(sib,0)}catch{sibAlive=false}
