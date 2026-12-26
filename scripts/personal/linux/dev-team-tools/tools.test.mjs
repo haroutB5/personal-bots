@@ -17,7 +17,7 @@ for(const key of Object.keys(process.env))if(key.startsWith('GATE_'))delete proc
 // So must the scope caps gate-evidence sets for its own heavy-job scope (HEAVY_JOB_MEMORY_HIGH=14G,
 // HEAVY_JOB_CPU_QUOTA, ...): the heavy-job tests check the defaults.
 for(const key of ['HEAVY_JOB_MEMORY_HIGH','HEAVY_JOB_MEMORY_MAX','HEAVY_JOB_SWAP_MAX','HEAVY_JOB_CPU_QUOTA'])delete process.env[key];
-const run=(cmd,args,opts={})=>spawnSync(cmd,args,{encoding:'utf8',timeout:15000,...opts});
+const run=(cmd,args,opts={})=>spawnSync(cmd,args,{encoding:'utf8',timeout:60000,...opts});
 const node=(name,args,opts={})=>run(process.execPath,[path.join(here,name),...args],opts);
 const installScope=(repo)=>{
  const lib=path.join(repo,'scripts/personal/linux/hbots-release/lib');
@@ -277,8 +277,17 @@ test('server-tests lanes and e2e run together within the CPU budget, one at a ti
    fs.writeFileSync(fixture,`import fs from 'node:fs';
 const kind=process.argv[2];
 if(kind.startsWith('server-tests')||kind==='e2e'){
-  fs.appendFileSync(process.env.STARTS,kind+':'+Date.now()+'\\n');
-  await new Promise((resolve)=>setTimeout(resolve,400));
+  // With WAIT_FOR set, each waits to see that many started, so only jobs that run side by
+  // side get through; a slow PC only makes them wait longer.
+  const started=()=>fs.readFileSync(process.env.STARTS,'utf8').split('\\n').filter((line)=>line.startsWith('start ')).length;
+  fs.appendFileSync(process.env.STARTS,'start '+kind+'\\n');
+  const until=Date.now()+30000;
+  while(started()<Number(process.env.WAIT_FOR??0)){
+    if(Date.now()>until){console.error(kind+' never saw the others start');process.exit(1)}
+    await new Promise((resolve)=>setTimeout(resolve,20));
+  }
+  await new Promise((resolve)=>setTimeout(resolve,100));
+  fs.appendFileSync(process.env.STARTS,'end '+kind+'\\n');
 }
 if(kind==='e2e') console.log(JSON.stringify({failed:0,journeys:(process.argv[3]||'j0,j1,j2,j3,j4').split(',').map(id=>({id,ok:true}))}));
 else console.log('Tests 3 passed (3)');`);
@@ -289,23 +298,20 @@ else console.log('Tests 3 passed (3)');`);
    const args=['--version','1.2.3','--release',release,'--repo-root',repo,'--releases-dir',releases,'--gates-json',defFile];
    const r=node('gate-evidence.mjs',args,{env:jobEnv(lockBase(),{STARTS:starts,GATE_MEM_RESERVE_MB:'0',...extra})});
    assert.equal(r.status,0,r.stdout+r.stderr);
-   const rows=fs.readFileSync(starts,'utf8').trim().split('\n').map((line)=>line.split(':')).map(([id,at])=>[id,Number(at)]);
+   const rows=fs.readFileSync(starts,'utf8').trim().split('\n').map((line)=>line.split(' '));
    const evidence=JSON.parse(fs.readFileSync(path.join(dir,'gate-evidence.json'),'utf8'));
    return {rows,evidence,stdout:r.stdout,dir};
   }finally{fs.rmSync(root,{recursive:true,force:true})}
  };
- const together=once({});
- const times=together.rows.map(([,at])=>at);
- assert.equal(together.rows.length,3,'two lanes and e2e');
- assert.ok(Math.max(...times)-Math.min(...times)<350,`all three start together: spread ${Math.max(...times)-Math.min(...times)} ms`);
+ const together=once({WAIT_FOR:'3'});
+ assert.equal(together.rows.filter(([what])=>what==='start').length,3,'two lanes and e2e');
  // The waterfall: printed, and kept in the evidence with every planned gate.
  assert.match(together.stdout,/^gate timing: \d+ s wall, \d+ s if serial; budget \d+ of \d+ cores/m);
  assert.match(together.stdout,/^  server-tests +whole +start +\d+ s +\d+ s +2 jobs PASS/m);
  assert.equal(together.evidence.timing.rows.length,11,"ten gates and the pre-gate");
  assert.equal(together.evidence.gates.find(g=>g.id==='server-tests').timing.jobs.length,2);
  const serial=once({GATE_CPU_BUDGET:'1'});
- const sorted=serial.rows.map(([,at])=>at).sort((a,b)=>a-b);
- for(let i=1;i<sorted.length;i++)assert.ok(sorted[i]-sorted[i-1]>=350,`budget 1 runs one job at a time: gap ${sorted[i]-sorted[i-1]} ms`);
+ assert.deepEqual(serial.rows.map(([what])=>what),['start','end','start','end','start','end'],'budget 1 runs one job at a time');
  assert.equal(serial.evidence.timing.cpuBudget,1);
 });
 test('a selected server-tests set is cut into balanced chunks whose union is the plan, guards in the first only',()=>{
