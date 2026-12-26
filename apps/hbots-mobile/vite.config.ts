@@ -3,11 +3,11 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { defineConfig } from "vite-plus";
 
-// Files that replace a module need a fresh module graph; the rest share their worker's, so
+// Files that replace a module or a global need a fresh module graph; the rest share their worker's, so
 // react-native stubs and our own modules load once per worker, not once per file.
 const TESTS = ["src/**/*.test.ts", "scripts/**/*.test.ts"];
 const MOCKING = NodeFS.globSync(TESTS, { cwd: import.meta.dirname }).filter((file) =>
-  /\bvi\.(?:mock|doMock)\(/.test(
+  /\bvi\.(?:mock|doMock|resetModules|stubGlobal|stubEnv)\(/.test(
     NodeFS.readFileSync(NodePath.join(import.meta.dirname, file), "utf8"),
   ),
 );
