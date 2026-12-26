@@ -387,6 +387,8 @@ describe("repack or Gradle", () => {
       const after = await checkout.build();
       expect(after.out).toContain("repacking is off, a drift check failed");
       expect(after).toMatchObject({ code: 0, ran: ["gradle"] });
+      expect(await checkout.build({}, drift)).toMatchObject({ code: 1, ran: [] });
+      expect(await checkout.build({ HBOTS_REPACK: "only" })).toMatchObject({ code: 1, ran: [] });
     }));
 
   it("drift check: runs no Gradle build when there is nothing to compare", () =>

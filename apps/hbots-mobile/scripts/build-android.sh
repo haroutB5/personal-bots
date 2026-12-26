@@ -55,9 +55,9 @@ if hbots_repack_on; then
     echo "build-android: repacked, no Gradle build"
     exit 0
   fi
-  [[ $HBOTS_REPACK != only ]] || fail "HBOTS_REPACK=only: not running Gradle"
   base_key=$(hbots_base_key)
 fi
+[[ ${HBOTS_REPACK:-off} != only ]] || fail "HBOTS_REPACK=only: not running Gradle"
 
 hbots_android_prepare
 (cd android && ./gradlew assembleRelease "${hbots_gradle_args[@]}" -PreactNativeArchitectures=arm64-v8a)
