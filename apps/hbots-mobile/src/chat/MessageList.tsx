@@ -1241,7 +1241,7 @@ const ChatRow = memo(function ChatRow({ inputs, shared }: RowViewProps) {
   } = shared;
   const row = inputs.row;
   if (row.kind === "work") {
-    return <LiveWorkRow work={row.work} />;
+    return <LiveWorkRow work={row.work} live={!inputs.stale} />;
   }
   if (row.kind === "pending") {
     return (

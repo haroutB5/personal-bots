@@ -27,6 +27,7 @@ import type { BulkChatOptions } from "@hbots/personal-client/bots/bulkChatAction
 import { botThreadRows, type BotThreadRow } from "@hbots/personal-client/feed/botThreadRows";
 
 import type { ChatEnvironment } from "../chat/chatEnvironment";
+import { useLinkFreshness } from "../chat/useLinkFreshness";
 import type { NativePersonal } from "../personal/nativePersonalClient";
 import { useBotShells } from "../personal/useBotShells";
 import { BotAvatar } from "../shell/BotAvatar";
@@ -130,7 +131,8 @@ export function BotThreadsScreen({
     ];
   }, [archivedLinks.data, lazyArchived, list.data]);
 
-  const { shells } = useBotShells(native, environmentId);
+  const { shells, fresh } = useBotShells(native, environmentId);
+  const live = useLinkFreshness(native, { subject: environmentId, synced: fresh }) === "live";
 
   const screen = threadsScreenState(botId, { bots: list.data?.bots ?? null, error: list.error });
   const bot = screen.kind === "ready" ? screen.bot : null;
@@ -397,6 +399,7 @@ export function BotThreadsScreen({
                     key={row.link.threadId}
                     row={row}
                     now={wakeClock}
+                    live={live}
                     selected={selection.ids.has(row.link.threadId)}
                     unread={unread.has(row.link.threadId)}
                     onToggle={(toggled) =>
@@ -477,6 +480,7 @@ export function BotThreadsScreen({
                   key={row.link.threadId}
                   row={row}
                   now={wakeClock}
+                  live={live}
                   unread={unread.has(row.link.threadId)}
                   onOpen={openRow}
                   onSelect={(held) => enterSelect("active", held.link.threadId)}
@@ -530,6 +534,7 @@ export function BotThreadsScreen({
                         key={row.link.threadId}
                         row={row}
                         now={wakeClock}
+                        live={live}
                         onOpen={openRow}
                         onSelect={(held) => enterSelect("archived", held.link.threadId)}
                         onAction={onRowAction}

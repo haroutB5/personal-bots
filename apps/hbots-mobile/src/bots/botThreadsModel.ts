@@ -8,10 +8,13 @@ import {
 } from "@hbots/personal-client/bots/chatSelection";
 import { isChatPinned } from "@hbots/personal-client/bots/chatState";
 import {
+  botStatus,
+  isBotWorking,
   isThreadLive,
   isThreadRateLimited,
   isThreadWorkingInBackground,
   threadNeedsAttention,
+  type BotSummary,
 } from "@hbots/personal-client/bots/botSummaries";
 import { isChatUnread, type ChatSeenState } from "@hbots/personal-client/bots/unreadChats";
 import type { BotThreadRow } from "@hbots/personal-client/feed/botThreadRows";
@@ -248,26 +251,45 @@ export type RowStatus =
   | { readonly kind: "none" }
   | { readonly kind: "needsYou"; readonly label: "Needs you" }
   | { readonly kind: "rateLimited"; readonly label: "Rate limited" }
-  | { readonly kind: "working"; readonly label: "Working" };
+  | { readonly kind: "working"; readonly label: "Working" }
+  | { readonly kind: "wasWorking"; readonly label: "Was working" };
 
-export function rowStatus(row: BotThreadRow): RowStatus {
+/** `live` is false while the list is a saved copy: a bot that worked then may be done by now. */
+export function rowStatus(row: BotThreadRow, live = true): RowStatus {
   if (threadNeedsAttention(row.shell)) return { kind: "needsYou", label: "Needs you" };
   if (isThreadRateLimited(row.shell)) return { kind: "rateLimited", label: "Rate limited" };
   if (isThreadLive(row.shell) || isThreadWorkingInBackground(row.shell)) {
-    return { kind: "working", label: "Working" };
+    return live
+      ? { kind: "working", label: "Working" }
+      : { kind: "wasWorking", label: "Was working" };
   }
   return { kind: "none" };
 }
 
+/** A bot's status line in the Bots list. What the owner has to do is still true in a saved copy. */
+export function botRowStatus(
+  summary: BotSummary,
+  now: number,
+  live: boolean,
+): ReturnType<typeof botStatus> {
+  const status = botStatus(summary, now);
+  return live || status.tone === "review" || !isBotWorking(summary)
+    ? status
+    : { label: "Was working", tone: "normal" };
+}
+
 /** What a screen reader hears for an open chat row. */
-export function rowAccessibilityLabel(row: BotThreadRow, unread: boolean): string {
+export function rowAccessibilityLabel(row: BotThreadRow, unread: boolean, live = true): string {
+  const status = rowStatus(row, live);
   return [
     row.shell.title,
     ...(isChatPinned(row.link) ? ["pinned"] : []),
     ...(unread ? ["unread"] : []),
-    ...(rowStatus(row).kind === "none"
+    ...(status.kind === "none"
       ? []
-      : [rowStatus(row).kind === "working" ? "working" : "needs attention"]),
+      : status.kind === "working" || status.kind === "wasWorking"
+        ? [status.label.toLowerCase()]
+        : ["needs attention"]),
   ].join(", ");
 }
 

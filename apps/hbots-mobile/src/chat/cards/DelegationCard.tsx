@@ -153,7 +153,17 @@ export function DelegationCard({
       <Text style={styles.title}>{task.title}</Text>
 
       <View style={styles.statusRow}>
-        <View style={[styles.statusDot, { backgroundColor: TONE_COLOR[card.tone] }]} />
+        <View
+          style={[
+            styles.statusDot,
+            {
+              backgroundColor:
+                card.tone === "live" && context.stale === true
+                  ? tokens.textTertiary
+                  : TONE_COLOR[card.tone],
+            },
+          ]}
+        />
         <Text style={styles.status} numberOfLines={1}>
           {card.status}
         </Text>

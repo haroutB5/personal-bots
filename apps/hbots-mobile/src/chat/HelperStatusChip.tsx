@@ -13,9 +13,15 @@ import { tokens } from "../shell/tokens";
  */
 export function HelperStatusChip({
   status,
+  live,
   onPress,
 }: {
   readonly status: HelperStatus;
+  /**
+   * False while the chat shows a saved copy: the row stays, so the header keeps its height, but
+   * it is grey and opens nothing.
+   */
+  readonly live: boolean;
   readonly onPress: () => void;
 }) {
   return (
@@ -23,12 +29,18 @@ export function HelperStatusChip({
       <Pressable
         onPress={onPress}
         accessibilityRole="button"
-        accessibilityLabel={status.accessibilityLabel}
+        accessibilityLabel={live ? status.accessibilityLabel : `Last seen: ${status.chipText}`}
+        accessibilityState={{ disabled: !live }}
+        disabled={!live}
         testID="helper-status-chip"
         style={({ pressed }) => [styles.chip, pressed ? styles.chipPressed : null]}
       >
-        <View style={styles.dot} />
-        <Text style={styles.text} numberOfLines={1} maxFontSizeMultiplier={1.2}>
+        <View style={[styles.dot, live ? null : styles.dotStale]} />
+        <Text
+          style={[styles.text, live ? null : styles.textStale]}
+          numberOfLines={1}
+          maxFontSizeMultiplier={1.2}
+        >
           {status.chipText}
         </Text>
       </Pressable>
@@ -103,6 +115,8 @@ const styles = StyleSheet.create({
   chipPressed: { backgroundColor: tokens.raised },
   dot: { width: 6, height: 6, borderRadius: 999, backgroundColor: tokens.working },
   text: { color: tokens.textSecondary, fontSize: 12, lineHeight: 17, flexShrink: 1 },
+  dotStale: { backgroundColor: tokens.textTertiary },
+  textStale: { color: tokens.textTertiary },
   subtitle: { color: tokens.textSecondary, fontSize: 13, lineHeight: 18, marginBottom: 8 },
   helper: {
     paddingVertical: 10,

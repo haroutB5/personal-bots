@@ -85,6 +85,7 @@ import type { OpenPerformanceStream } from "../computer/usePerformanceFeed";
 import { backoffMs } from "../connection";
 import { classifyFailure } from "../failure";
 import { createNativePorts, type NativeBlob } from "../platform/nativePorts";
+import { createChatSyncTimes, type ChatSyncTimes } from "./chatSyncTimes";
 import { createNativeEnvironmentCache } from "./nativeCache";
 import { subscribeConnectedPhase } from "./connectionSubscription";
 import { connectWithDeadline } from "./connectDeadline";
@@ -147,8 +148,11 @@ const offlineState = (
  * snapshot; activity lands with the socket a moment later. Threads settle into
  * `nativeCache.ts`, which is what makes a chat reopen paint at once.
  */
-function makeShellCache(onThreadRemoved?: (environmentId: string, threadId: string) => void) {
-  return createNativeEnvironmentCache(onThreadRemoved);
+function makeShellCache(
+  onThreadRemoved: (environmentId: string, threadId: string) => void,
+  onThreadSaved: (threadId: string, snapshotSequence: number) => void,
+) {
+  return createNativeEnvironmentCache(onThreadRemoved, onThreadSaved);
 }
 
 function useRefValue<A>(ref: SubscriptionRef.SubscriptionRef<A>): A {
@@ -241,6 +245,8 @@ export interface NativePersonal {
   readonly resumeConnection: () => void;
   /** Calls the listener on every inbound socket frame. Returns the stop function. */
   readonly subscribeFrames: (listener: () => void) => () => void;
+  /** When each chat last matched the laptop, for the age of an offline copy. */
+  readonly chatSyncTimes: ChatSyncTimes;
   readonly dispose: () => Promise<void>;
 }
 
@@ -331,11 +337,15 @@ export function createNativePersonal(
           )) as EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"],
   });
 
-  const cache = makeShellCache((environmentId, threadId) => {
-    for (const messageId of wipeOutgoingThread(ports.kv, environmentId, threadId)) {
-      void deleteOutboxBlobs(messageId);
-    }
-  });
+  const chatSyncTimes = createChatSyncTimes(ports.kv);
+  const cache = makeShellCache(
+    (environmentId, threadId) => {
+      for (const messageId of wipeOutgoingThread(ports.kv, environmentId, threadId)) {
+        void deleteOutboxBlobs(messageId);
+      }
+    },
+    (threadId, sequence) => chatSyncTimes.saved(threadId, sequence, socketAlive, Date.now()),
+  );
   const loader = threadSnapshotLoader(stored);
 
   // A chat opened before this read finishes subscribes with the default and follows the
@@ -818,6 +828,7 @@ export function createNativePersonal(
       wakeResume = null;
       wake?.();
     },
+    chatSyncTimes,
     subscribeFrames: (listener) => {
       frameListeners.add(listener);
       return () => {

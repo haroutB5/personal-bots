@@ -16,6 +16,8 @@ export interface CardContext {
   /** The chat the cards are in, for the question card's commands. */
   readonly threadId: string;
   readonly nowMs: number;
+  /** The chat shows a saved copy (offline, or not caught up yet), so no card may look live. */
+  readonly stale?: boolean;
   /** The bot whose chat this is, as every card's aria label names it. */
   readonly botName: string;
   readonly botNameOf: (botId: string) => string | undefined;

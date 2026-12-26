@@ -71,6 +71,7 @@ export function useChatCards(input: {
   readonly botName: string;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly nowMs: number;
+  readonly stale: boolean;
   readonly onOpenChat: (botId: string, threadId: string) => void;
   readonly voiceCallsEnabled: boolean;
   readonly onStartCall: (() => void) | null;
@@ -144,8 +145,8 @@ export function useChatCards(input: {
   const [secretOutcomes, setSecretOutcomes] = useState<ReadonlyMap<string, SecretRequestOutcome>>(
     () => new Map(),
   );
-  const [secretHistory, setSecretHistory] = useState<ReadonlyArray<SecretRequestHistoryEntry>>(
-    () => (environmentId === null ? [] : readSecretOutcomeHistory(environmentId)),
+  const [secretHistory, setSecretHistory] = useState<ReadonlyArray<SecretRequestHistoryEntry>>(() =>
+    environmentId === null ? [] : readSecretOutcomeHistory(environmentId),
   );
   const [respondingSecretIds, setRespondingSecretIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -424,6 +425,7 @@ export function useChatCards(input: {
       environmentId,
       threadId,
       nowMs: input.nowMs,
+      stale: input.stale,
       botName: input.botName,
       botNameOf: (botId) => botsById.get(botId)?.name,
       findBot: (botId) => botsById.get(botId) ?? null,
@@ -459,6 +461,7 @@ export function useChatCards(input: {
       input.onStartCall,
       input.onRevealCard,
       input.providers,
+      input.stale,
       native,
       provideSecret,
       respondingApprovalIds,

@@ -173,6 +173,7 @@ import {
   OUTBOX_STORAGE_KEY,
 } from "@hbots/personal-client/composer/outbox";
 import { OUTGOING_INDEX_KEY, outgoingStorageKey } from "../chat/composerSendModel";
+import { CHAT_SYNC_TIMES_KEY } from "../personal/chatSyncTimes";
 import {
   createFileBlobStore,
   createSecureKeyValueStore,
@@ -297,6 +298,12 @@ describe("wipe on sign-out and revoke", () => {
     expect(filesUnder(CACHE)).toEqual([]);
     expect(fs.dirs.has(CACHE)).toBe(false);
     expect(fs.keyDeletes).toBe(1);
+  });
+
+  it("forgets which chats synced when", async () => {
+    fs.secure.set(secureStoreKey(CHAT_SYNC_TIMES_KEY), '[["thread-1",7,1766770000000]]');
+    await wipeLocalData();
+    expect(fs.secure.has(secureStoreKey(CHAT_SYNC_TIMES_KEY))).toBe(false);
   });
 
   it("reads nothing after the wipe, and caches again for the next session", async () => {

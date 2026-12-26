@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 
 import type { EnvironmentThreadShell } from "@hbots/personal-client/bots/threadShell";
@@ -9,6 +9,8 @@ import type { NativePersonal } from "./nativePersonalClient";
 export interface BotShells {
   readonly shells: ReadonlyArray<EnvironmentThreadShell>;
   readonly status: "empty" | "synchronizing" | "live";
+  /** The shells came over the connection that is open now, not over one that dropped. */
+  readonly fresh: boolean;
   readonly error: string | null;
   readonly refresh: () => void;
 }
@@ -22,6 +24,11 @@ export function useBotShells(native: NativePersonal, environmentId: EnvironmentI
   const store = native.bots.usePersonalBotShells(environmentId);
   const list = native.bots.usePersonalBotsList(environmentId);
   const connection = native.useConnectionState();
+  const connected = connection.phase === "connected";
+  // Every subscribe starts with a snapshot, which is a new map. The map that was here while the
+  // connection was down stays old until then.
+  const [oldData, setOldData] = useState(connected ? null : store.data);
+  if (!connected && oldData !== store.data) setOldData(store.data);
 
   const shells = useMemo<ReadonlyArray<EnvironmentThreadShell>>(
     () =>
@@ -62,7 +69,8 @@ export function useBotShells(native: NativePersonal, environmentId: EnvironmentI
 
   return {
     shells,
-    status: connection.phase !== "connected" ? "empty" : store.isSuccess ? "live" : "synchronizing",
+    status: !connected ? "empty" : store.isSuccess ? "live" : "synchronizing",
+    fresh: connected && store.data !== null && store.data !== oldData,
     error: store.error,
     refresh: store.refresh,
   };

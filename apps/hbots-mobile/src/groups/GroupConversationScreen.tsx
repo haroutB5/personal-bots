@@ -165,6 +165,7 @@ export function GroupConversationScreen({
     botName: group?.name ?? "Group",
     providers,
     nowMs: now,
+    stale: false,
     onOpenChat,
     voiceCallsEnabled: false,
     onStartCall: null,

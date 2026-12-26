@@ -106,6 +106,7 @@ import { localImages } from "./localImages";
 import { shrinkDrafts } from "./photoDrafts";
 import { photosToWarm } from "./photoThumb";
 import { draftKey } from "./linkDraft";
+import { stopOffered, type LinkFreshness } from "./linkFreshness";
 import { withSendHold } from "../personal/backgroundHolds";
 import { blockedMessage } from "../share/pickerModel";
 import { discardCameraDraft, discardShare, readShare, shrinkPhoto } from "../share/shareIntake";
@@ -205,6 +206,7 @@ export function Composer({
   bot,
   botName,
   working,
+  freshness,
   supportsActiveSteering = true,
   replyTo,
   onClearReply,
@@ -223,6 +225,8 @@ export function Composer({
   readonly bot: PersonalBot | null;
   readonly botName: string;
   readonly working: boolean;
+  /** Stop needs the laptop, so it only shows while the chat is live. Sending never waits for this. */
+  readonly freshness: LinkFreshness;
   readonly supportsActiveSteering?: boolean;
   readonly replyTo: PersonalReplyQuote | null;
   readonly onClearReply: () => void;
@@ -391,7 +395,7 @@ export function Composer({
   };
 
   const hasContent = hasDraftContent(draft) || skillChips.length > 0;
-  const showStop = working && !hasContent;
+  const showStop = stopOffered(working, freshness) && !hasContent;
   const canSend = hasContent && !preparing;
 
   /**
@@ -1400,7 +1404,9 @@ export function Composer({
           </Pressable>
         </View>
         {showStop ? (
+          // Keyed apart: Android would reuse Send's view and keep its "disabled" flag on Stop.
           <Pressable
+            key="stop"
             onPress={() => void stop()}
             accessibilityRole="button"
             accessibilityLabel="Stop"
@@ -1415,6 +1421,7 @@ export function Composer({
           </Pressable>
         ) : (
           <Pressable
+            key="send"
             onPress={() => void send()}
             onLongPress={() => {
               if (canSend && working && supportsActiveSteering) setSendMenuOpen(true);
@@ -1435,7 +1442,7 @@ export function Composer({
           </Pressable>
         )}
       </View>
-      {offline ? (
+      {freshness === "offline" ? (
         <Text style={styles.offline}>
           Offline. Your draft is saved and sends when the laptop is back.
         </Text>

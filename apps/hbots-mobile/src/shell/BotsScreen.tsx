@@ -1,6 +1,5 @@
 import {
   approvalThreadIdOf,
-  botStatus,
   buildBotSummaries,
   filterBotSummaries,
   isBotWorking,
@@ -57,6 +56,7 @@ import { noteStartMark, takeStartReport } from "../personal/startPerf";
 import { useBotShells } from "../personal/useBotShells";
 import { mergePersonalGroups } from "@hbots/personal-client/groups/personalGroups";
 import { GroupAvatarCluster } from "../groups/GroupAvatarCluster";
+import { botRowStatus } from "../bots/botThreadsModel";
 import { groupChatsSections } from "../groups/groupScreenModel";
 import { SwipeToDeleteRow } from "../components/SwipeToDeleteRow";
 import { closeAllSwipeRows, touchOutsideSwipeRows } from "../components/swipeDeleteRows";
@@ -91,6 +91,7 @@ import { UpdatePermissionBanner } from "./UpdatePermissionBanner";
 import { PersonalUsageStrip } from "./PersonalUsageStrip";
 import { SystemStatsLine } from "./SystemStatsLine";
 import { tokens } from "./tokens";
+import { useLinkFreshness } from "../chat/useLinkFreshness";
 import { useNow } from "../chat/useNow";
 
 const SKELETON_ROWS = 4;
@@ -100,10 +101,6 @@ const START_REPORT_WAIT_MS = 15_000;
 function sendStartReport(): void {
   const body = takeStartReport(processStartAt());
   if (body !== null) reportPerf(body);
-}
-
-function statusColor(summary: BotSummary, now: number): string {
-  return botStatus(summary, now).tone === "review" ? tokens.reviewText : tokens.textSecondary;
 }
 
 const LIFT_SCALE = 1.1;
@@ -144,6 +141,7 @@ function useScreenReader(): boolean {
 function PinnedTile({
   summary,
   now,
+  live,
   slot,
   renderIndex,
   count,
@@ -157,6 +155,8 @@ function PinnedTile({
 }: {
   readonly summary: BotSummary;
   readonly now: number;
+  /** False while the list is a saved copy. */
+  readonly live: boolean;
   /** The tile's place in the order on screen. */
   readonly slot: number;
   /** Where the strip mounts this tile; changes only when the mount order is reset. */
@@ -171,8 +171,15 @@ function PinnedTile({
   readonly onMove: (delta: -1 | 1) => void;
   readonly onOpenActions: () => void;
 }) {
-  const status = botStatus(summary, now);
-  const badge = status.tone === "review" ? "attention" : isBotWorking(summary) ? "working" : null;
+  const status = botRowStatus(summary, now, live);
+  const badge =
+    status.tone === "review"
+      ? "attention"
+      : !isBotWorking(summary)
+        ? null
+        : live
+          ? "working"
+          : "wasWorking";
   const unread = summary.unreadChats ?? 0;
   const botId = summary.bot.botId as string;
   // The responder is created once, so it reads the current props from here.
@@ -381,6 +388,7 @@ function PinnedTile({
               style={[
                 styles.tileBadge,
                 badge === "attention" ? styles.tileBadgeAttention : styles.tileBadgeWorking,
+                badge === "wasWorking" ? styles.staleDot : null,
               ]}
             />
           ) : null}
@@ -400,17 +408,19 @@ function PinnedTile({
 function BotRow({
   summary,
   now,
+  live,
   last,
   onPress,
   onLongPress,
 }: {
   readonly summary: BotSummary;
   readonly now: number;
+  readonly live: boolean;
   readonly last: boolean;
   readonly onPress: () => void;
   readonly onLongPress: () => void;
 }) {
-  const status = botStatus(summary, now);
+  const status = botRowStatus(summary, now, live);
   const unread = summary.unreadChats ?? 0;
   return (
     <Pressable
@@ -439,7 +449,9 @@ function BotRow({
               {summary.modelShortLabel}
             </Text>
           ) : null}
-          {isBotWorking(summary) ? <View style={styles.liveDot} /> : null}
+          {isBotWorking(summary) ? (
+            <View style={[styles.liveDot, live ? null : styles.staleDot]} />
+          ) : null}
           {summary.lastActivityMs !== null ? (
             <Text style={styles.rowTime} maxFontSizeMultiplier={1.6}>
               {formatRelativeTime(summary.lastActivityMs, now)}
@@ -449,7 +461,10 @@ function BotRow({
         <View style={styles.rowStatusLine}>
           {status.tone === "waiting" ? <View style={styles.waitingRing} /> : null}
           <Text
-            style={[styles.rowStatus, { color: statusColor(summary, now) }]}
+            style={[
+              styles.rowStatus,
+              { color: status.tone === "review" ? tokens.reviewText : tokens.textSecondary },
+            ]}
             numberOfLines={1}
             maxFontSizeMultiplier={1.6}
           >
@@ -473,9 +488,11 @@ function BotRow({
 
 function GroupChatRow({
   row,
+  live,
   bots,
   onPress,
 }: {
+  readonly live: boolean;
   readonly row: ReturnType<typeof groupChatsSections>["groups"][number];
   readonly bots: ReadonlyArray<PersonalBot>;
   readonly onPress: () => void;
@@ -485,11 +502,12 @@ function GroupChatRow({
     const bot = byId.get(botId);
     return bot === undefined ? [] : [bot];
   });
+  const statusLabel = row.live && !live ? "Was working" : row.statusLabel;
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`${row.name}, ${row.subtitle}, ${row.statusLabel}`}
+      accessibilityLabel={`${row.name}, ${row.subtitle}, ${statusLabel}`}
       style={({ pressed }) => [styles.groupRow, pressed ? styles.groupRowPressed : null]}
     >
       <GroupAvatarCluster bots={members} memberCount={row.memberIds.length} size={40} />
@@ -508,14 +526,16 @@ function GroupChatRow({
             style={[
               styles.groupStatusDot,
               row.live
-                ? styles.groupStatusLive
+                ? live
+                  ? styles.groupStatusLive
+                  : null
                 : row.tone === "review"
                   ? styles.groupStatusReview
                   : null,
             ]}
           />
           <Text style={styles.groupRowStatus} numberOfLines={1}>
-            {`${row.subtitle} · ${row.statusLabel}`}
+            {`${row.subtitle} · ${statusLabel}`}
           </Text>
         </View>
       </View>
@@ -626,6 +646,8 @@ export function BotsScreen({
   const { feed: groupsFeed } = native.groups.usePersonalGroupsFeed(environmentId);
   const providers = native.useProviders();
   const botShells = useBotShells(native, environmentId);
+  const live =
+    useLinkFreshness(native, { subject: environmentId, synced: botShells.fresh }) === "live";
   const connection = native.useConnectionState();
   const [snapshot, setSnapshot] = useState<ChatsSnapshot | null>(() =>
     readChatsSnapshot(native.client.ports.kv, environmentId),
@@ -1174,6 +1196,7 @@ export function BotsScreen({
               <GroupChatRow
                 key={row.groupId}
                 row={row}
+                live={live}
                 bots={list.data?.bots ?? []}
                 onPress={() => onOpenGroup(row.groupId)}
               />
@@ -1185,6 +1208,7 @@ export function BotsScreen({
                   <GroupChatRow
                     key={row.groupId}
                     row={row}
+                    live={live}
                     bots={list.data?.bots ?? []}
                     onPress={() => onOpenGroup(row.groupId)}
                   />
@@ -1273,6 +1297,7 @@ export function BotsScreen({
                       key={botId}
                       summary={summary}
                       now={now}
+                      live={live}
                       slot={slot}
                       renderIndex={renderIndex}
                       count={pinnedSummaries.length}
@@ -1299,6 +1324,7 @@ export function BotsScreen({
                     <BotRow
                       summary={summary}
                       now={now}
+                      live={live}
                       last={index === split.rest.length - 1}
                       onPress={() => openSummary(summary)}
                       onLongPress={() => setActionBot(summary)}
@@ -1546,6 +1572,7 @@ const styles = StyleSheet.create({
     backgroundColor: tokens.working,
     marginLeft: 8,
   },
+  staleDot: { backgroundColor: tokens.textTertiary },
   rowTime: {
     color: tokens.textTertiary,
     fontSize: 13,

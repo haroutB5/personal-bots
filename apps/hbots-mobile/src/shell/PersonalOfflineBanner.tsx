@@ -13,6 +13,7 @@ import {
   type RestartOutcome,
 } from "../settings/restartLaptopModel";
 import { tokens } from "./tokens";
+import { useLinkFreshness } from "../chat/useLinkFreshness";
 import { useTimeZone } from "../time/useTimeZone";
 
 const LAST_CONTACT_PREFIX = "t3.personal.lastContact.";
@@ -57,13 +58,11 @@ export function PersonalOfflineBanner({ native }: { readonly native: NativePerso
     return () => clearInterval(timer);
   }, [connection.phase, native]);
 
-  const phase =
-    connection.phase === "backoff"
-      ? "offline"
-      : connection.phase === "blocked"
-        ? "error"
-        : connection.phase;
-  const text = offlineBannerText(phase, lastContact, now);
+  // The same rule as the chat header: a short drop shows nothing, and a retry (phase
+  // "connecting" after a failure) stays offline, or the banner would blink on every attempt.
+  const offline =
+    useLinkFreshness(native, { subject: native.environmentId, synced: true }) === "offline";
+  const text = offline ? offlineBannerText("offline", lastContact, now) : null;
   if (text === null) return null;
 
   const confirmOpen = confirmGeneration === connection.generation;
@@ -72,7 +71,7 @@ export function PersonalOfflineBanner({ native }: { readonly native: NativePerso
       ? outcomeState.outcome
       : null;
 
-  const showRestartAction = native.canRestartLaptop && (phase === "offline" || phase === "error");
+  const showRestartAction = native.canRestartLaptop;
 
   const confirmRestart = async () => {
     if (sending) return;

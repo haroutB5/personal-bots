@@ -4,6 +4,8 @@ import { act, createElement } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { tokens } from "../shell/tokens";
+
 vi.mock("react-native", async () => {
   const { createElement: h } = await import("react");
   const component =
@@ -81,5 +83,21 @@ describe("live work row height", () => {
 
     expect(workingHeight).toBe(24);
     expect(settledHeight).toBe(workingHeight);
+  });
+
+  it("stays the same in a saved copy, with a still grey dot instead of the live one", () => {
+    const work = { phase: "working", runId: "r1", waitingOnBackground: false, current: null };
+    act(() => {
+      tree = create(createElement(LiveWorkRow, { work: work as never, live: false }));
+    });
+    const root = tree!.root;
+    expect(root.findAllByType("PulseDot" as never)).toHaveLength(0);
+    expect(root.findAllByProps({ accessibilityRole: "progressbar" })).toHaveLength(0);
+    const row = root.findByProps({ accessibilityLabel: "Last seen working: Starting…" });
+    expect(rowHeight(row)).toBe(24);
+    const dot = row.findAll((node) => (node.type as unknown) === "View" && node !== row).at(-1)!;
+    expect(Object.assign({}, ...dot.props.style)).toMatchObject({
+      backgroundColor: tokens.textTertiary,
+    });
   });
 });
