@@ -104,7 +104,8 @@ export async function runPreGate({repo,changedPaths,guardCommand,plans,logDir,en
   const ok=results.every(r=>r.ok);
   return {ok,seconds:(Date.now()-t0)/1000,results};
 }
-const rank=(check)=>['gate-scope','server guards'].indexOf(check.id)===-1?1:0;
+// bundle-scan builds the phone bundle, about 45 s.
+const rank=(check)=>['gate-scope','server guards'].includes(check.id)||check.command.includes('bundle-scan')?0:1;
 export const preGateLines=(run)=>[
   `pre-gate: ${run.ok?'PASS':'FAIL'} (${run.seconds.toFixed(0)} s, ${run.results.length} checks)`,
   ...run.results.map(r=>`  ${r.ok?'PASS':'FAIL'} ${r.id} (${r.seconds.toFixed(0)} s)${r.ok?'':`: ${r.detail}${r.log?`; log ${r.log}`:''}`}`),
