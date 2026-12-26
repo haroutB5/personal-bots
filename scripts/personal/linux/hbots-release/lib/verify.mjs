@@ -6,6 +6,7 @@ import { readJson, runAsync, sleep, round1, errMsg } from "./util.mjs";
 import {
   cgroupOfPid,
   descendants,
+  distinctListeners,
   listenerPids,
   liveState,
   niceOfPid,
@@ -93,10 +94,15 @@ export async function checksA(cfg, a, ctx, result, note) {
       `Current/server/version.txt disagree with the ${ctx.expVersion}/${a.release} target.`,
     );
   }
-  const listeners = listenerPids(port);
-  if (listeners.length !== 1)
-    throw new Error(`Expected one loopback listener on ${port}; found ${listeners.length}.`);
+  const found = listenerPids(port);
   const snap = procSnapshot();
+  const listeners = distinctListeners(found, snap);
+  if (listeners.length !== 1) {
+    const names = listeners.map((pid) => `${pid} ${snap.get(pid)?.cmdline.slice(0, 80) ?? "?"}`);
+    throw new Error(
+      `Expected one loopback listener on ${port}; found ${listeners.length}${names.length ? ` (${names.join("; ")})` : ""}.`,
+    );
+  }
   const serverPid = Number(after.pid);
   if (
     listeners[0] !== serverPid &&

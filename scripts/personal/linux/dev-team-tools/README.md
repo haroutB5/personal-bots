@@ -25,10 +25,10 @@ Pass `scripts/personal/node/gates-linux.scoped.json` as `--gates-json` to the ne
 argument vector after `--`; use `bash -o pipefail -c '...'` for shell syntax.
 `--wait-seconds` defaults to 10800; timeout exits 75. All checkouts share the
 gate `/home/harout/.personal-bots/run/omarchy-heavy.lock` on this single-user
-laptop. A normal job takes that gate SHARED plus one of two EXCLUSIVE slot files
-(`omarchy-heavy-1.lock`, `-2.lock`), so two jobs run at once and the hbots
-server's cap probe sees the gate held either way; the release runner takes the
-gate EXCLUSIVE, so it waits for both jobs. A third job waits for a slot without
+laptop. A normal job takes that gate SHARED plus one of four EXCLUSIVE slot files
+(`omarchy-heavy-1.lock` to `-4.lock`; at most three hold an Android job), so
+four jobs run at once and the hbots server's cap probe sees the gate held either way; the release runner takes the
+gate EXCLUSIVE, so it waits for all of them. A fifth job waits for a slot without
 holding the gate, so it never starves a release. Each slot file carries its own
 holder line (pid, start, label, cwd, slot). Do not unlink the files: a job
 inherits the locked descriptors, preventing overlap even if its wrapper exits.
