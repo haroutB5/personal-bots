@@ -224,7 +224,7 @@ describe("the DeepSeek card's status", () => {
         driver: ProviderDriverKind.make("grok"),
         message: "Grok CLI is installed but not logged in. Run `grok login`.",
       }).headline,
-    ).toBe("Not authenticated");
+    ).toBe("Not signed in");
   });
 });
 
