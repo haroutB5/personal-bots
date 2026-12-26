@@ -2725,7 +2725,8 @@
       "plan": {
         "server-tests": "selected",
         "server-tsc": "whole",
-        "e2e": "selected"
+        "e2e": "selected",
+        "release-tools": "selected"
       }
     },
     {
@@ -2826,7 +2827,8 @@
       "plan": {
         "server-tests": "whole",
         "server-tsc": "whole",
-        "e2e": "whole"
+        "e2e": "whole",
+        "release-tools": "selected"
       }
     },
     {
@@ -2850,7 +2852,8 @@
       "plan": {
         "server-tests": "selected",
         "server-tsc": "whole",
-        "e2e": "selected"
+        "e2e": "selected",
+        "release-tools": "selected"
       }
     },
     {
@@ -2863,7 +2866,8 @@
       "plan": {
         "server-tests": "selected",
         "server-tsc": "whole",
-        "e2e": "selected"
+        "e2e": "selected",
+        "release-tools": "selected"
       }
     },
     {
@@ -2957,7 +2961,8 @@
       "plan": {
         "server-tests": "selected",
         "server-tsc": "whole",
-        "e2e": "selected"
+        "e2e": "selected",
+        "release-tools": "selected"
       }
     },
     {
@@ -2970,7 +2975,8 @@
       "plan": {
         "server-tests": "selected",
         "server-tsc": "whole",
-        "e2e": "selected"
+        "e2e": "selected",
+        "release-tools": "selected"
       }
     },
     {
@@ -3013,7 +3019,8 @@
       "plan": {
         "server-tests": "selected",
         "server-tsc": "whole",
-        "e2e": "selected"
+        "e2e": "selected",
+        "release-tools": "selected"
       }
     },
     {

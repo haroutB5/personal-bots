@@ -25,6 +25,8 @@ export const SERVER_GATE_DIRS = [
 // plan's selected args stay the import-graph result alone.
 export const SERVER_ALWAYS = [
   "src/persistence/Migrations.registry.test.ts",
+  // The proof that a copied database equals a migrated one: every database test leans on it.
+  "src/testUtils/migrationTemplate.test.ts",
   "src/provider/AgentContextBudget.test.ts",
   "src/personal/agentContextBudget.test.ts",
   "src/personal/personalContextBudget.test.ts",

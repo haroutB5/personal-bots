@@ -40,7 +40,11 @@ function run(label, args, env = {}) {
     child.stderr.on("data", (d) => out.push(d));
     child.on("close", (code, signal) => {
       // The last summary is node's own; an earlier one is a test's output.
-      const summary = [...Buffer.concat(out).toString().matchAll(/^(?:#|ℹ) tests (\d+)$/gm)].at(-1);
+      const summary = [
+        ...Buffer.concat(out)
+          .toString()
+          .matchAll(/^(?:#|ℹ) tests (\d+)$/gm),
+      ].at(-1);
       tests += Number(summary?.[1] ?? 0);
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
       process.stdout.write(
