@@ -79,6 +79,8 @@ function envNames(repoRoot, env) {
     for (const [, name] of text.matchAll(/["']((?:T3CODE|VITE|EXPO_PUBLIC)_[A-Z0-9_]+)["']/g))
       names.add(name);
   }
+  // It holds the worktree's own path. What it leads to is in the key already: node and the packages.
+  names.delete("PATH");
   return [...names].sort();
 }
 

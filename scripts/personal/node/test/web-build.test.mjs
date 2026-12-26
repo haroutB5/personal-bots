@@ -56,7 +56,7 @@ function fixture(t) {
   write("node_modules/.pnpm/lock.yaml", "lock 1\n");
   write("apps/server/node_modules/a.txt", "");
   write("vite.config.ts", "");
-  write("apps/web/vite.config.ts", "process.env.APP_VERSION;");
+  write("apps/web/vite.config.ts", "process.env.APP_VERSION; process.env.PATH;");
   write("apps/web/src/app.ts", "web 1\n");
   write("packages/shared/src/a.ts", "shared 1\n");
   write("apps/server/scripts/cli.ts", CLI);
@@ -97,6 +97,8 @@ NodeTest.test(
     f.commit("server change");
     // What is left in the checkout must not matter, only the staged release does.
     f.write("apps/web/dist/index.html", "left over from something else");
+    // Another shell or worktree has another PATH.
+    process.env.PATH += ":/another/folder";
     const second = f.stage();
     NodeAssert.equal(second.webReused, true);
     NodeAssert.equal(f.builds(), 1);
