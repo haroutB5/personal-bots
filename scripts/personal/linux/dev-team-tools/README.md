@@ -103,7 +103,7 @@ staging-wrapper checks. These tests never touch the live database or server.
    or a bad disk is SUSPECT and runs again, pass or fail. A second time is a failure.
 
 A second run for the same release moves the first run's logs to
-`gate-evidence-logs/earlier-N`. `node --test gate-runner.test.mjs` proves each rule above.
+`gate-evidence-logs/earlier-N`. `node --test gate-runner.test.mjs` proves each rule above; the release gate runs it through `tools.test.mjs`.
 
 ## Ported Windows tools
 

@@ -9,6 +9,9 @@ import {fileURLToPath} from 'node:url';
 // release-tools gate runs this file for the folder, so importing them runs them there too.
 // A sharded run loads them in the first shard only.
 if(firstShard)await import('./tests/throwaway-stop.test.mjs');
+// Loaded here and not named in gateScope.mjs: the seal recomputes a release's gate plan with the
+// installed planner and refuses other arguments, so a new test file must not change the plan.
+if(firstShard)await import('./gate-runner.test.mjs');
 const here=path.dirname(fileURLToPath(import.meta.url));
 // The tests run their own fixture collectors: a collector control inherited from the shell or a
 // release run (GATE_TIER, GATE_ANDROID_BUILD, ...) must not leak into them (1.67.53 started the
