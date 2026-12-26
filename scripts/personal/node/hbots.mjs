@@ -4,20 +4,13 @@
 // mutating commands refuse the live Windows home.
 //
 // Usage: node scripts/personal/node/hbots.mjs <command> [options]
-import fs from "node:fs";
-import path from "node:path";
-import { parseArgs } from "node:util";
-import { fileURLToPath } from "node:url";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 import { defaultPort, getPaths, pbHome, repoRootFromScript } from "./lib/paths.mjs";
-import { ensureDirs, loadRepoEnv, log, readJson, warn } from "./lib/util.mjs";
+import { ensureDirs, log, warn } from "./lib/util.mjs";
 import * as proc from "./lib/proc.mjs";
-import {
-  activeReleaseName,
-  pruneReleases,
-  resolveRelease,
-  selectPrunable,
-  setActiveRelease,
-} from "./lib/release.mjs";
+import { activeReleaseName, pruneReleases, setActiveRelease } from "./lib/release.mjs";
 import { assertReleaseReady, isOlderRelease } from "./lib/evidence.mjs";
 import { backupRoot } from "./lib/backup.mjs";
 import {
@@ -27,15 +20,13 @@ import {
   serveForeground,
   startServer,
   stopServer,
-  systemdUnitActive,
 } from "./lib/server.mjs";
 import { runSmoke } from "./lib/smoke.mjs";
 import { stageRelease } from "./lib/build.mjs";
 import { upstreamSync } from "./lib/upstream.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = repoRootFromScript(import.meta.url);
-const SNAPSHOT_SCRIPT = path.join(repoRoot, "scripts", "personal", "sqlite-snapshot.cjs");
+const SNAPSHOT_SCRIPT = NodePath.join(repoRoot, "scripts", "personal", "sqlite-snapshot.cjs");
 
 const COMMANDS = `
 hbots ops CLI
@@ -61,7 +52,7 @@ Common options: --root dev|prod  --home <dir>  --json  --help
 `;
 
 function parse(argv) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = NodeUtil.parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
@@ -101,14 +92,14 @@ function parse(argv) {
 }
 
 function pathsFor(values) {
-  const home = values.home ? path.resolve(values.home) : pbHome();
+  const home = values.home ? NodePath.resolve(values.home) : pbHome();
   return getPaths({ root: values.root, home, releasesDir: values["releases-dir"] ?? null });
 }
 
 function assertMutationAllowed(paths) {
   // Never touch the live installation through this tool while the machine is
   // still Windows: the release flow there is PowerShell.
-  if (process.platform === "win32" && path.resolve(paths.home) === path.resolve(pbHome())) {
+  if (process.platform === "win32" && NodePath.resolve(paths.home) === NodePath.resolve(pbHome())) {
     throw new Error(
       "Refusing to change the live Windows install from the Node tooling (the Windows flow is PowerShell). " +
         "Set HBOTS_HOME (or --home) to a throwaway root for tests.",
@@ -127,7 +118,9 @@ function assertActivationAllowed(values, paths) {
   if (values["no-evidence-check"] || !values.release) return;
   const current = activeReleaseName(paths);
   if (current === values.release) return;
-  const releaseVersion = formatVersionFile(path.join(paths.releasesDir, values.release, "VERSION"));
+  const releaseVersion = formatVersionFile(
+    NodePath.join(paths.releasesDir, values.release, "VERSION"),
+  );
   const version =
     values.version ??
     releaseVersion.version ??
@@ -136,7 +129,7 @@ function assertActivationAllowed(values, paths) {
     })();
   if (current) {
     const currentVersion = formatVersionFile(
-      path.join(paths.releasesDir, current, "VERSION"),
+      NodePath.join(paths.releasesDir, current, "VERSION"),
     ).version;
     if (currentVersion && isOlderRelease(version, currentVersion)) {
       log(`Rollback to ${values.release} (${version}); evidence check not required.`);
@@ -365,8 +358,8 @@ async function main() {
       return 0;
     }
     case "units": {
-      const script = path.join(repoRoot, "scripts", "personal", "linux", "install-units.sh");
-      if (!fs.existsSync(script)) throw new Error(`Missing ${script}`);
+      const script = NodePath.join(repoRoot, "scripts", "personal", "linux", "install-units.sh");
+      if (!NodeFS.existsSync(script)) throw new Error(`Missing ${script}`);
       const { spawnSync } = await import("node:child_process");
       const result = spawnSync("bash", [script, ...(values.apply ? [] : ["--dry-run"])], {
         stdio: "inherit",

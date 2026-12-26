@@ -7,7 +7,7 @@ import { maxMigration } from "../../hbots-release/lib/guards.mjs";
 import { versionFields } from "../../hbots-release/lib/seal.mjs";
 import { run } from "../../hbots-release/lib/util.mjs";
 import { carriedEvidence } from "../../hbots-upstream-sync/lib/notes.mjs";
-import { Stop } from "./state.mjs";
+import { Stop, flags } from "./state.mjs";
 
 export function git(dir, ...args) {
   const result = run("git", ["-C", dir, ...args]);
@@ -111,10 +111,8 @@ export function restoreNotes(ctx) {
 
 function generatedNotes(ctx, facts) {
   const { live, levels, track, notes } = facts;
-  const commits = git(
-    ctx.worktree,
-    ...["log", "--no-merges", "--format=- %s", `${live.release}..${ctx.sha}`],
-  ).split("\n");
+  const range = `${live.release}..${ctx.sha}`;
+  const commits = git(ctx.worktree, "log", "--no-merges", "--format=- %s", range).split("\n");
   return [
     `# ${ctx.version}`,
     "",
@@ -156,22 +154,35 @@ export function commitNotes(ctx, facts, handoffFile) {
 const summaryOf = (notes) => notes.replace(/["`$]/g, "").replace(/\s+/g, " ").trim().slice(0, 300);
 
 export const runnerArgs = (cfg, ready) => [
-  ...["--repo-root", ready.worktree, "--version", ready.version],
-  ...["--release", ready.release, "--rollback", ready.rollback, "--main-sha", ready.mainSha],
-  ...["--migration-before", String(ready.migrations.before)],
-  ...["--migration-after", String(ready.migrations.after)],
-  ...["--summary", summaryOf(ready.notes), "--notify-thread", ready.notifyThread],
+  ...flags({
+    "repo-root": ready.worktree,
+    version: ready.version,
+    release: ready.release,
+    rollback: ready.rollback,
+    "main-sha": ready.mainSha,
+    "migration-before": ready.migrations.before,
+    "migration-after": ready.migrations.after,
+    summary: summaryOf(ready.notes),
+    "notify-thread": ready.notifyThread,
+  }),
   ...cfg.runnerArgs,
 ];
 
 export const finisherArgs = (cfg, ready, dir) => [
-  ...["--version", ready.version, "--release", ready.release, "--main-sha", ready.mainSha],
+  ...flags({
+    version: ready.version,
+    release: ready.release,
+    "main-sha": ready.mainSha,
+    worktree: ready.worktree,
+    "qa-dir": dir,
+  }),
   ...(ready.track === "server-only"
     ? ["--server-only"]
-    : [
-        ...["--apk", ready.apk.file, "--apk-sha256", ready.apk.sha256, "--notes", ready.notes],
-        ...["--android-text", ready.androidText || ready.notes],
-      ]),
-  ...["--worktree", ready.worktree, "--qa-dir", dir],
+    : flags({
+        apk: ready.apk.file,
+        "apk-sha256": ready.apk.sha256,
+        notes: ready.notes,
+        "android-text": ready.androidText || ready.notes,
+      })),
   ...cfg.finisherArgs,
 ];

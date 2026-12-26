@@ -81,6 +81,10 @@ export function openShip(cfg, version) {
   return { qa, dir, state, save, lock, step };
 }
 
+/** { name: value } as command line options. */
+export const flags = (options) =>
+  Object.entries(options).flatMap(([name, value]) => [`--${name}`, String(value)]);
+
 /** The environment a build or gate gets: no saved secrets, no NODE_ENV, the pinned node first. */
 export function childEnv(cfg, worktree, extra = {}) {
   const env = { ...process.env };

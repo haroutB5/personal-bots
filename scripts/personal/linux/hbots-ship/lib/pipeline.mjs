@@ -24,7 +24,7 @@ import {
   trackOf,
   versionOf,
 } from "./release.mjs";
-import { Stop, childEnv, keyOf, logged, must } from "./state.mjs";
+import { Stop, childEnv, flags, keyOf, logged, must } from "./state.mjs";
 
 const HERE = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 const APK_SCRIPT = NodePath.join(HERE, "../apk-arm64.sh");
@@ -33,8 +33,8 @@ const REHEARSE = NodePath.join(HERE, "../../hbots-upstream-sync/rehearse.mjs");
 export const tool = (cfg, name) => NodePath.join(cfg.tools, name);
 export const finisher = (cfg) =>
   cfg.commands.finisher ?? [
-    ...["systemd-run", "--user", "--wait", "--pipe", "--collect", "--quiet"],
-    ...["bash", tool(cfg, "hbots-release-finish.sh")],
+    ..."systemd-run --user --wait --pipe --collect --quiet bash".split(" "),
+    tool(cfg, "hbots-release-finish.sh"),
   ];
 
 function stage(cfg, ctx, dir) {
@@ -86,8 +86,12 @@ function gates(cfg, ctx, live, track, apkFile) {
         "The gates",
         [
           ...command,
-          ...["--version", ctx.version, "--release", ctx.release, "--repo-root", ctx.worktree],
-          ...["--gates-json", "scripts/personal/node/gates-linux.scoped.json"],
+          ...flags({
+            version: ctx.version,
+            release: ctx.release,
+            "repo-root": ctx.worktree,
+            "gates-json": "scripts/personal/node/gates-linux.scoped.json",
+          }),
         ],
         {
           log,
@@ -120,16 +124,30 @@ function gates(cfg, ctx, live, track, apkFile) {
 function rehearse(cfg, ctx, live, levels) {
   return (log) => {
     const command = cfg.commands.rehearse ?? [
-      ...["bash", tool(cfg, "heavy-job.sh"), "--label", `hbots ship rehearsal ${ctx.version}`],
-      ...["--work-dir", ctx.worktree, "--wait-seconds", "10800", "--"],
-      ...[cfg.node, "--disable-warning=ExperimentalWarning", REHEARSE],
+      "bash",
+      tool(cfg, "heavy-job.sh"),
+      ...flags({
+        label: `hbots ship rehearsal ${ctx.version}`,
+        "work-dir": ctx.worktree,
+        "wait-seconds": 10_800,
+      }),
+      "--",
+      cfg.node,
+      "--disable-warning=ExperimentalWarning",
+      REHEARSE,
     ];
     const { text } = logged(
       [
         ...command,
-        ...["--worktree", ctx.worktree, "--new-release", ctx.release],
-        ...["--old-release", live.release, "--live-db", cfg.liveDb, "--snap-dir", cfg.snapDir],
-        ...["--releases-dir", cfg.releases, "--expect", String(levels.after)],
+        ...flags({
+          worktree: ctx.worktree,
+          "new-release": ctx.release,
+          "old-release": live.release,
+          "live-db": cfg.liveDb,
+          "snap-dir": cfg.snapDir,
+          "releases-dir": cfg.releases,
+          expect: levels.after,
+        }),
       ],
       { log, cwd: ctx.worktree, env: childEnv(cfg, ctx.worktree) },
     );

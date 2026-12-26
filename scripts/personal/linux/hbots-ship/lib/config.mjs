@@ -37,10 +37,10 @@ export function shipConfig(env = process.env) {
     tmpMb: 256,
     gateCpuBudget: 5,
     /** System packages the build, the server and the release itself run on. */
-    packages: [
-      ...["systemd", "systemd-libs", "glibc", "gcc-libs", "bash", "coreutils", "util-linux"],
-      ...["git", "tar", "openssl", "zlib", "btrfs-progs"],
-    ],
+    packages:
+      "systemd systemd-libs glibc gcc-libs bash coreutils util-linux git tar openssl zlib btrfs-progs".split(
+        " ",
+      ),
     /** Command prefixes a test can replace; null means the real tool. */
     commands: { stage: null, gates: null, rehearse: null, packages: null, finisher: null },
     /** Extra options for the release runner and for the finisher. */

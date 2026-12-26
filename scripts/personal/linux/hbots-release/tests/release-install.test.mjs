@@ -111,7 +111,8 @@ const installer = (places, ...args) =>
       places[key],
     ]),
     // Never the live glob: a real armed release must not decide a test.
-    ...["--armed-units", "hbots-installtest-none-*.service"],
+    "--armed-units",
+    "hbots-installtest-none-*.service",
     ...args,
   ]);
 const kinds = (places) =>

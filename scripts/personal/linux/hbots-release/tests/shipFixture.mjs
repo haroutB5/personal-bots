@@ -5,6 +5,7 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { flags } from "../../hbots-ship/lib/state.mjs";
 import { DROP_INS, filePairs } from "../../release-drift.mjs";
 import { HERE, makeEnv, sh } from "./env.mjs";
 
@@ -150,16 +151,30 @@ exec systemd-run --user --quiet --collect --unit=${env.runnerPrefix}-finish "\${
   env.writePins();
 
   const config = {
-    ...{ repo, trunk: "trunk", places, commands, node: env.node },
-    ...{ releases: NodePath.join(home, "releases"), run: NodePath.join(home, "run") },
-    ...{ qaRoot: at("qa"), tools: env.tools, notifyThread: env.thread },
-    ...{ armedUnits: `${env.runnerPrefix}-run-*`, minFreeGb: 0, tmpMb: 1, pollMs: 500 },
-    runnerArgs: ["--app-sheet", env.sheet, "--app-history", env.history, "--stable-seconds", "2"],
-    finisherArgs: [
-      ...["--repo", repo, "--trunk", "trunk", "--out", tmp, "--node", env.node],
-      ...["--no-livecheck", "--timeout-sec", "180"],
-    ],
+    repo,
+    trunk: "trunk",
+    places,
+    commands,
+    node: env.node,
+    releases: NodePath.join(home, "releases"),
+    run: NodePath.join(home, "run"),
+    qaRoot: at("qa"),
+    tools: env.tools,
+    notifyThread: env.thread,
+    armedUnits: `${env.runnerPrefix}-run-*`,
+    minFreeGb: 0,
+    tmpMb: 1,
+    pollMs: 500,
     followSeconds: 180,
+    runnerArgs: flags({
+      "app-sheet": env.sheet,
+      "app-history": env.history,
+      "stable-seconds": 2,
+    }),
+    finisherArgs: [
+      ...flags({ repo, trunk: "trunk", out: tmp, node: env.node, "timeout-sec": 180 }),
+      "--no-livecheck",
+    ],
   };
   write(at("ship.json"), JSON.stringify(config));
 
@@ -175,7 +190,13 @@ exec systemd-run --user --quiet --collect --unit=${env.runnerPrefix}-finish "\${
       );
     });
   return {
-    ...{ env, at, git, worktree, places, ship, repo, built },
+    env,
+    at,
+    git,
+    worktree,
+    places,
+    ship,
+    built,
     dir: at("qa/hbots-ship-9.9.1/ship"),
     calls: () => NodeFS.readFileSync(calls, "utf8").trim().split("\n"),
     ok: (...extra) =>

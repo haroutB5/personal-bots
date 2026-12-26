@@ -48,10 +48,8 @@ export function branchProblems(cfg, ctx) {
     problems.push(`Version ${version} is not newer than the live ${live.version}.`);
   if (run("git", ["-C", worktree, "merge-base", "--is-ancestor", cfg.trunk, "HEAD"]).code !== 0)
     problems.push(`${cfg.trunk} has commits this branch lacks. Rebase, then ship again.`);
-  const armed = run("systemctl", [
-    ...["--user", "list-units", "--plain", "--no-legend", "--state=running,activating"],
-    cfg.armedUnits,
-  ]);
+  const list = "--user list-units --plain --no-legend --state=running,activating";
+  const armed = run("systemctl", [...list.split(" "), cfg.armedUnits]);
   if (armed.code !== 0) problems.push(`Could not ask systemd for armed releases: ${armed.err}`);
   else if (armed.out) problems.push(`A release is already armed: ${armed.out.split(/\s+/)[0]}`);
   return problems;
@@ -69,10 +67,8 @@ export function machineProblems(cfg, ctx) {
     ["systemctl", "--version"],
   ])
     if (run(command[0], command.slice(1)).code !== 0) problems.push(`${command[0]} does not run.`);
-  const fsck = run("git", [
-    ...["-C", ctx.worktree, "fsck", "--no-full", "--no-dangling", "--no-reflogs"],
-    ...["--connectivity-only", "HEAD"],
-  ]);
+  const objects = "fsck --no-full --no-dangling --no-reflogs --connectivity-only HEAD";
+  const fsck = run("git", ["-C", ctx.worktree, ...objects.split(" ")]);
   if (fsck.code !== 0) problems.push(`git fsck: ${(fsck.err || fsck.out).slice(0, 300)}`);
   return problems;
 }
