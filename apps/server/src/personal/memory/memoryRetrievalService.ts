@@ -641,7 +641,9 @@ export const makeMemoryRetrieval = (
       };
     });
 
-  const contextForThread: PersonalMemoryService["Service"]["contextForThread"] = (input) =>
+  const buildContext = (
+    input: Parameters<PersonalMemoryService["Service"]["contextForThread"]>[0],
+  ) =>
     Effect.gen(function* () {
       // Whatever an earlier build left unconfirmed is stale from here on, and a
       // build that fails below must not leave it to be confirmed by this turn.
@@ -882,18 +884,35 @@ export const makeMemoryRetrieval = (
         picked: picks.picked.map((row) => ({ ...row, why: [...row.why] })),
         leftOut: picks.leftOut,
       };
-      // Every recorded turn leaves a row (a reminder turn used the rules sent
-      // earlier), with the trace the "Context used" view reads.
-      if (input.record) {
-        yield* recordUsage(input.threadId, memoryIds, input.messageId, trace);
-      }
       return {
         block,
         ...(preferencesBlock === null ? {} : { preferencesBlock }),
         memoryIds,
         trace,
       };
-    }).pipe(
+    });
+
+  // The lookups run on a reader. The usage row is a write, so it is made outside
+  // that: inside, SQLite refused it and the turn lost its whole block.
+  const contextForThread: PersonalMemoryService["Service"]["contextForThread"] = (input) =>
+    readOnly(buildContext(input)).pipe(
+      // Every recorded turn leaves a row (a reminder turn used the rules sent
+      // earlier), with the trace the "Context used" view reads.
+      Effect.tap((context) =>
+        input.record && "trace" in context
+          ? recordUsage(input.threadId, context.memoryIds, input.messageId, context.trace).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.interrupt
+                  : Effect.logWarning("personal memory use could not be recorded", {
+                      threadId: input.threadId,
+                      errorTag: errorTagOf(Cause.squash(cause)),
+                      cause: redactSecrets(Cause.pretty(cause)).slice(0, 2_000),
+                    }),
+              ),
+            )
+          : Effect.void,
+      ),
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt
@@ -1133,7 +1152,7 @@ export const makeMemoryRetrieval = (
     search: asRead(search),
     similar: asRead(similar),
     confirmPreferencesSent,
-    contextForThread: asRead(contextForThread),
+    contextForThread,
     turnContext: asRead(turnContext),
     rulesForApps: asRead(rulesForApps),
     rulesUsage: asRead(rulesUsage),

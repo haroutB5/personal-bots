@@ -1,6 +1,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { PersonalBotId, ThreadId } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Deferred from "effect/Deferred";
@@ -86,5 +87,41 @@ it.live("reads memory while a writer transaction holds the database", () =>
 
     yield* Deferred.succeed(release, undefined);
     yield* Fiber.join(writer);
+  }).pipe(Effect.provide(makeLayer()), Effect.scoped),
+);
+
+// A file database with reader workers, as the server runs: in memory, a write made on the reader goes through.
+it.live("records what a turn used although its lookups run on a reader", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const memory = yield* PersonalMemoryService;
+    const threadId = ThreadId.make("thread-usage");
+    const botId = PersonalBotId.make("bot-usage");
+    const now = "2026-12-01T00:00:00.000Z";
+    yield* sql`
+      INSERT INTO personal_bots (
+        bot_id, name, description, instructions, avatar_shape, avatar_color,
+        model_selection_json, enabled, sort_order, created_at, updated_at
+      )
+      VALUES (${botId}, 'Usage', '', '', 'blob', '#1A73E8', '{}', 1, 0, ${now}, ${now})
+    `;
+    yield* sql`
+      INSERT INTO personal_bot_threads (thread_id, bot_id, created_at)
+      VALUES (${threadId}, ${botId}, ${now})
+    `;
+    yield* memory.save({
+      scope: "shared",
+      scopeId: null,
+      kind: "preference",
+      source: "user",
+      content: "Answer in one line.",
+    });
+
+    const context = yield* memory.contextForThread({ threadId, query: "hello", record: true });
+
+    expect(context.block).toContain("Answer in one line.");
+    expect(yield* sql`SELECT thread_id AS "threadId" FROM personal_memory_usage`).toEqual([
+      { threadId },
+    ]);
   }).pipe(Effect.provide(makeLayer()), Effect.scoped),
 );
