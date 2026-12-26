@@ -37,6 +37,7 @@ import { personalBotSystemInstructions } from "../personalBotInstructions.ts";
 import { isPersonalTaskMessageId } from "../personalThreadTitles.ts";
 import { uniqueAutomaticTitle } from "../personalChatTitles.ts";
 import * as PersonalMemoryService from "../memory/PersonalMemoryService.ts";
+import { PersonalTurnMemory } from "../memory/PersonalTurnMemory.ts";
 import * as PersonalExternalMcpService from "../externalMcp/PersonalExternalMcpService.ts";
 import * as PersonalProjectRepository from "../projects/PersonalProjectRepository.ts";
 import { openProjectsContext } from "../projects/projectText.ts";
@@ -113,7 +114,12 @@ export class PersonalTurnContext extends Context.Service<
 export const makePersonalTurnContext = (deps: {
   readonly personalBots: PersonalBotRepository.PersonalBotRepository["Service"];
   readonly personalSessions: Option.Option<PersonalSessionAccess.PersonalSessionAccess["Service"]>;
-  readonly personalMemory: Option.Option<PersonalMemoryService.PersonalMemoryService["Service"]>;
+  readonly personalMemory: Option.Option<
+    Pick<
+      PersonalMemoryService.PersonalMemoryService["Service"],
+      "contextForThread" | "confirmPreferencesSent"
+    >
+  >;
   readonly personalExternalMcp?: Option.Option<
     PersonalExternalMcpService.PersonalExternalMcpService["Service"]
   >;
@@ -361,24 +367,24 @@ export const makePersonalTurnContext = (deps: {
 
 const make = Effect.gen(function* () {
   const personalBots = yield* PersonalBotRepository.PersonalBotRepository;
-  const personalSessions = yield* Effect.serviceOption(PersonalSessionAccess.PersonalSessionAccess);
-  const personalMemory = yield* Effect.serviceOption(PersonalMemoryService.PersonalMemoryService);
-  const personalExternalMcp = yield* Effect.serviceOption(
-    PersonalExternalMcpService.PersonalExternalMcpService,
-  );
+  // All required, never `serviceOption`: a composition that left one out used to
+  // send turns without it and say nothing.
+  const personalSessions = yield* PersonalSessionAccess.PersonalSessionAccess;
+  const personalMemory = yield* PersonalTurnMemory;
+  const personalExternalMcp = yield* PersonalExternalMcpService.PersonalExternalMcpService;
   const voiceCalls = yield* PersonalVoiceCallRepository.PersonalVoiceCallRepository;
   const projectionStore = yield* ProjectionStoreV2;
   const projects = yield* PersonalProjectRepository.PersonalProjectRepository;
-  const skillPicker = yield* Effect.serviceOption(PersonalSkillPicker);
+  const skillPicker = yield* PersonalSkillPicker;
   return makePersonalTurnContext({
     personalBots,
-    personalSessions,
-    personalMemory,
-    personalExternalMcp,
+    personalSessions: Option.some(personalSessions),
+    personalMemory: Option.some(personalMemory),
+    personalExternalMcp: Option.some(personalExternalMcp),
     voiceCalls,
     projectionStore,
     projects,
-    skillPicker,
+    skillPicker: Option.some(skillPicker),
   });
 });
 

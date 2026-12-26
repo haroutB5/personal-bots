@@ -6,6 +6,7 @@
  */
 import * as Layer from "effect/Layer";
 
+import * as PersonalTurnMemory from "./memory/PersonalTurnMemory.ts";
 import { PersonalRuntimeLayerLive } from "./PersonalLayerLive.ts";
 import { PersonalBrowserArchiveReactorLive } from "./reactors/PersonalBrowserArchiveReactor.ts";
 import { PersonalBrowserTurnReactorLive } from "./reactors/PersonalBrowserTurnReactor.ts";
@@ -19,6 +20,8 @@ export const PersonalServerLayerLive = Layer.mergeAll(
   PersonalTaskEndReactorLive,
   PersonalThreadDeletionReactorLive,
   PersonalDeviceAutoCloseReactorLive,
+  // Turns get their memory block from the service built in this group.
+  PersonalTurnMemory.layerConnect,
 ).pipe(Layer.provideMerge(PersonalRuntimeLayerLive));
 
 /**

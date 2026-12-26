@@ -270,6 +270,7 @@ import {
   providePersonalGroup,
 } from "./personal/PersonalServerLayerLive.ts";
 import { layer as PersonalTurnContextLayer } from "./personal/turnContext/PersonalTurnContext.ts";
+import * as PersonalTurnMemory from "./personal/memory/PersonalTurnMemory.ts";
 import { layer as PersonalSkillPickerLayer } from "./personal/skillPicker/PersonalSkillPicker.ts";
 import { layerLive as PersonalExternalMcpServiceLayer } from "./personal/externalMcp/PersonalExternalMcpService.ts";
 import { layerLive as PersonalSessionAccessLayer } from "./personal/secrets/PersonalSessionAccess.ts";
@@ -716,6 +717,8 @@ const layerPersonalTurnContext = PersonalTurnContextLayer.pipe(
   Layer.provide(PersonalBotRepository.layer),
   Layer.provide(PersonalVoiceCallRepository.layer),
   Layer.provide(PersonalProjectRepository.layer),
+  // Memory sits above the runtime: the personal group connects it through this.
+  Layer.provideMerge(PersonalTurnMemory.layer),
 );
 
 const layerTaskFolders = TaskFolders.layer.pipe(
