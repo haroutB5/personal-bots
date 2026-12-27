@@ -128,6 +128,29 @@ describe("server browser capture deadlines", () => {
   });
 });
 
+describe("server browser captures Chromium refuses", () => {
+  const refusal = new Error(
+    "cdpSession.send: Protocol error (Page.captureScreenshot): Unable to capture screenshot",
+  );
+  const capture = (send: ReturnType<typeof vi.fn>) =>
+    ServerBrowserPage.captureViewport({ send } as unknown as CDPSession, { format: "png" });
+
+  it("captures again once when Chromium had no frame at that instant", async () => {
+    const send = vi.fn().mockRejectedValueOnce(refusal).mockResolvedValueOnce({ data: "frame" });
+    expect(await capture(send)).toBe("frame");
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a second refusal, and any other fault at once", async () => {
+    const refused = vi.fn().mockRejectedValue(refusal);
+    await expect(capture(refused)).rejects.toBe(refusal);
+    expect(refused).toHaveBeenCalledTimes(2);
+    const closed = vi.fn().mockRejectedValue(new Error("Target closed"));
+    await expect(capture(closed)).rejects.toThrow("Target closed");
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("server browser element refs", () => {
   let browser: Browser;
   let context: BrowserContext;

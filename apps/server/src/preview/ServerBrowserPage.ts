@@ -674,9 +674,16 @@ export const captureViewport = async (
 ) => {
   const timeoutMs = options.timeoutMs ?? SCREENSHOT_TIMEOUT_MS;
   const deadline = performance.now() + timeoutMs;
-  const capture = cdp.send("Page.captureScreenshot", {
-    format: options.format,
-    ...(options.quality === undefined ? {} : { quality: options.quality }),
+  const send = () =>
+    cdp.send("Page.captureScreenshot", {
+      format: options.format,
+      ...(options.quality === undefined ? {} : { quality: options.quality }),
+    });
+  // A busy Chromium now and then has no frame to copy at that instant and refuses; the next
+  // capture works. Without a second try that refusal fails the recording or the snapshot.
+  const capture = send().catch((cause: unknown) => {
+    if (!String(cause).includes("Unable to capture screenshot")) throw cause;
+    return send();
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
