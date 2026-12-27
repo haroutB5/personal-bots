@@ -456,3 +456,27 @@ NodeTest.test("LONGPLAIN and LONGREPLY stream one long answer over the seconds a
   NodeAssert.match(tagged, /^Paragraph 1 of the long reply\. \[t2\] /);
   NodeAssert.match(tagged, /End of the long reply\. \[t2\]$/);
 });
+
+NodeTest.test(
+  "the late-result flag holds the end of a plain turn back, not its answer",
+  async () => {
+    const file = NodePath.join(pidDir, "late-result");
+    NodeFS.writeFileSync(file, "600\n");
+    const startedAt = Date.now();
+    const turn = prompt("hello");
+    let answeredAt = 0;
+    const onData = (chunk) => {
+      if (answeredAt === 0 && String(chunk).includes("Got it.")) answeredAt = Date.now();
+    };
+    cli.stdout.on("data", onData);
+    try {
+      NodeAssert.equal(await turn, "Got it.");
+    } finally {
+      cli.stdout.off("data", onData);
+      NodeFS.rmSync(file);
+    }
+    NodeAssert.ok(Date.now() - startedAt >= 590, "the result waits");
+    NodeAssert.ok(answeredAt > 0 && Date.now() - answeredAt >= 500, "the answer does not");
+    NodeAssert.equal(await prompt("hello"), "Got it.");
+  },
+);

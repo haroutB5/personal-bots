@@ -159,6 +159,123 @@ class F10DeclineTime(unittest.TestCase):
         self.assertIsNone(drive.decline_seconds([]))
 
 
+def chat(*rows, idle=True):
+    """A chat screen. rows: (text, desc, clickable, top); each row is 60 px tall."""
+    head = [("Idle · Sonnet 5.5 · M" if idle else "Working · Sonnet 5.5 · M", "", False, 290)]
+    nodes = [Node(ET.fromstring(f'<node text="{t}" content-desc="{d}" resource-id="" class="android.view.View" clickable="{str(c).lower()}" enabled="true" bounds="[{48 if d != "Cancel reply" else 950},{y}][{900 if d != "Cancel reply" else 1020},{y + 60}]"/>')) for t, d, c, y in head + list(rows)]
+    return Screen(nodes, 1080, 2355)
+
+
+class FakePhone:
+    """Plays a list of screens, one per dump (the last one stays), and hands out one after a press when `on_press` says so."""
+
+    def __init__(self, *screens, on_press=None):
+        self.screens, self.on_press, self.presses = list(screens), on_press, []
+
+    def dump(self):
+        return self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
+
+    def wait(self, pred, timeout=15.0, every=0.35):
+        for _ in range(12):
+            s = self.dump()
+            got = pred(s)
+            if got:
+                return s, got
+        return s, None
+
+    def swipe(self, x1, y1, x2, y2, ms=350):
+        self.presses.append(y1)
+        if self.on_press:
+            self.screens = list(self.on_press(y1, len(self.presses)))
+
+    def tap(self, node):
+        self.presses.append(f"tap {node.label()}")
+        if node.desc == "Reply":
+            self.screens = [chat(("", "Cancel reply", True, 1700), ("Developer", "", False, 1700), ("Got it.", "", False, 1700))]
+
+
+class LateRows(unittest.TestCase):
+    """Rows that arrive below a message move it: a press must use the position it comes to rest at (flow 9, 1.68.22)."""
+
+    def setUp(self):
+        self.clock = 0.0
+        for name, fn in (("time", lambda: self.clock), ("sleep", self.tick)):
+            p = unittest.mock.patch.object(drive.time, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tick(self, secs):
+        self.clock += secs
+
+    def run_on(self, phone):
+        r = drive.Run.__new__(drive.Run)
+        r.d, r.notes = phone, []
+        r.note = r.notes.append
+        r.shot = lambda name: None
+        return r
+
+    answer = staticmethod(lambda y: ("Got it.", "", False, y))
+    find = staticmethod(lambda s: s.first(text=r"Got it\."))
+    menu = staticmethod(lambda: chat(("Copy text", "", False, 1500), ("", "Reply", True, 1300)))
+
+    def press(self, phone):
+        r = self.run_on(phone)
+        why, _ = r.long_press_reply(self.find, "Developer", lambda t: t == "Got it.", "the bot reply")
+        return why, r.notes
+
+    def test_settled_waits_for_the_end_of_the_turn_and_for_a_still_row(self):
+        phone = FakePhone(*[chat(self.answer(1900), idle=False)] * 9, chat(self.answer(1900)), chat(self.answer(1700)), chat(self.answer(1600)))
+        s, node = self.run_on(phone).settled(self.find)
+        self.assertEqual(node.box[1], 1600)
+
+    def test_settled_gives_up_on_a_turn_that_never_ends(self):
+        s, node = self.run_on(FakePhone(chat(self.answer(1900), idle=False))).settled(self.find)
+        self.assertIsNone(node)
+
+    def test_settled_leaves_the_turn_out_when_asked(self):
+        s, node = self.run_on(FakePhone(chat(self.answer(1900), idle=False))).settled(self.find, idle=False)
+        self.assertEqual(node.box[1], 1900)
+
+    def test_the_press_lands_where_the_late_rows_left_the_message(self):
+        phone = FakePhone(chat(self.answer(1900), idle=False), chat(self.answer(1900)), chat(self.answer(1670)), on_press=lambda y, n: [self.menu()])
+        self.assertEqual(self.press(phone)[0], None)
+        self.assertEqual(phone.presses[0], 1700)
+
+    def test_a_message_that_moved_under_the_press_is_pressed_again(self):
+        phone = FakePhone(chat(self.answer(1900)), on_press=lambda y, n: [self.menu()] if y == 1700 else [chat(self.answer(1670))])
+        why, notes = self.press(phone)
+        self.assertIsNone(why)
+        self.assertEqual(phone.presses[:2], [1930, 1700])
+        self.assertIn("moved from", notes[0])
+
+    def test_a_message_that_kept_its_place_and_opened_no_menu_fails_after_one_press(self):
+        phone = FakePhone(chat(self.answer(1900)))
+        self.assertIn("opened no message menu", self.press(phone)[0])
+        self.assertEqual(phone.presses, [1930])
+
+    def test_a_reply_bar_that_quotes_another_message_fails(self):
+        phone = FakePhone(chat(self.answer(1900)), on_press=lambda y, n: [self.menu()])
+        r = self.run_on(phone)
+        why, _ = r.long_press_reply(self.find, "Developer", lambda t: t == "Another answer.", "the bot reply")
+        self.assertIn("does not quote the message", why)
+
+
+class NewestAnswer(unittest.TestCase):
+    old = (("LPQ", "", False, 500), ("", "You, LPRESS, LPQ", True, 480), ("Got it. old", "", False, 700))
+
+    def test_an_answer_from_an_earlier_run_does_not_count(self):
+        s = chat(*self.old, ("", "You, LPRESS, LPQ", True, 1200))
+        self.assertIsNone(drive.answered(s, "LPQ", "Got it."))
+
+    def test_the_newest_answer_is_taken(self):
+        s = chat(*self.old, ("", "You, LPRESS, LPQ", True, 1200), ("Got it. new", "", False, 1500))
+        self.assertEqual(drive.answered(s, "LPQ", "Got it.").text, "Got it. new")
+
+    def test_a_quote_of_a_message_is_not_the_message(self):
+        s = chat(("", "LPRESS", True, 400), ("", "You, LPRESS, LPQ", True, 1200))
+        self.assertEqual([n.box[1] for n in drive.sent(s, "LPRESS")], [400])
+
+
 class RetryVerdict(unittest.TestCase):
     def test_a_pass_on_the_second_try_is_marked_and_still_fails_the_run(self):
         verdict, reason = drive.retry_verdict("PASS", "ok", "no row", flaky_ok=False)

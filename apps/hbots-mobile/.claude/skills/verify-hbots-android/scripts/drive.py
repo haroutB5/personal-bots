@@ -113,6 +113,24 @@ def field_is_draft(field, text):
     return bool(field and text in field.text)
 
 
+def lowest(nodes):
+    """The node drawn lowest on the screen, in a chat the newest, or None."""
+    return max(nodes, key=lambda n: n.box[1], default=None)
+
+
+def sent(s, text):
+    """The user's own bubbles that read `text`, with or without a quote above it ("You, LPRESS, LPQ")."""
+    return [n for n in s.find(desc=rf"(?s)(?:You, .*, )?{re.escape(text)}") if n.clickable]
+
+
+def answered(s, text, start):
+    """The bot's answer that starts with `start`, below the newest bubble `text`, or None: an older pair higher up does not count."""
+    bubble = lowest(sent(s, text))
+    if not bubble:
+        return None
+    return lowest([n for n in s.nodes if n.text.startswith(start) and s.drawn(n) and n.box[1] >= bubble.box[3]])
+
+
 class Run:
     def __init__(self, a):
         self.a = a
@@ -180,6 +198,34 @@ class Run:
     def long_press(self, node, ms=900):
         x, y = node.center
         self.d.swipe(x, y, x, y, ms)
+
+    def settled(self, find, timeout=20.0, idle=True, still=1.0):
+        """Wait until the node `find(screen)` returns stops moving, and return (screen, node) from the newest dump, or (screen, None).
+        Rows that arrive below a chat message ("Context used", "Worked 210ms") push it up, so a position read when its text first
+        shows is soon the position of another row (flow 9, 1.68.22). `idle`: the turn must be over too (the header reads Idle).
+        The node must keep one box for `still` seconds. Read, then act at once: a screenshot between the two makes the position old again."""
+        end = time.time() + timeout
+        box, since = None, 0.0
+        while True:
+            s = self.d.dump()
+            node = find(s) if not idle or s.first(text=r"Idle .*") else None
+            now = time.time()
+            if node is None:
+                box = None
+            elif node.box != box:
+                box, since = node.box, now
+            elif now - since >= still:
+                return s, node
+            if now > end:
+                return s, None
+            time.sleep(0.2)
+
+    def tap_settled(self, find, timeout=8.0, still=0.4):
+        """Tap the node `find(screen)` returns once it is still, whatever the turn does. Returns the tapped node or None."""
+        _, node = self.settled(find, timeout=timeout, idle=False, still=still)
+        if node:
+            self.d.tap(node)
+        return node
 
     def reply_bar(self, s):
         """The composer's reply bar as the user reads it: (Cancel reply button, [visible texts inside the bar's rows])."""
@@ -587,6 +633,11 @@ class Run:
         if not got:
             self.shot("f7-fail")
             return "FAIL", "the long reply never appeared as visible text (its last line 'End of the long report.')"
+        # The end of the turn adds rows below the report, which move it: swipe where it is once they are in.
+        s, got = self.settled(lambda s: lowest(s.find(text=r"End of the long report\.")))
+        if not got:
+            self.shot("f7-fail")
+            return "FAIL", "the long reply never came to rest with the chat Idle"
         y = min(max(got.center[1], 500), 1600)
         self.d.swipe(100, y, 460, y, 400)
         time.sleep(0.8)
@@ -604,10 +655,26 @@ class Run:
             return "FAIL", f"reply bar quote is {len(q)} chars, prefix_match={LONG_REPLY.startswith(body)}: {q[:50]!r}"
         return "PASS", f"reply bar quotes the reply excerpt ({len(q)} chars, a prefix of the full {len(LONG_REPLY)})"
 
-    def long_press_reply(self, s, target, who, excerpt_ok, what):
-        """Long press `target`, expect the message menu, tap Reply, expect the reply bar to quote it. Returns (None, texts) or (reason, texts)."""
-        self.long_press(target)
-        s, menu = self.d.wait(lambda s: s.first(text="Copy text") and next((x for x in s.find(desc="Reply") if x.clickable), None), 5)
+    def long_press_reply(self, find, who, excerpt_ok, what):
+        """Long press the message `find(screen)` returns, expect the message menu, tap Reply, expect the reply bar to quote it.
+        The menu does not say whose it is, so the reply bar's name and text are the proof that it belonged to this message.
+        Returns (None, texts) or (reason, texts)."""
+        menu_of = lambda s: s.first(text="Copy text") and next((x for x in s.find(desc="Reply") if x.clickable), None)
+        s, target = self.settled(find)
+        if not target:
+            return f"{what} never came to rest on screen with the chat Idle", []
+        for _ in range(3):
+            self.long_press(target)
+            s, menu = self.d.wait(menu_of, 5)
+            if menu:
+                break
+            # Press again only when a late row moved the message, so the press may have missed it. A message that
+            # kept its place got the press, and a menu that did not open is the app's fault.
+            pressed = target
+            s, target = self.settled(find)
+            if not target or target.box == pressed.box:
+                break
+            self.note(f"flow 9: {what} moved from {pressed.box} to {target.box} around the long press, pressing it again")
         self.shot(f"f9-menu-{what}")
         if not menu:
             return f"long press on {what} opened no message menu (no Reply and Copy text)", []
@@ -629,20 +696,21 @@ class Run:
     def f9(self):
         self.open_bot("Developer")
         self.say("Developer", "LPRESS")
-        s, ok = self.d.wait(lambda s: s.first(text=r"Idle .*") and next((x for x in s.find(desc="LPRESS") if x.clickable), None), 15)
-        bubble = next((x for x in s.find(desc="LPRESS") if x.clickable), None)
-        if not bubble or not s.first(text="LPRESS"):
-            return "FAIL", "the sent message 'LPRESS' is not visible as a bubble"
-        why, _ = self.long_press_reply(s, bubble, "You", lambda t: t == "LPRESS", "the sent message")
+        # A repeat run finds the same texts from an earlier run higher up, so each find takes the newest, and only once it is answered.
+        s, ok = self.d.wait(lambda s: s.first(text=r"Idle .*") and answered(s, "LPRESS", "Got it."), 15)
+        if not ok or not s.first(text="LPRESS"):
+            return "FAIL", "the sent message 'LPRESS' is not visible as a bubble with its answer below it"
+        why, _ = self.long_press_reply(lambda s: answered(s, "LPRESS", "Got it.") and lowest(sent(s, "LPRESS")), "You", lambda t: t == "LPRESS", "the sent message")
         if why:
             return "FAIL", why
         line = self.say("Developer", "LPQ")
         if "Replying to my earlier message" not in line or "LPRESS" not in line:
             return "FAIL", f"the bot received the reply without the quote of 'LPRESS': {line[-90:]!r}"
-        s, echo = self.d.wait(lambda s: next((n for n in s.nodes if n.text.startswith("Got it.\nI received this quote with your message") and s.drawn(n)), None), 15)
+        echo_of = lambda s: answered(s, "LPQ", "Got it.\nI received this quote with your message")
+        s, echo = self.d.wait(echo_of, 15)
         if not echo:
             return "FAIL", "the bot's answer that echoes the quote never appeared as visible text"
-        why, _ = self.long_press_reply(s, echo, "Developer", lambda t: t.startswith("Got it.") and "I received this quote" in t, "the bot reply")
+        why, _ = self.long_press_reply(echo_of, "Developer", lambda t: t.startswith("Got it.") and "I received this quote" in t, "the bot reply")
         if why:
             return "FAIL", why
         s = self.d.dump()
@@ -1117,19 +1185,19 @@ class Run:
         self.shot("f10-chats-needs-approval")
         if not row:
             return "FAIL", "the Developer row never read Needs approval"
-        self.d.tap(row)
+        self.tap_settled(lambda s: next((n for n in s.find(desc=r"Developer, .*Needs approval.*") if n.clickable), None))
         s, ok = self.d.wait(self.approval_card, 15)
         self.shot("f10-opened-from-row")
         if not ok:
             return "FAIL", "tapping the Needs approval row did not open the chat at the card"
-        s.first(desc="Approve") and self.d.tap(s.first(desc="Approve"))
+        self.tap_settled(lambda s: s.first(desc="Approve"))
         s, ok = self.d.wait(lambda s: s.first(text=r"Approved: the command ran\.") and not s.first(desc="Approve"), 20)
         self.shot("f10-approved")
         if not ok:
             return "FAIL", "after Approve the bot did not say 'Approved: the command ran.' or the card stayed"
         self.learn(self.d.dump())
-        s = self.ask_approval("deny")
-        self.d.tap(s.first(desc="Deny"))
+        self.ask_approval("deny")
+        self.tap_settled(lambda s: s.first(desc="Deny"))
         s, ok = self.d.wait(lambda s: s.first(text=r"Denied: User declined tool execution\.") and not s.first(desc="Approve"), 20)
         self.shot("f10-denied")
         if not ok:
@@ -1460,10 +1528,8 @@ class Run:
             shown = [t for t in s.texts() if re.search(r"Working|Queued|Done|Planner", t)]
             return "FAIL", f"the task card never said 'Working in background' in 45 s; on screen: {shown[:8]}"
         # The header of the task's own chat, opened from the card.
-        opener = next((n for n in s.find(desc=r"Open Planner's chat for this task") if n.clickable), None)
-        if not opener:
+        if not self.tap_settled(lambda s: next((n for n in s.find(desc=r"Open Planner's chat for this task") if n.clickable), None)):
             return "FAIL", "the task card has no way into Planner's chat"
-        self.d.tap(opener)
         s, head = self.d.wait(lambda s: find(s, label) and s.first(desc=r"Message Planner.*"), 12)
         self.shot("f14-header-working-in-background")
         if not head:
@@ -1489,10 +1555,8 @@ class Run:
             return "FAIL", f"row and header disagree: header Idle {idle}, row Ready {ready}"
         # Clearing: interrupt the task from the card, then the row must stop saying it.
         self.f14_open_lead("Assistant")
-        s, stop = self.d.wait(lambda s: next((n for n in s.find(text=r"Interrupt") if s.drawn(n)), None), 8)
-        if not stop:
+        if not self.tap_settled(lambda s: s.first(text=r"Interrupt")):
             return "FAIL", "the running task card has no Interrupt button"
-        self.d.tap(stop)
         s, gone = self.d.wait(lambda s: not find(s, label), 20)
         self.shot("f14-card-after-interrupt")
         self.leave_chat()
@@ -1569,8 +1633,10 @@ class Run:
             problems.append("Interrupt is not in the footer row with Work record")
         if problems:
             return "FAIL", "; ".join(problems)
-        # Interrupt ends the task; the progress points go with the Working state.
-        self.d.tap(stop)
+        # Interrupt ends the task; the progress points go with the Working state. The button is the one below this card's points.
+        interrupt = lambda s, points: points and next((n for n in s.find(text=r"Interrupt") if n.box[1] > points.box[1]), None)
+        if not self.tap_settled(lambda s: interrupt(s, lowest(s.find(text=r"(?i)Done so far")))):
+            return "FAIL", "the Interrupt button went away before it could be tapped"
         s, ended = self.d.wait(lambda s: not drawn_text(s, r"(?i)Done so far") and not drawn_text(s, r"Interrupt"), 20)
         self.shot("f16-card-after-interrupt")
         if not ended:
@@ -2076,6 +2142,11 @@ class Run:
         self.f10_filled = []
         if self.f10_early:
             order = self.order = overlap_order(order, (("10t", "tool-approval-timeout-start", self.f10_start)))
+        # VERIFY_LATE_ROWS_MS=0,300,1500 (with --only) runs each flow once per number, with the bot's turn ending that many
+        # milliseconds after its answer: the rows below the answer then arrive while the flow is about to act on it.
+        late = [int(ms) for ms in os.environ.get("VERIFY_LATE_ROWS_MS", "").split(",") if ms.strip()]
+        if late:
+            order = self.order = [(flow, name, self.with_late_rows(ms, fn)) for ms in late for flow, name, fn in order]
         for flow, name, fn in order:
             # The seed ("4s") serves flow 4 and flow 8 (the two questions flow 8 opens).
             if only and (flow == "4s" and not only & {"4", "8"} or flow not in ("4s", "10t") and str(flow) not in only):
@@ -2160,6 +2231,19 @@ class Run:
                     self.note(f"flow 12: its card may still be open: {type(e).__name__}: {str(e)[:120]}")
         if self.f10_pending:
             self.finish_f10(ran)
+
+    def with_late_rows(self, ms, fn):
+        """`fn` with the fake bot's late-result flag at `ms`, and the number in its verdict line."""
+        def run():
+            path = f"{self.a.srv}/fake-pids/late-result"
+            with open(path, "w") as f:
+                f.write(str(ms))
+            try:
+                verdict, reason = fn()
+            finally:
+                os.remove(path)
+            return verdict, f"rows {ms} ms late: {reason}"
+        return run
 
     def retry(self, flow, fn, first_reason):
         """Run a failed flow once more, filmed and with its own logcat. A pass is FLAKY, never a plain PASS."""

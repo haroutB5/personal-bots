@@ -75,6 +75,8 @@
 //   usage-weekly  adds a seven_day window (31%, resets in 3 days) beside the five-hour one.
 //   usage-fail    get_usage answers with an error: the SDK probe cannot read usage.
 //   usage-full    fakeok reports its five-hour window spent (100%).
+//   late-result  holds the end of a plain "Got it." turn back by the milliseconds in the file, so the
+//     rows a finished turn adds ("Context used", "Worked ...") arrive after the answer is on screen.
 //   version-hang  `--version` takes 15 s (the server gives up after 4 s: the 7 Oct boot-probe failure).
 // State and log: FAKE_CLAUDE_PID_DIR (set by the script; default the OS temp folder).
 import * as NodeFS from "node:fs";
@@ -384,7 +386,7 @@ async function mcpSession() {
           Object.entries(server.headers ?? {}).map(([k, v]) => [
             k,
             String(v)
-              .split("$" + "{T3_MCP_TOKEN}")
+              .split(`\${T3_MCP_TOKEN}`)
               .join(process.env.T3_MCP_TOKEN ?? ""),
           ]),
         ),
@@ -1758,6 +1760,8 @@ ${fence}`);
     return;
   }
   assistant(`Got it.${quote ? `\nI received this quote with your message: ${quote}` : ""}`);
-  finish("ok", false);
+  const lateMs = Number(flag("late-result"));
+  if (lateMs > 0) setTimeout(() => finish("ok", false), lateMs);
+  else finish("ok", false);
 });
 setInterval(() => {}, 60_000);
