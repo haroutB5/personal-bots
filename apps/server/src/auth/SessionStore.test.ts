@@ -413,6 +413,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
         method: "bearer-access-token",
         subject: "phone",
         renewal: "sliding",
+        // The watcher rereads the row every two seconds of test time, so the default 30 days
+        // take most of a minute. Two days still renew on the daily interval.
+        ttl: Duration.days(2),
       });
       const invalidated = yield* Deferred.make<void>();
       const watcher = yield* sessions
@@ -426,7 +429,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       const renewed = yield* sessions.renew(sliding.token);
       expect(renewed._tag).toBe("Renewed");
       // The row moved, so the socket must survive the original expiry.
-      yield* TestClock.adjust(Duration.days(29));
+      yield* TestClock.adjust(Duration.sum(Duration.days(1), Duration.minutes(1)));
       expect(yield* Deferred.isDone(invalidated)).toBe(false);
       yield* sessions.revoke(sliding.sessionId);
       yield* Fiber.join(watcher);
@@ -616,9 +619,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
         currentClaims.replace(/"scopes":\[[^\]]*\]/, '"scopes":["access:write"]'),
       );
 
-      expect((yield* sessions.verify(issued.token)).scopes).toEqual(legacyScopes);
-      expect((yield* sessions.verify(legacyToken)).scopes).toEqual(legacyScopes);
-      expect((yield* sessions.verify(editedToken)).scopes).toEqual(legacyScopes);
+      // The retired review scope marks a record from before the permission split, which keeps the
+      // narrower scopes its broad ones covered then, and nothing else.
+      const recordScopes = [
+        ...legacyScopes,
+        "diagnostics:read",
+        "terminal:read",
+        "filesystem:read",
+      ];
+      expect((yield* sessions.verify(issued.token)).scopes).toEqual(recordScopes);
+      expect((yield* sessions.verify(legacyToken)).scopes).toEqual(recordScopes);
+      expect((yield* sessions.verify(editedToken)).scopes).toEqual(recordScopes);
+
+      // A record from after the split comes back exactly as granted.
+      const currentScopes = ["orchestration:read", "terminal:operate"] as const;
+      const current = yield* sessions.issue({ subject: "one-time-token", scopes: currentScopes });
+      expect((yield* sessions.verify(current.token)).scopes).toEqual(currentScopes);
     }).pipe(
       Effect.provide(
         SessionStore.layer.pipe(
