@@ -555,14 +555,24 @@ export const make = Effect.gen(function* () {
   ) {
     if (launchedUnits.size === 0) return;
     const units = [...launchedUnits];
-    const stopped = yield* runner
-      .run({
-        command: systemctl,
-        args: ["--user", "stop", ...units],
-        timeout: SHUTDOWN_STOP_GRACE,
-      })
-      .pipe(Effect.option);
-    if (stopped._tag === "Some") return;
+    const stopUnits = (...names: ReadonlyArray<string>) =>
+      runner
+        .run({
+          command: systemctl,
+          args: ["--user", "stop", ...names],
+          timeout: SHUTDOWN_STOP_GRACE,
+        })
+        .pipe(Effect.option);
+    const stopped = yield* stopUnits(...units);
+    if (stopped._tag === "Some") {
+      if (stopped.value.code === 0 || units.length === 1) return;
+      // personal-bots fork: systemd refuses the whole stop when one of the units has unloaded,
+      // as that of an agent that ended just before the quit has. The others would run on.
+      const each = yield* Effect.forEach(units, (unit) => stopUnits(unit), {
+        concurrency: "unbounded",
+      });
+      if (each.every((one) => one._tag === "Some")) return;
+    }
     yield* run(systemctl, ["--user", "kill", "--signal=SIGKILL", ...units]);
   });
   if (found !== undefined) {

@@ -44,6 +44,8 @@ const withFakeSystemd = <A, E>(
     readonly scope: Effect.Success<typeof make>;
     readonly units: Map<string, FakeUnit>;
     readonly calls: ReadonlyArray<ReadonlyArray<string>>;
+    /** Units systemd took a stop for. */
+    readonly stoppedUnits: ReadonlyArray<string>;
     /** The calls that have exited. */
     readonly completed: ReadonlyArray<ReadonlyArray<string>>;
     readonly failingVerbs: Set<string>;
@@ -83,6 +85,7 @@ const withFakeSystemd = <A, E>(
     const cgroupRoot = NodePath.join(bin, "cgroup");
     const units = new Map<string, FakeUnit>();
     const calls: Array<ReadonlyArray<string>> = [];
+    const stoppedUnits: Array<string> = [];
     const completed: Array<ReadonlyArray<string>> = [];
     const firstCall = yield* Deferred.make<void>();
     const failingVerbs = new Set<string>();
@@ -120,6 +123,12 @@ const withFakeSystemd = <A, E>(
             return output(oomdKills.has(verb.slice("--user-unit=".length)) ? "killed\n" : "");
           }
           if (verb === "reset-failed") units.delete(unit);
+          // systemd enqueues all the stops or none.
+          if (verb === "stop") {
+            const named = args.slice(2).filter((name) => !name.startsWith("--"));
+            if (named.some((name) => !units.has(name))) return output("", 5);
+            stoppedUnits.push(...named);
+          }
           if (verb !== "show") return output("");
           const state = units.get(unit);
           return output(
@@ -177,6 +186,7 @@ const withFakeSystemd = <A, E>(
           scope,
           units,
           calls,
+          stoppedUnits,
           completed,
           failingVerbs,
           timingOutVerbs,
@@ -580,6 +590,33 @@ describe("AgentScope service", () => {
         }),
       );
       expect(stopsOf(calls).flat(), "units stopped once the layer has closed").toContain(unit);
+    }),
+  );
+
+  it.effect("stops the running agents at shutdown when another one has just ended", () =>
+    Effect.gen(function* () {
+      const { running, stoppedUnits } = yield* withFakeSystemd(
+        ({ scope, units, stoppedUnits, cgroupRoot }) =>
+          Effect.gen(function* () {
+            const launch = (threadId: string) =>
+              scope
+                .wrap({ command: "agent", args: [], name: "t", threadId })
+                .pipe(Effect.map(unitOf));
+            const first = yield* launch("a");
+            yield* launch("ended");
+            const last = yield* launch("b");
+            for (const unit of [first, last]) {
+              exitedAgent(units, cgroupRoot, unit, {
+                populated: true,
+                oomPolicy: "continue",
+                oomKills: 0,
+                procs: [200],
+              });
+            }
+            return { running: [first, last], stoppedUnits };
+          }),
+      );
+      expect(stoppedUnits).toEqual(running);
     }),
   );
 
