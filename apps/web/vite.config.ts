@@ -99,6 +99,10 @@ const unitTestProject = {
     exclude: ["src/**/*.browser.test.{ts,tsx}"],
     hookTimeout: 15_000,
     testTimeout: 15_000,
+    // The repo root holds another vite-plus copy than this package. Left external, @effect/vitest
+    // loads this package's copy, so a run started with the root's `vp` holds two Vitest instances
+    // and every describe() fails with "reading 'config'". Inlined, it shares the runner's.
+    server: { deps: { inline: [/@effect[\\/]vitest/] } },
     setupFiles: [
       "./test/i18n.ts",
       "../../packages/shared/src/testing/longTempDir.ts",
