@@ -25,18 +25,29 @@ export const redactCommandOutput = <S extends Pick<CommandOutputHubShape, "appen
   // One carry per live command, so a key split across chunks never reaches a viewer.
   const streams = new Map<string, SecretStream>();
 
-  const append: CommandOutputHubShape["append"] = ({ chunk, replace, ...target }) =>
+  const append: CommandOutputHubShape["append"] = ({ chunk, replace, snapshot, ...target }) =>
     Effect.suspend(() => {
-      if (chunk.length === 0) return Effect.void;
+      // An empty replace clears the screen, so only an empty append says nothing.
+      if (chunk.length === 0 && replace !== true) return Effect.void;
       const key = commandKey(target);
+      const mask = (stream: SecretStream, text: string) => {
+        const safe = stream.push(text);
+        if (stream.holding()) streams.set(key, stream);
+        else streams.delete(key);
+        return safe;
+      };
       // A replace restates the whole screen, so a key carried from earlier chunks is stale.
       const stream = (replace === true ? undefined : streams.get(key)) ?? redactor.stream();
-      const safe = stream.push(chunk);
-      if (stream.holding()) streams.set(key, stream);
-      else streams.delete(key);
-      return safe.length === 0
-        ? Effect.void
-        : hub.append({ ...target, chunk: safe, ...(replace === true ? { replace } : {}) });
+      const safe = mask(stream, chunk);
+      if (safe.length === 0 && replace !== true) return Effect.void;
+      return hub.append({
+        ...target,
+        chunk: safe,
+        ...(replace === true ? { replace } : {}),
+        // The hub reads this instead of the chunk when it dropped the command's tail. It is the
+        // provider's own text of the whole output, so it is masked like a replace.
+        ...(snapshot === undefined ? {} : { snapshot: () => mask(redactor.stream(), snapshot()) }),
+      });
     });
 
   const finish: CommandOutputHubShape["finish"] = (target) =>

@@ -59,6 +59,42 @@ describe("redactCommandOutput", () => {
     }),
   );
 
+  it.effect("an empty replace still clears the screen", () =>
+    Effect.gen(function* () {
+      const redactor = makeSecretRedactor();
+      redactor.set("COMMAND_KEY", KEY);
+      const { hub, calls } = recordingHub();
+      const redacted = redactCommandOutput(hub, redactor);
+      yield* redacted.append({ ...target, chunk: "old screen sk-live-Com" });
+      yield* redacted.append({ ...target, chunk: "", replace: true });
+      yield* redacted.finish(target);
+      expect(calls).toEqual(["append:old screen ", "replace:", "finish"]);
+    }),
+  );
+
+  it.effect("masks the whole output the hub reads after it dropped a command's tail", () =>
+    Effect.gen(function* () {
+      const redactor = makeSecretRedactor();
+      redactor.set("COMMAND_KEY", KEY);
+      const calls: Array<string> = [];
+      const redacted = redactCommandOutput(
+        {
+          append: ({ chunk, snapshot }) =>
+            Effect.sync(() => {
+              calls.push(snapshot?.() ?? chunk);
+            }),
+          finish: () => Effect.void,
+        },
+        redactor,
+      );
+      const output = `key ${KEY} then sk-live-Com`;
+      yield* redacted.append({ ...target, chunk: "then sk-live-Com", snapshot: () => output });
+      // The key's start that ends the snapshot is held once, not twice.
+      yield* redacted.append({ ...target, chunk: "mandOutput0123456789 done" });
+      expect(calls).toEqual(["key [secret COMMAND_KEY] then ", "[secret COMMAND_KEY] done"]);
+    }),
+  );
+
   it.effect("passes output through unchanged when no secret is known", () =>
     Effect.gen(function* () {
       const { hub, calls } = recordingHub();
