@@ -18,6 +18,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import {
@@ -38,8 +39,10 @@ interface ShellSignal {
   readonly fromLink: boolean;
 }
 
+const isPersonalBotsError = Schema.is(PersonalBotsError);
+
 const streamError = (cause: unknown): PersonalBotsError =>
-  cause instanceof PersonalBotsError
+  isPersonalBotsError(cause)
     ? cause
     : new PersonalBotsError({
         message: "Could not stream the bot's chats.",
@@ -83,7 +86,13 @@ const make = Effect.gen(function* () {
       const projectBatch = (batch: ReadonlyArray<ShellSignal>) =>
         Effect.gen(function* () {
           const latest = new Map<string, ShellSignal>();
-          for (const signal of batch) latest.set(signal.threadId as string, signal);
+          // A link change must survive a later event of the same chat in this batch. Losing it
+          // left a new bot chat off the phone's list until the next reconnect.
+          for (const signal of batch) {
+            const id = signal.threadId as string;
+            const fromLink = signal.fromLink || latest.get(id)?.fromLink === true;
+            latest.set(id, { threadId: signal.threadId, fromLink });
+          }
 
           const linkChanged = new Set(
             [...latest.values()]

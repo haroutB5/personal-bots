@@ -4,6 +4,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -11,10 +12,7 @@ import * as Stream from "effect/Stream";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import * as PersonalBotRepository from "./PersonalBotRepository.ts";
 import * as PersonalBotService from "./PersonalBotService.ts";
-import {
-  PersonalBotShellStream,
-  layer as shellStreamLayer,
-} from "./PersonalBotShellStream.ts";
+import { PersonalBotShellStream, layer as shellStreamLayer } from "./PersonalBotShellStream.ts";
 import * as PersonalEngine from "./engine/PersonalEngine.ts";
 
 const thread = (id: string, title: string) =>
@@ -31,10 +29,13 @@ interface Harness {
   readonly shells: ReadonlyMap<string, OrchestrationThreadShell>;
   readonly events: ReadonlyArray<unknown>;
   readonly linkChanges: ReadonlyArray<ThreadId>;
+  /** Holds the events back until every link change has been read. */
+  readonly eventsAfterLinks?: boolean;
 }
 
-const harnessLayer = (harness: Harness) =>
-  shellStreamLayer.pipe(
+const harnessLayer = (harness: Harness) => {
+  const linksRead = Deferred.makeUnsafe<void>();
+  return shellStreamLayer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         Layer.succeed(PersonalEngine.PersonalEngine, {
@@ -56,17 +57,26 @@ const harnessLayer = (harness: Harness) =>
         } as never),
         Layer.succeed(PersonalBotService.PersonalBotService, {
           subscribeLinkChanges: Effect.succeed(
-            Stream.fromIterable(harness.linkChanges.map((threadId) => ({ threadId }))),
+            Stream.fromIterable(harness.linkChanges.map((threadId) => ({ threadId }))).pipe(
+              Stream.concat(Stream.fromEffectDrain(Deferred.succeed(linksRead, undefined))),
+            ),
           ),
         } as never),
         Layer.succeed(OrchestrationEventStore, {
           latestApplicationSequence: Effect.succeed(0),
           streamProjectedApplicationEvents: (input: { project: (event: never) => unknown }) =>
-            Stream.fromIterable(harness.events.map((event) => input.project(event as never))),
+            Stream.fromEffectDrain(
+              harness.eventsAfterLinks === true ? Deferred.await(linksRead) : Effect.void,
+            ).pipe(
+              Stream.concat(
+                Stream.fromIterable(harness.events.map((event) => input.project(event as never))),
+              ),
+            ),
         } as never),
       ),
     ),
   );
+};
 
 const collect = (harness: Harness) =>
   Effect.gen(function* () {
@@ -82,11 +92,7 @@ it.effect("a snapshot opens the stream, then one coalesced upsert for a bot chat
       ["bot-thread", thread("bot-thread", "Researcher")],
       ["other-thread", thread("other-thread", "Not a bot chat")],
     ]),
-    events: [
-      appEvent("bot-thread", 1),
-      appEvent("bot-thread", 2),
-      appEvent("other-thread", 3),
-    ],
+    events: [appEvent("bot-thread", 1), appEvent("bot-thread", 2), appEvent("other-thread", 3)],
     linkChanges: [],
   };
   return Effect.gen(function* () {
@@ -105,6 +111,24 @@ it.effect("an archived bot chat leaves the map as removed", () => {
     shells: new Map([["bot-thread", thread("bot-thread", "Researcher")]]),
     events: [],
     linkChanges: [ThreadId.make("bot-thread")],
+  };
+  return Effect.gen(function* () {
+    const items = Array.from(yield* collect(harness));
+    expect(items).toEqual([
+      { type: "snapshot", threads: [thread("bot-thread", "Researcher")] },
+      { type: "removed", threadIds: [ThreadId.make("bot-thread")] },
+    ] satisfies ReadonlyArray<PersonalBotThreadShellStreamItem>);
+  });
+});
+
+it.effect("a link change counts when the same chat's event follows it in one batch", () => {
+  const harness: Harness = {
+    snapshotOpen: new Set(["bot-thread"]),
+    checkOpen: new Set(),
+    shells: new Map([["bot-thread", thread("bot-thread", "Researcher")]]),
+    events: [appEvent("bot-thread", 1)],
+    linkChanges: [ThreadId.make("bot-thread")],
+    eventsAfterLinks: true,
   };
   return Effect.gen(function* () {
     const items = Array.from(yield* collect(harness));
