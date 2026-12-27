@@ -112,6 +112,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStor
 
       assert.equal(secret.byteLength, 32);
       assert.deepEqual(Array.from(Option.getOrThrow(persisted)), Array.from(secret));
+
+      // Only an empty key is replaced: one with bytes, whatever its length, is returned as it is.
+      const again = yield* secretStore.getOrCreateRandom("session-signing-key", 32);
+      assert.deepEqual(Array.from(again), Array.from(secret));
+      yield* secretStore.set("session-signing-key", Uint8Array.from([7, 7, 7]));
+      const existing = yield* secretStore.getOrCreateRandom("session-signing-key", 32);
+      assert.deepEqual(Array.from(existing), [7, 7, 7]);
     }).pipe(Effect.provide(layerServerSecretStore())),
   );
 

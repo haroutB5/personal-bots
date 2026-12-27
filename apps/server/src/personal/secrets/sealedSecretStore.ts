@@ -243,10 +243,7 @@ export const decorateSecretStore = (
           )
         : Effect.succeed(value);
 
-    const unseal = (
-      name: string,
-      value: Uint8Array,
-    ): Effect.Effect<Uint8Array, SecretStoreError> =>
+    const unseal = (name: string, value: Uint8Array): Effect.Effect<Uint8Array, SecretStoreError> =>
       isEncryptedSecretName(name) && SecretEncryption.isSealedSecret(value)
         ? dataKey.pipe(
             Effect.flatMap((key) =>
@@ -281,27 +278,30 @@ export const decorateSecretStore = (
         Effect.withSpan("SealedSecretStore.create"),
       );
 
-    /** Reads through `get` so a sealed value comes back plaintext. */
+    /**
+     * A plain name goes straight to the base store, which also replaces a 0-byte key left by an
+     * older build. Reading it here first would hand that empty key out as a signing key.
+     * A sealed name reads through `get` so its value comes back plaintext.
+     */
     const getOrCreateRandom: ServerSecretStore["Service"]["getOrCreateRandom"] = (name, bytes) =>
-      get(name).pipe(
-        Effect.flatMap(
-          Option.match({
-            onSome: Effect.succeed,
-            onNone: () =>
-              (isEncryptedSecretName(name) ? dataKey : Effect.void).pipe(
-                Effect.andThen(base.getOrCreateRandom(name, bytes)),
-                Effect.flatMap((generated) =>
-                  isEncryptedSecretName(name)
-                    ? seal(name, generated).pipe(
+      isEncryptedSecretName(name)
+        ? get(name).pipe(
+            Effect.flatMap(
+              Option.match({
+                onSome: Effect.succeed,
+                onNone: () =>
+                  dataKey.pipe(
+                    Effect.andThen(base.getOrCreateRandom(name, bytes)),
+                    Effect.tap((generated) =>
+                      seal(name, generated).pipe(
                         Effect.flatMap((payload) => base.set(name, payload)),
-                        Effect.as(generated),
-                      )
-                    : Effect.succeed(generated),
-                ),
-              ),
-          }),
-        ),
-      );
+                      ),
+                    ),
+                  ),
+              }),
+            ),
+          )
+        : base.getOrCreateRandom(name, bytes);
 
     const remove: ServerSecretStore["Service"]["remove"] = (name) => base.remove(name);
 
