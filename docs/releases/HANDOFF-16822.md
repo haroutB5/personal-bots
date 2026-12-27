@@ -2,7 +2,7 @@
 
 Branch `release/hbots-16822` from `00c79b198ad` (personal-bots/main, 1.68.21). Merge commit `68f20be624d`. Prepared by Opuser on 27 Dec 2026 with `hbots ship`. **Staged, not released: Harout has not approved the ship yet.**
 
-- Release `5d410912fc36`, rollback `5ab257b9a9b6` (live 1.68.21).
+- Release `5fcfd0c4df6b`, rollback `5ab257b9a9b6` (live 1.68.21).
 - Schema migration 261 -> 264: two new indexes. Nothing removed or changed.
 - Track: full (new APK).
 
@@ -33,6 +33,7 @@ Branch `release/hbots-16822` from `00c79b198ad` (personal-bots/main, 1.68.21). M
 - Saved keys could have shown unmasked in recovered command output. Masked again, with tests that fail without the fix.
 - Older than this merge: when a new chat's bot link and an event of that chat fell in one 250 ms group, the phone's list never got the chat. Phone flow 14 caught it. Fixed in `PersonalBotShellStream.ts`, with a test that fails without the fix.
 - Every DeepSeek usage read would have failed. Fixed, with a test.
+- Upstream's new "quitting stops the agents" left every agent running when one of them had ended in the last 15 seconds: systemd refuses a joint stop when one unit is gone. Each agent is now stopped alone in that case. A unit test and the restart check both fail without the fix. (The next start of `hbots.service` would have cleaned them up, as it does on 1.68.21.)
 - The first full gate run on this branch's fixes failed one test in `ServerBrowser.test.ts`: Chromium refused one screenshot while the PC was busy (0 failures in 118 later tries, and the other machine passed). The built-in browser now captures once more instead of failing the recording. Tests fail without the fix. The gate's result reuse switched itself off because of that failure (`gate-results/DISABLED`); it was left off.
 
 ## Not proven
@@ -41,17 +42,19 @@ Branch `release/hbots-16822` from `00c79b198ad` (personal-bots/main, 1.68.21). M
 - The phone checks ran on emulators with a throwaway server, not on Harout's phone, and installed the app fresh, not over 1.68.21.
 - The restart was tested with a fake Claude CLI on a copy, not with real agents under `hbots.service`.
 - Three older test files fail here and on 1.68.21 alike: `EnvironmentAuth`, `ServerSecretStore` and `SessionStore` (one test each). The web test `backgroundActivityReporter` does not load on either. The release gates do not run these.
+- Phone flow 9 (long press to reply) failed once on this release and passed on its retry; the whole set was run again. The press landed on the "Worked" row at y=1933 because the check read the reply's position before the last rows arrived. A fault in the check, not in the app; `drive.py` still needs to wait for Idle there.
+- `redactionFuzz.test.ts` hit its 5 s limit once while the PC was busy and passed alone. It is a time limit, not a leak.
 
 ## Gate evidence
 
-<!-- gate-evidence:begin sha=5d410912fc360e4915baa6f0feee7cafeee4e228 release=5d410912fc36 json-sha256=24d8cc2b5a2563f5f840f7db2d2db1a221ff360d885082d518e50618a03f203c result=PASS -->
+<!-- gate-evidence:begin sha=5fcfd0c4df6b352f3b9e8827d80e5bffdf2d4a72 release=5fcfd0c4df6b json-sha256=281e0a7e0a97ad7b06dc32c9054ecc522028c6cca3a76bceb43559ea74d38c1b result=PASS -->
 
 - server-tests: PASS, exit 0
 - server-tsc: PASS, exit 0
 - web-tests: PASS, exit 0
 - web-tsc: PASS, exit 0
 - e2e: PASS, exit 0
-- personal-client: PASS, exit 0
+- personal-client: PASS (FLAKY), exit 0; FLAKY: src/conversation/redactionFuzz.test.ts failed, then passed alone
 - hbots-mobile: PASS, exit 0
 - hbots-mobile-kotlin: PASS, exit 0
 - parity: PASS, exit 0
@@ -189,19 +192,19 @@ Branch `release/hbots-16822` from `00c79b198ad` (personal-bots/main, 1.68.21). M
 <!-- gate-timing:begin -->
 
 ```
-gate timing: 753 s wall, 1613 s if serial; budget 5 of 12 cores, server lanes 7; min MemAvailable 14333 MB, swap growth 0 MB, peak load 7.8
-  pre-gate             checks   start    0 s     19 s   9 jobs PASS  |##
-  server-tests         whole    start   41 s    319 s   8 jobs PASS  |   #########################
-  server-tsc           whole    start  360 s      2 s   1 job  PASS  |                             #
-  web-tests            whole    start  664 s     89 s   1 job  PASS  |                                                     #######
-  web-tsc              whole    start  244 s      7 s   1 job  PASS  |                   #
-  e2e                  whole    start  558 s    106 s   1 job  PASS  |                                            ########
-  personal-client      whole    start   22 s    416 s   3 jobs PASS  |  #################################
-  hbots-mobile         whole    start   22 s    536 s   3 jobs PASS  |  ###########################################
-  hbots-mobile-kotlin  whole    start  252 s     37 s   1 job  PASS  |                    ###
-  parity               whole    start  251 s      1 s   1 job  PASS  |                    #
-  release-tools        whole    start  289 s     80 s   1 job  PASS  |                       ######
-  arm64 build (bg)     android  start  558 s    193 s   1 job  PASS  |                                            ###############
+gate timing: 749 s wall, 1582 s if serial; budget 5 of 12 cores, server lanes 7; min MemAvailable 14516 MB, swap growth 0 MB, peak load 8.8
+  pre-gate             checks   start    0 s     19 s   9 jobs PASS  |#
+  server-tests         whole    start   40 s    310 s   8 jobs PASS  |   #########################
+  server-tsc           whole    start  351 s      2 s   1 job  PASS  |                            #
+  web-tests            whole    start  645 s     92 s   1 job  PASS  |                                                    #######
+  web-tsc              whole    start  245 s      8 s   1 job  PASS  |                    #
+  e2e                  whole    start  554 s     91 s   1 job  PASS  |                                            #######
+  personal-client      whole    start   22 s    412 s   3 jobs FLAKY  |  #################################
+  hbots-mobile         whole    start   22 s    532 s   3 jobs PASS  |  ###########################################
+  hbots-mobile-kotlin  whole    start  253 s     35 s   1 job  PASS  |                    ###
+  parity               whole    start  248 s      5 s   1 job  PASS  |                    #
+  release-tools        whole    start  288 s     77 s   1 job  PASS  |                       ######
+  arm64 build (bg)     android  start  554 s    195 s   1 job  PASS  |                                            ################
 ```
 
 <!-- gate-timing:end -->
