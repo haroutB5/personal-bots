@@ -545,7 +545,8 @@ const GATE_TEST_RULES = [
     /\.test\.tsx?$/.test(file) &&
     (file.startsWith("apps/web/src/features/personal/") ||
       file === "apps/web/src/authBootstrap.test.ts" ||
-      file === "apps/web/src/components/chat/providerIconUtils.test.ts"),
+      file === "apps/web/src/components/chat/providerIconUtils.test.ts" ||
+      file === "apps/web/src/lib/backgroundActivityReporter.test.ts"),
   // hbots-mobile: vite.config.ts includes src and scripts .test.ts
   (file) => /^apps\/hbots-mobile\/(?:src|scripts)\/.+\.test\.ts$/.test(file),
   // personal-client: no vite config, so every test file of the package; and beside it the

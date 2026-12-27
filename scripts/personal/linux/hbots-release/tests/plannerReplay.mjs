@@ -19,7 +19,8 @@ export function owningCheck(file, releaseToolTests) {
     if (/\.browser\.test\./.test(file) || !/\.test\.tsx?$/.test(file)) return null;
     return file.startsWith("apps/web/src/features/personal/") ||
       file === "apps/web/src/authBootstrap.test.ts" ||
-      file === "apps/web/src/components/chat/providerIconUtils.test.ts"
+      file === "apps/web/src/components/chat/providerIconUtils.test.ts" ||
+      file === "apps/web/src/lib/backgroundActivityReporter.test.ts"
       ? "web-tests"
       : null;
   }

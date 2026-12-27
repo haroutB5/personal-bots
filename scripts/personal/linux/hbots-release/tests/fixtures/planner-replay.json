@@ -2015,8 +2015,7 @@
         "apps/server/src/auth/RpcAuthorization.test.ts",
         "apps/server/src/personal/auth/personalRpcScopes.test.ts"
       ],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c178",
@@ -2093,8 +2092,7 @@
         "apps/server/src/auth/PairingGrantStore.ts"
       ],
       "mustRun": ["apps/server/src/auth/EnvironmentAuth.test.ts"],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c185",
@@ -2114,8 +2112,7 @@
         "apps/hbots-mobile/src/pairing.test.ts",
         "apps/server/src/auth/RpcAuthorization.test.ts"
       ],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c186",
@@ -2493,8 +2490,7 @@
         "apps/server/src/auth/http.test.ts",
         "apps/web/src/features/personal/PersonalSettingsScreen.test.tsx"
       ],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c215",
@@ -2508,8 +2504,7 @@
         "apps/server/src/auth/http.test.ts",
         "apps/web/src/features/personal/PersonalSettingsScreen.test.tsx"
       ],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test"
+      "expect": "hit"
     },
     {
       "id": "c216",
@@ -2711,8 +2706,8 @@
     {
       "id": "r5-changed-test-no-gate",
       "note": "only a test in a folder no gate runs; the plan prints notRun and exits 0",
-      "changedPaths": ["apps/server/src/auth/http.test.ts"],
-      "mustRun": ["apps/server/src/auth/http.test.ts"],
+      "changedPaths": ["apps/server/src/terminal/Manager.clear.test.ts"],
+      "mustRun": ["apps/server/src/terminal/Manager.clear.test.ts"],
       "expect": "miss",
       "missClass": "no-gate-runs-the-test",
       "plan": {
@@ -3004,8 +2999,7 @@
       "note": "server auth; guards are src/auth/*.test.ts and src/server.test.ts",
       "changedPaths": ["apps/server/src/auth/EnvironmentAuth.ts"],
       "mustRun": ["apps/server/src/auth/EnvironmentAuth.test.ts"],
-      "expect": "miss",
-      "missClass": "no-gate-runs-the-test",
+      "expect": "hit",
       "plan": {
         "server-tests": "selected",
         "server-tsc": "whole",

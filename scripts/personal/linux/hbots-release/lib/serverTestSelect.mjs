@@ -10,6 +10,7 @@ import * as NodeChildProcess from "node:child_process";
 export const SERVER_PKG_DIR = "apps/server";
 export const SERVER_GATE_DIRS = [
   "src/personal",
+  "src/auth",
   "src/mcp",
   "src/persistence",
   "src/preview",

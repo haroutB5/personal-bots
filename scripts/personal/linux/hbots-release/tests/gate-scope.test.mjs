@@ -1015,10 +1015,12 @@ NodeTest.test("B1: a changed test that no gate runs is listed as not run", () =>
   const scope = planChecks(
     [
       "packages/ssh/src/tunnel.test.ts",
-      "apps/server/src/auth/EnvironmentAuth.test.ts",
+      "apps/server/src/terminal/Manager.clear.test.ts",
       "apps/web/src/browserHistoryStore.browser.test.ts",
       "scripts/personal/e2e/page-errors.test.mjs",
-      // these seven are run by a gate
+      // these nine are run by a gate
+      "apps/server/src/auth/EnvironmentAuth.test.ts",
+      "apps/web/src/lib/backgroundActivityReporter.test.ts",
       "apps/server/src/personal/projects/projectText.test.ts",
       "apps/web/src/authBootstrap.test.ts",
       "packages/personal-client/src/bots/index.test.ts",
@@ -1033,7 +1035,7 @@ NodeTest.test("B1: a changed test that no gate runs is listed as not run", () =>
   );
   NodeAssert.deepEqual(scope.notRun, [
     "packages/ssh/src/tunnel.test.ts",
-    "apps/server/src/auth/EnvironmentAuth.test.ts",
+    "apps/server/src/terminal/Manager.clear.test.ts",
     "apps/web/src/browserHistoryStore.browser.test.ts",
     "scripts/personal/e2e/page-errors.test.mjs",
   ]);
@@ -1048,10 +1050,10 @@ NodeTest.test(
   "B1: a deleted test is not listed, the builder command and evidence name the rest",
   () => {
     withFixture((f) => {
-      const dir = "apps/server/src/auth";
+      const dir = "apps/server/src/terminal";
       NodeFS.mkdirSync(NodePath.join(f.repo, dir), { recursive: true });
       NodeFS.writeFileSync(NodePath.join(f.repo, dir, "Gone.test.ts"), "export {};\n");
-      const before = commit(f.repo, "add auth tests");
+      const before = commit(f.repo, "add terminal tests");
       NodeFS.writeFileSync(NodePath.join(f.repo, dir, "Fresh.test.ts"), "export {};\n");
       NodeFS.rmSync(NodePath.join(f.repo, dir, "Gone.test.ts"));
       const head = commit(f.repo, "a test added and one deleted");
@@ -1068,7 +1070,7 @@ NodeTest.test(
       const printed = cli(f.repo, "--base", before, "--head", head);
       NodeAssert.match(
         printed.stdout,
-        /not run by any gate: apps\/server\/src\/auth\/Fresh\.test\.ts/,
+        /not run by any gate: apps\/server\/src\/terminal\/Fresh\.test\.ts/,
       );
       const json = JSON.parse(cli(f.repo, "--base", before, "--head", head, "--json").stdout);
       NodeAssert.deepEqual(json.notRun, [`${dir}/Fresh.test.ts`]);

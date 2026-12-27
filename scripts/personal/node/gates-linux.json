@@ -2,14 +2,14 @@
   {
     "id": "server-tests",
     "kind": "vitest",
-    "title": "Server fork gate (personal, mcp, persistence, preview, workspace, assets, orchestration-v2, peer handoff, cloud, provider, process)",
+    "title": "Server fork gate (personal, auth, mcp, persistence, preview, workspace, assets, orchestration-v2, peer handoff, cloud, provider, process)",
     "cwd": "apps/server",
     "concurrent": [
       [
-        "NODE_ENV=test vp test run --shard=1/2 src/personal src/mcp src/persistence src/preview src/workspace src/assets src/orchestration-v2 src/peer/handoff src/cloud src/provider src/process"
+        "NODE_ENV=test vp test run --shard=1/2 src/personal src/auth src/mcp src/persistence src/preview src/workspace src/assets src/orchestration-v2 src/peer/handoff src/cloud src/provider src/process"
       ],
       [
-        "NODE_ENV=test vp test run --shard=2/2 src/personal src/mcp src/persistence src/preview src/workspace src/assets src/orchestration-v2 src/peer/handoff src/cloud src/provider src/process"
+        "NODE_ENV=test vp test run --shard=2/2 src/personal src/auth src/mcp src/persistence src/preview src/workspace src/assets src/orchestration-v2 src/peer/handoff src/cloud src/provider src/process"
       ]
     ]
   },
@@ -27,7 +27,7 @@
     "cwd": "apps/web",
     "commands": [
       "node ../../scripts/personal/node/check-test-tree.mjs --package web",
-      "NODE_ENV=test vp test run --project unit src/features/personal src/authBootstrap.test.ts src/components/chat/providerIconUtils.test.ts"
+      "NODE_ENV=test vp test run --project unit src/features/personal src/authBootstrap.test.ts src/components/chat/providerIconUtils.test.ts src/lib/backgroundActivityReporter.test.ts"
     ]
   },
   {
