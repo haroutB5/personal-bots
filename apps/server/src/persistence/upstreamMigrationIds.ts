@@ -144,6 +144,9 @@ export const UPSTREAM_MIGRATION_IDS: Readonly<Record<string, number>> = {
   "183_DeletedThreadCleanupClaims": 259,
   "184_LatestAuthoredMessageIndex": 260,
   "185_FewerEventIndexWrites": 261,
+  "186_ResumingMessageIndex": 262,
+  "187_RunningNativeSubagentIndex": 263,
+  "188_RefreshMultilineInlineCodeSearchText": 264,
 };
 
 /**

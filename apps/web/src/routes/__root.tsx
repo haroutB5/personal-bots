@@ -20,7 +20,7 @@ import { lazy, useEffect, useEffectEvent, useRef, useState } from "react";
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { isPersonalPath } from "@hbots/personal-client/bots/personalMode";
-import { CommandPalette } from "../components/CommandPalette";
+import { CommandPalette } from "../components/CommandPaletteHost";
 import { CustomSnoozeDialogHost, UseInAnotherAppDialogHost } from "../components/LazyRootDialogs";
 import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
 import { ThreadHandoffDialogHost } from "../components/chat/ThreadHandoffDialog";
@@ -32,6 +32,7 @@ import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { WorktreeLayoutApprovalDialogHost } from "../components/WorktreeLayoutApprovalDialogHost";
 import { DevReplayHost } from "../components/DevReplayHost";
 import { FirstRunGate } from "../components/onboarding/FirstRunGate";
+import { ConnectOnboardingDialogHost } from "../components/cloud/ConnectOnboardingDialogHost";
 import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
 import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
 import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
@@ -76,11 +77,6 @@ import { DeferredMount } from "../lib/DeferredMount";
 // an SSH prompt, the theme editor) stay off the boot path. DeferredMount mounts
 // them once the app has settled. The state that opens each one lives outside
 // the component, so a later mount misses nothing.
-const ConnectOnboardingDialog = lazy(() =>
-  import("../components/cloud/ConnectOnboardingDialog").then((module) => ({
-    default: module.ConnectOnboardingDialog,
-  })),
-);
 const RelayClientInstallDialog = lazy(() =>
   import("../components/cloud/RelayClientInstallDialog").then((module) => ({
     default: module.RelayClientInstallDialog,
@@ -236,9 +232,9 @@ function RootRouteBranch() {
         <DesktopWebLinkCoordinator />
       ) : null}
       {isElectron ? <RunningThreadKeepAlive /> : null}
+      {MANAGED_AUTH_SKIPPED ? null : <ConnectOnboardingDialogHost />}
       <DeferredMount>
         <RelayClientInstallDialog />
-        {MANAGED_AUTH_SKIPPED ? null : <ConnectOnboardingDialog />}
         <SshPasswordPromptDialog />
       </DeferredMount>
       <SnapShotCoordinator />

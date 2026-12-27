@@ -376,8 +376,11 @@ export function createNativePersonal(
   );
   const runtime = Atom.runtime(
     Layer.mergeAll(
-      EnvironmentThreads.layer,
-      ThreadCommandQueue.layer.pipe(Layer.provideMerge(EnvironmentShells.layer)),
+      // The shells ask the threads which open chat a snapshot replaces.
+      ThreadCommandQueue.layer.pipe(
+        Layer.provideMerge(EnvironmentShells.layer),
+        Layer.provideMerge(EnvironmentThreads.layer),
+      ),
       AssetUrlMinter.layer,
     ).pipe(Layer.provideMerge(services)),
   );

@@ -57,7 +57,7 @@ export const readServerActivity = Effect.gen(function* () {
               )
             ))
         )
-        OR ${KeepAwake.pendingBackgroundWork(sql)}
+        OR ${KeepAwake.backgroundWork(sql)}
         OR EXISTS (
           SELECT 1 FROM orchestration_v2_effect_outbox
           WHERE status IN ('pending', 'running')

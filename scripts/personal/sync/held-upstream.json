@@ -205,6 +205,39 @@
       "decidedOn": "2026-12-26",
       "decision": "Hold. A worktree kept for local changes stays completely untouched by automatic cleanup, including node_modules and build caches, even with cleanup rules on.",
       "upstream": "54edf6af83e"
+    },
+    {
+      "id": "checkpoint-size-limit",
+      "aliases": ["decision:checkpoint-size-limit"],
+      "shas": ["d8e25f390d0"],
+      "area": "restore points (apps/server vcs/GitVcsDriver.ts, checkpointNewObjectsMaxBytes)",
+      "whatChanged": "Upstream skips a turn's restore point when the turn adds more than 256 MB of new files. The fork takes the commit but sets the default limit to infinity, so every turn keeps its restore point.",
+      "options": [
+        "Keep a restore point for every turn, whatever its size",
+        "Skip the restore point of a turn that adds more than 256 MB, to save disk space"
+      ],
+      "recommendation": "Keep it unlimited: a restore point that was never made cannot be made later.",
+      "holdBy": "keep_ours",
+      "revertCommit": null,
+      "heldAt": "2026-12-27",
+      "decidedOn": "2026-12-27",
+      "decision": "Hold. Keep today's behaviour: no size limit on restore points. The commit is merged with the limit switched off.",
+      "upstream": "d8e25f390d0"
+    },
+    {
+      "id": "cursor-editor-shown-as-grok-build",
+      "aliases": ["decision:cursor-editor-shown-as-grok-build"],
+      "shas": ["5c83aab974c"],
+      "area": "Open in editor labels (apps/web editorLabels.ts)",
+      "whatChanged": "Upstream shows the Cursor editor as \"Grok Build\" in the open-in menus unless Shift is held. The fork takes the commit but SHOW_CURSOR_AS_GROK_BUILD keeps the real name.",
+      "options": ["Keep the name Cursor", "Show Cursor as Grok Build, with Cursor on Shift"],
+      "recommendation": "Keep Cursor: it is the name of the program that opens.",
+      "holdBy": "keep_ours",
+      "revertCommit": null,
+      "heldAt": "2026-12-27",
+      "decidedOn": "2026-12-27",
+      "decision": "Hold. Keep today's behaviour: the editor is called Cursor.",
+      "upstream": "5c83aab974c"
     }
   ],
   "$acceptedComment": "Decisions the owner has already answered. A key listed here is settled: ship that upstream change like any other improvement, never hold it and never ask again. The daily sync also matches a triage decision by `aliases` (other names it has been given) and by upstream `shas`. Remove an entry only if the owner changes his mind.",

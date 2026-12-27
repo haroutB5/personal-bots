@@ -29,6 +29,8 @@ const ATTACHMENT_ID_PATTERN = new RegExp(
   "i",
 );
 
+const THREAD_UUID_PATTERN = new RegExp(`^${ATTACHMENT_ID_UUID_PATTERN}$`);
+
 export const PENDING_ATTACHMENT_THREAD_SEGMENT = "pending";
 /** Same as `VIDEO_FRAMES_SUFFIX` in provider/videoFrames; kept here so the store has no provider import. */
 const VIDEO_FRAMES_DIR_SUFFIX = ".frames";
@@ -132,6 +134,25 @@ export function parseThreadSegmentFromAttachmentId(attachmentId: string): string
   }
   return match[1]?.toLowerCase() ?? null;
 }
+
+/** Whether the path leads to a file attached to this thread, or to the text taken from one. */
+export const canReadThreadAttachment = (
+  fileSystem: FileSystem.FileSystem,
+  attachmentsDir: string,
+) =>
+  Effect.fn("canReadThreadAttachment")(
+    function* (threadId: string, attachmentPath: string) {
+      const file = yield* fileSystem.realPath(attachmentPath);
+      return (
+        NodePath.dirname(file) === (yield* fileSystem.realPath(attachmentsDir)) &&
+        // Names hold a cleaned id. No other id the apps or server create is cleaned into a plain UUID.
+        THREAD_UUID_PATTERN.test(threadId) &&
+        parseThreadSegmentFromAttachmentId(NodePath.basename(file).split(".", 1)[0] ?? "") ===
+          threadId
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
 
 /** Only this thread's ids qualify, preserving source pages when deleting a fork. */
 export function threadHtmlRenderAttachmentIds(

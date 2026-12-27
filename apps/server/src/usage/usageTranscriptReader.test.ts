@@ -134,6 +134,19 @@ describe("DeepSeek transcript worker", () => {
     assert.strictEqual(inline.records[0]?.model, "deepseek-flash");
   });
 
+  it("reads on the worker with a scan's cancel signal, and gives nothing once cancelled", async () => {
+    const path = NodePath.join(dir, "deepseek-signal.jsonl");
+    await NodeFSP.writeFile(path, deepSeekLine(1, 5));
+    const scan = new AbortController();
+    const options = { signal: scan.signal };
+    assert.deepStrictEqual(
+      await readDeepSeekOnWorker(path, undefined, options),
+      await readTranscriptRecordsInline(path, TEST_FORMATS.deepseek),
+    );
+    scan.abort();
+    assert.isNull(await readDeepSeekOnWorker(path, undefined, options));
+  });
+
   it("keeps the worker's tail, append and rewrite results identical to inline", async () => {
     const path = NodePath.join(dir, "deepseek-resume.jsonl");
     await NodeFSP.writeFile(path, deepSeekLine(1, 5) + deepSeekLine(2, 7).trimEnd());

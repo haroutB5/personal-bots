@@ -6,15 +6,19 @@ import { cn } from "~/lib/utils";
 import { withBackClose } from "~/components/ui/back-closing-root";
 import { Button } from "~/components/ui/button";
 import { ControlledOpenContext, renderRetainedPopup } from "~/components/ui/dialog";
+import { PopupActionsProvider, renderWithCloseOnBack, usePopupActionsRef } from "./open-popups";
 import { usePortalContainer } from "./portal-container";
 
 // Where Back is a history step (Android), Back closes an open sheet.
 const BackClosingSheetRoot = withBackClose(SheetPrimitive.Root);
 
 function Sheet<Payload>(props: SheetPrimitive.Root.Props<Payload>) {
+  const actionsRef = usePopupActionsRef(props.actionsRef);
   return (
     <ControlledOpenContext value={props.open}>
-      <BackClosingSheetRoot {...props} />
+      <PopupActionsProvider value={actionsRef}>
+        <BackClosingSheetRoot {...props} actionsRef={actionsRef} />
+      </PopupActionsProvider>
     </ControlledOpenContext>
   );
 }
@@ -122,7 +126,7 @@ function SheetPopup({
             className,
           )}
           data-slot="sheet-popup"
-          render={keepMounted ? undefined : renderRetainedPopup}
+          render={keepMounted ? renderWithCloseOnBack : renderRetainedPopup}
           style={{ ...transitionStyle, ...style }}
           {...props}
         >

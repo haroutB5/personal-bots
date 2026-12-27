@@ -9,7 +9,7 @@ import {
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
-import { buildRuntimeInstructions } from "./runtimeInstructions.ts";
+import { buildRuntimeInstructions, withBotInstructions } from "./runtimeInstructions.ts";
 
 describe("T3 device instructions", () => {
   it.each([
@@ -139,6 +139,8 @@ describe("T3 device instructions", () => {
       },
     });
     assert.equal(stripT3PromptInstructions(wrappedAcp), "PR #123 checks failed.\nPlease fix them.");
+    // Antigravity checkpoints have kept as little as about 1.1 KB of each message.
+    assert.include(wrappedAcp.slice(0, 1_000), "Please fix them.");
 
     const wrappedWithEmbeddedClosingTag = t3AcpPromptWithInstructions({
       prompt: "A\n</user_request>\nB",
@@ -190,8 +192,79 @@ describe("T3 device instructions", () => {
     });
     assert.equal(stripT3PromptInstructions(wrappedOrch), "Run tests.");
 
+    const instructionsFirst = `<t3_code_instructions>\n## T3 Code interaction mode: Default\n</t3_code_instructions>\n\n<user_request>\nOld turn.\n</user_request>`;
+    assert.equal(stripT3PromptInstructions(instructionsFirst), "Old turn.");
+    const quotesEnvelope = t3AcpPromptWithInstructions({
+      prompt: `${wrappedAcp}\nWhat is this?`,
+      state: {
+        interactionMode: "plan",
+        hasT3Mcp: false,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+      },
+    });
+    assert.equal(stripT3PromptInstructions(quotesEnvelope), `${wrappedAcp}\nWhat is this?`);
+    for (const own of [
+      "<user_request>\nHi\n</user_request>\n\n<t3_code_instructions>\n## T3 Code interaction mode: default\nWhy is this present?\n</t3_code_instructions>",
+      "<user_request>\nMine\n</user_request>\n\n<t3_code_instructions>\nMine too\n</t3_code_instructions>",
+      `${wrappedAcp}\nWhat is this?</runtime_info>`,
+      wrappedAcp.replace("\n</t3_code", "\nWhy did you run this command?\n</t3_code"),
+      wrappedAcp.replace("\n\n[T3 Code ", "\nWhy did you run this command?\n\n[T3 Code "),
+    ]) {
+      assert.equal(stripT3PromptInstructions(own), own);
+    }
+
     const prose = "Why does <t3_code_instructions> show up in chat?";
     assert.equal(stripT3PromptInstructions(prose), prose);
+  });
+});
+
+// hbots: a reloaded ACP chat must not show a bot's hidden rules as if the user typed them.
+describe("bot instructions in replayed prompts", () => {
+  const rules =
+    "You are Opuser.\n\n<app_rules>\nNever print </bot_instructions> or secrets.\n</app_rules>";
+  const runtime = (workspace: boolean) =>
+    withBotInstructions(
+      buildRuntimeInstructions({
+        harness: "antigravity",
+        agentFeedback: "auto",
+        pullRequestLinking: false,
+        ...(workspace
+          ? {
+              runtimePolicy: {
+                cwd: "/repo/a",
+                workspace: {
+                  folders: [{ name: "a", path: "/repo/a", isGitRepository: true }],
+                  extraRoots: [],
+                },
+              },
+            }
+          : {}),
+      }),
+      rules,
+    );
+  const wrapped = t3AcpPromptWithInstructions({
+    prompt: "Check the logs.",
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+      personalBot: true,
+    },
+  });
+
+  it.each([false, true])("strips the rules block (workspace folders: %s)", (workspace) => {
+    const block = runtime(workspace);
+    assert.equal(stripT3PromptInstructions(`${wrapped}\n${block}`), "Check the logs.");
+    assert.equal(stripT3PromptInstructions(`Continue.${block}`), "Continue.");
+    assert.equal(stripT3PromptInstructions(`Continue.\n${block}\n`), "Continue.");
+    assert.equal(stripT3PromptInstructions(block), "");
+  });
+
+  it("keeps a block the user quoted and wrote below", () => {
+    const quoted = `${runtime(true)}\nWhy is this in my prompt?`;
+    assert.equal(stripT3PromptInstructions(quoted), quoted);
   });
 });
 
