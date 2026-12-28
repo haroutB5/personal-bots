@@ -47,6 +47,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
+import { APP_BUILD_AFTER } from "./lib/appBuild.mjs";
 import { git, gitLines, gitText, isAncestor, readFilesAt, revParse, showFile } from "./lib/git.mjs";
 import { nightlyId, parseNightly, pickNightly } from "./lib/nightly.mjs";
 import {
@@ -1096,7 +1097,7 @@ function gates(label) {
   const env = { GATE_CPU_BUDGET: String(C.gateCpuBudget) };
   if (track !== "server-only") {
     env.GATE_ANDROID_BUILD = `bash ${writeApkScript(Q)}`;
-    env.GATE_ANDROID_BUILD_AFTER = "preflight,hbots-mobile";
+    env.GATE_ANDROID_BUILD_AFTER = APP_BUILD_AFTER;
   }
   const logFile = NodePath.join(Q, `gates-${rel}.log`);
   NodeFS.rmSync(logFile, { force: true });
@@ -1299,14 +1300,7 @@ function phoneCheck() {
   const runOnce = () =>
     heavy(
       "old-phone emulator",
-      [
-        "bash",
-        verify,
-        phone.path,
-        `hbots-sync-${report.version}-oldphone`,
-        "--only",
-        C.phoneFlows,
-      ],
+      ["bash", verify, phone.path, `hbots-sync-${report.version}-oldphone`, "--only", C.phoneFlows],
       {
         lane: "android",
         env: {

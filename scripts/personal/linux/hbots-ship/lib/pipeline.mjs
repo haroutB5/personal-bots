@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { artifactNames, loadConfig } from "../../hbots-release/lib/config.mjs";
 import { readJson, sha256File } from "../../hbots-release/lib/util.mjs";
+import { APP_BUILD_AFTER } from "../../hbots-upstream-sync/lib/appBuild.mjs";
 import { carriedEvidence } from "../../hbots-upstream-sync/lib/notes.mjs";
 import {
   branchProblems,
@@ -102,7 +103,7 @@ function gates(cfg, ctx, live, track, apkFile) {
               ? {}
               : {
                   GATE_ANDROID_BUILD: build.map((part) => `'${part}'`).join(" "),
-                  GATE_ANDROID_BUILD_AFTER: "preflight,hbots-mobile",
+                  GATE_ANDROID_BUILD_AFTER: APP_BUILD_AFTER,
                 }),
           }),
         },

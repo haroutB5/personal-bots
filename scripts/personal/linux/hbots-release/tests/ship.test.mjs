@@ -8,6 +8,7 @@ import * as NodeTest from "node:test";
 import { liveRecord } from "../../hbots-ship/lib/arm.mjs";
 import { packageDamage } from "../../hbots-ship/lib/checks.mjs";
 import { finisherArgs, newerThan, withoutEvidence } from "../../hbots-ship/lib/release.mjs";
+import { APP_BUILD_AFTER } from "../../hbots-upstream-sync/lib/appBuild.mjs";
 import { makeShip } from "./shipFixture.mjs";
 
 const NOTES = ["--notes", "A note about notes."];
@@ -130,6 +131,18 @@ NodeTest.describe("hbots ship", { concurrency: true }, () => {
     NodeAssert.match((await s.ship("go")).text, /changed after the OK\. It needs a new OK/);
     NodeAssert.equal(s.armed(), false);
   });
+});
+
+NodeTest.test("the app build waits for every gate that works in android/", () => {
+  const after = APP_BUILD_AFTER.split(",");
+  for (const name of ["gates-linux.json", "gates-linux.scoped.json"]) {
+    const file = new URL(`../../../node/${name}`, import.meta.url);
+    const inAndroid = JSON.parse(NodeFS.readFileSync(file, "utf8"))
+      .filter((gate) => /expo prebuild|gradlew/.test(JSON.stringify(gate)))
+      .map((gate) => gate.id);
+    NodeAssert.ok(inAndroid.length > 0, `${name}: no gate builds in android/`);
+    for (const id of inAndroid) NodeAssert.ok(after.includes(id), `${name}: ${id}`);
+  }
 });
 
 NodeTest.test("a live record the finisher is still writing is not an outcome yet", (t) => {
