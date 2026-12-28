@@ -5,7 +5,6 @@ import { useEffect, useState } from "react";
 import {
   Animated,
   Keyboard,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,6 +12,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { AppModal } from "../security/AppModal";
 
 import { useSheetMotion } from "../motion/useSheetMotion";
 import { useWindowTouch } from "../motion/useWindowTouch";
@@ -190,7 +190,12 @@ export function NewItemsSheet({
   const attachRoot = useWindowTouch(motion.closing, motion.mounted);
 
   return (
-    <Modal visible={motion.mounted} transparent animationType="none" onRequestClose={closeOrBack}>
+    <AppModal
+      visible={motion.mounted}
+      transparent
+      animationType="none"
+      onRequestClose={closeOrBack}
+    >
       <View
         ref={attachRoot}
         collapsable={false}
@@ -294,7 +299,7 @@ export function NewItemsSheet({
           )}
         </Animated.View>
       </View>
-    </Modal>
+    </AppModal>
   );
 }
 

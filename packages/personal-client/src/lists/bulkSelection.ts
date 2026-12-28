@@ -94,6 +94,30 @@ export function bulkResultNotice(
   return { text: parts.join(" "), failed: failed > 0 };
 }
 
+/**
+ * What a bulk delete did, from the server's own answer: the line to show and the picked rows that
+ * are still there (refused, or past the request's limit), which stay selected for another try.
+ */
+export function bulkDeleteOutcome(
+  noun: BulkNoun,
+  picked: ReadonlyArray<string>,
+  result: {
+    readonly done: ReadonlyArray<string>;
+    readonly failed: ReadonlyArray<{ readonly message: string }>;
+  },
+): { readonly text: string; readonly failed: boolean; readonly left: ReadonlyArray<string> } {
+  const gone = new Set(result.done);
+  return {
+    ...bulkResultNotice(
+      DELETE_VERB,
+      noun,
+      result.done.length,
+      result.failed.map((entry) => entry.message),
+    ),
+    left: picked.filter((id) => !gone.has(id)),
+  };
+}
+
 /** Splits a selection into requests the server accepts (it takes at most `size` ids each). */
 export function chunkIds<T>(ids: ReadonlyArray<T>, size: number): ReadonlyArray<ReadonlyArray<T>> {
   const chunks: Array<ReadonlyArray<T>> = [];
@@ -105,6 +129,8 @@ export function chunkIds<T>(ids: ReadonlyArray<T>, size: number): ReadonlyArray<
 
 export const FILE_NOUN: BulkNoun = { one: "file", many: "files" };
 export const ROUTINE_NOUN: BulkNoun = { one: "routine", many: "routines" };
+export const LOGIN_NOUN: BulkNoun = { one: "login", many: "logins" };
+export const MEMORY_NOUN: BulkNoun = { one: "memory", many: "memories" };
 
 /** The one confirm a bulk file delete asks, naming the count. */
 export function bulkDeleteFilesConfirmMessage(count: number): string {

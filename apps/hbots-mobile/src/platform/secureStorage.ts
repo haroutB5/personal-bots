@@ -8,6 +8,7 @@ interface SecureStorageModule {
   deleteCacheKey(): void;
   purgeLegacyPlaintext(directories: readonly string[]): number;
   setRecentsBlanked(blank: boolean): void;
+  dismissAlerts(): void;
 }
 
 const native = requireOptionalNativeModule<SecureStorageModule>("HbotsSecure");
@@ -55,4 +56,9 @@ export function purgeLegacyPlaintext(directories: readonly string[]): boolean {
 /** Blanks the Recents thumbnail and shields the app in the background while the app lock is on. */
 export function setRecentsBlanked(blank: boolean): void {
   native?.setRecentsBlanked(blank);
+}
+
+/** Closes an open `Alert.alert` dialog as a dismissal: React Native has no call for it. */
+export function dismissAlerts(): void {
+  native?.dismissAlerts();
 }

@@ -6,6 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Window
 import android.view.WindowManager
+import androidx.fragment.app.DialogFragment
+import androidx.fragment.app.FragmentActivity
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.interfaces.ExtraWindowEventListener
 import expo.modules.kotlin.modules.Module
@@ -33,6 +35,9 @@ private object CacheQueues {
   val read = single("hbots-cache-read")
   val write = single("hbots-cache-write")
 }
+
+/** The tag React Native gives the dialog of `Alert.alert` (DialogModule.FRAGMENT_TAG, internal there). */
+private const val ALERT_TAG = "com.facebook.catalyst.react.dialog.DialogModule"
 
 /**
  * FLAG_SECURE while a secret or sign-in card is on screen, and for the whole
@@ -109,6 +114,17 @@ class HbotsSecureModule : Module() {
     Function("setRecentsBlanked") { blank: Boolean ->
       blankInRecents = blank
       apply()
+    }
+
+    // An open Alert is its own window, so it stays usable over the lock screen. It closes as a
+    // dismissal, never as one of its buttons. State loss is fine: the app is usually behind by now.
+    Function("dismissAlerts") {
+      mainHandler.post {
+        val activity = appContext.currentActivity as? FragmentActivity
+        val alert = activity?.supportFragmentManager?.findFragmentByTag(ALERT_TAG) as? DialogFragment
+        alert?.dismissAllowingStateLoss()
+      }
+      Unit
     }
 
     // A recreated activity has a fresh window; shield it again as soon as it is in front.

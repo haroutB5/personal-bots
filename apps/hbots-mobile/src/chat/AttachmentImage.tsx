@@ -2,7 +2,8 @@ import type { ChatAttachment } from "@t3tools/contracts";
 import { assetUrlStateFromResult } from "@t3tools/client-runtime/state/assets";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
-import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppModal } from "../security/AppModal";
 
 import type { ChatEnvironment } from "../chat/chatEnvironment";
 import { imageLayers, localImages } from "./localImages";
@@ -103,7 +104,7 @@ export function AttachmentImage({
           )}
         </View>
       </Pressable>
-      <Modal
+      <AppModal
         visible={open}
         transparent
         animationType="fade"
@@ -123,7 +124,7 @@ export function AttachmentImage({
             resizeMode="contain"
           />
         </Pressable>
-      </Modal>
+      </AppModal>
     </>
   );
 }

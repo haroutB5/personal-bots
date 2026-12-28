@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   allSelected,
   bulkDeleteConfirmLabel,
+  bulkDeleteOutcome,
   bulkResultNotice,
   chunkIds,
   countOf,
@@ -81,6 +82,30 @@ describe("bulk result notice", () => {
     expect(bulkResultNotice(DELETE_VERB, MEMORY, 0, [""]).text).toBe(
       "1 memory couldn't be deleted.",
     );
+  });
+});
+
+describe("bulkDeleteOutcome", () => {
+  it("counts what the server deleted, not what was picked, and keeps the rest selected", () => {
+    expect(
+      bulkDeleteOutcome(MEMORY, ["a", "b", "c"], {
+        done: ["a", "c"],
+        failed: [{ message: "Couldn't delete this memory." }],
+      }),
+    ).toEqual({
+      text: "Deleted 2 memories. 1 memory couldn't be deleted: Couldn't delete this memory.",
+      failed: true,
+      left: ["b"],
+    });
+  });
+
+  it("leaves nothing selected when all are gone, and keeps rows past the request's limit", () => {
+    expect(bulkDeleteOutcome(MEMORY, ["a"], { done: ["a"], failed: [] })).toEqual({
+      text: "Deleted 1 memory.",
+      failed: false,
+      left: [],
+    });
+    expect(bulkDeleteOutcome(MEMORY, ["a", "b"], { done: ["a"], failed: [] }).left).toEqual(["b"]);
   });
 });
 

@@ -29,6 +29,7 @@ import type { NativePersonal } from "../personal/nativePersonalClient";
 import { useSecretDraft } from "../platform/useSecretDraft";
 import { useSecureScreen } from "../platform/secureScreen";
 import { SheetShell } from "../sheets/SheetShell";
+import { SheetText } from "../sheets/SheetText";
 import { tokens } from "../shell/tokens";
 import { hbotsVoice } from "../voice/hbotsVoice";
 import {
@@ -308,13 +309,17 @@ export function VoiceSettingsSection({ native }: { readonly native: NativePerson
           A call hears you better when it knows what to expect. List every language you might speak
           on a call, separated by commas.
         </Text>
-        <Field
-          label="Languages I speak"
-          value={languagesDraft}
-          onChangeText={setLanguagesDraft}
-          placeholder={VOICE_CALL_DEFAULT_LANGUAGES}
-          maxLength={VOICE_CALL_LANGUAGES_MAX_CHARS}
-        />
+        <SheetText value={languagesDraft} onChangeText={setLanguagesDraft}>
+          {(text, onChangeText) => (
+            <Field
+              label="Languages I speak"
+              value={text}
+              onChangeText={onChangeText}
+              placeholder={VOICE_CALL_DEFAULT_LANGUAGES}
+              maxLength={VOICE_CALL_LANGUAGES_MAX_CHARS}
+            />
+          )}
+        </SheetText>
         <PrimaryButton
           label="Save"
           onPress={() => {

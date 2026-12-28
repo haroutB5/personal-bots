@@ -39,7 +39,8 @@ export interface RowContext {
 export interface RowInputs {
   readonly row: Row;
   readonly choice: ChoicesState | null;
-  readonly contextUsed: boolean;
+  /** The message that started this reply's turn, which "Context used" opens; null draws none. */
+  readonly contextUsed: string | null;
   readonly readStatus: string | null;
   readonly cardContext: CardContext | undefined;
   /** Only the work row reads it: the last known step of a saved copy, drawn grey and still. */
@@ -56,7 +57,7 @@ export interface RowProps {
 
 export function rowInputs(row: Row, ctx: RowContext): RowInputs {
   let choice: ChoicesState | null = null;
-  let contextUsed = false;
+  let contextUsed: string | null = null;
   let readStatus: string | null = null;
   let cardContext: CardContext | undefined;
   let dayLabel: string | null = null;
@@ -66,7 +67,7 @@ export function rowInputs(row: Row, ctx: RowContext): RowInputs {
     if (item.kind === "message" || item.kind === "group-message") {
       choice = ctx.choiceStates.get(item.id) ?? null;
       if (item.kind === "message") {
-        contextUsed = ctx.contextTurns.has(String(item.message.id));
+        contextUsed = ctx.contextTurns.get(String(item.message.id)) ?? null;
         if (ctx.latestMessageStatus?.messageId === String(item.message.id)) {
           readStatus = ctx.latestMessageStatus.status;
         }

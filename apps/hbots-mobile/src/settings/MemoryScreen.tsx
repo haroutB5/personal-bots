@@ -5,6 +5,7 @@ import type {
   PersonalMemoryTidyLogResult,
 } from "@t3tools/contracts";
 import { commandFailureMessage } from "@hbots/personal-client/bots/commandFeedback";
+import { bulkDeleteOutcome, MEMORY_NOUN } from "@hbots/personal-client/lists/bulkSelection";
 import {
   appScopeChip,
   memoryMetaLine,
@@ -189,14 +190,13 @@ export function MemoryScreen({
                 environmentId,
                 input: { memoryIds: chosen.slice(0, 500) as never },
               });
-              const failure = commandFailureMessage(result, "Could not delete those memories.");
-              if (failure !== null) {
-                setError(failure);
-              } else {
-                setNotice(`Deleted ${chosen.length} memories.`);
-                setChosen([]);
-                setSelecting(false);
-              }
+              if (result._tag === "Success") {
+                const outcome = bulkDeleteOutcome(MEMORY_NOUN, chosen, result.value);
+                setError(outcome.failed ? outcome.text : null);
+                setNotice(outcome.failed ? null : outcome.text);
+                setChosen(outcome.left);
+                setSelecting(outcome.left.length > 0);
+              } else setError(commandFailureMessage(result, "Could not delete those memories."));
               setBusy(false);
             })();
           },

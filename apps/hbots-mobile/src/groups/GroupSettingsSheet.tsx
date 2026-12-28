@@ -31,10 +31,16 @@ export interface GroupMemberActions {
 
 function confirmRemoval(message: string): Promise<boolean> {
   return new Promise((resolve) => {
-    Alert.alert("Remove bot", message, [
-      { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
-      { text: "Remove", style: "destructive", onPress: () => resolve(true) },
-    ]);
+    Alert.alert(
+      "Remove bot",
+      message,
+      [
+        { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
+        { text: "Remove", style: "destructive", onPress: () => resolve(true) },
+      ],
+      // The app lock closes an open alert.
+      { onDismiss: () => resolve(false) },
+    );
   });
 }
 

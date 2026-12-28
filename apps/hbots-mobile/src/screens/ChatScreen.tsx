@@ -215,6 +215,8 @@ export function ChatScreen({
   const [settingsThreadId, setSettingsThreadId] = useState<string | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
+  // The turn a reply's own "Context used" asked for; null reads the last reply's.
+  const [contextTurn, setContextTurn] = useState<string | null>(null);
   const [helpersOpen, setHelpersOpen] = useState(false);
   const [routinesOpen, setRoutinesOpen] = useState(false);
   const [usageWindow, setUsageWindow] = useState(DEFAULT_TOKEN_USAGE_WINDOW);
@@ -994,7 +996,10 @@ export function ChatScreen({
 
       {!searchOpen && thread !== null ? (
         <Pressable
-          onPress={() => setContextOpen(true)}
+          onPress={() => {
+            setContextTurn(null);
+            setContextOpen(true);
+          }}
           accessibilityRole="button"
           accessibilityLabel={[
             header.stateLabel,
@@ -1194,6 +1199,10 @@ export function ChatScreen({
                 onChoose={(text) =>
                   composerControl.current?.sendText(text) ?? Promise.resolve(false)
                 }
+                onContextUsed={(messageId) => {
+                  setContextTurn(messageId);
+                  setContextOpen(true);
+                }}
                 onCancelQueued={(id) => removeOutboxEntry(id)}
                 onRetryQueued={(id) => {
                   retryOutboxEntry(id);
@@ -1359,7 +1368,7 @@ export function ChatScreen({
         native={native}
         visible={contextOpen}
         threadId={threadId}
-        messageId={contextMessageId}
+        messageId={contextTurn ?? contextMessageId}
         onClose={() => setContextOpen(false)}
       />
       <RoutinesSheet

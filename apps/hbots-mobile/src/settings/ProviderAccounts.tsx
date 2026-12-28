@@ -20,6 +20,7 @@ import { Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-nat
 
 import type { NativePersonal } from "../personal/nativePersonalClient";
 import { SheetShell } from "../sheets/SheetShell";
+import { SheetText } from "../sheets/SheetText";
 import { tokens } from "../shell/tokens";
 import { ProviderConfirmSheet } from "./ProviderSheets";
 import { Field, Notice, PrimaryButton, Row, Section, SectionNote, TextButton } from "./SettingsUi";
@@ -279,21 +280,28 @@ function AccountNameSheet({
   return (
     <SheetShell visible={visible} title={title} onClose={onClose} inline>
       <View style={styles.sheetBody}>
-        <TextInput
+        <SheetText
           value={draft}
           onChangeText={(next) => {
             setDraft(next);
             setError(null);
           }}
-          placeholder="Gemini – work"
-          placeholderTextColor={tokens.textTertiary}
-          accessibilityLabel="Account name"
-          autoFocus
-          maxLength={PROVIDER_ACCOUNT_NAME_MAX}
-          returnKeyType="done"
-          onSubmitEditing={() => void save()}
-          style={styles.input}
-        />
+        >
+          {(text, onChangeText) => (
+            <TextInput
+              value={text}
+              onChangeText={onChangeText}
+              placeholder="Gemini – work"
+              placeholderTextColor={tokens.textTertiary}
+              accessibilityLabel="Account name"
+              autoFocus
+              maxLength={PROVIDER_ACCOUNT_NAME_MAX}
+              returnKeyType="done"
+              onSubmitEditing={() => void save()}
+              style={styles.input}
+            />
+          )}
+        </SheetText>
         <Pressable
           onPress={() => void save()}
           disabled={!canSave}

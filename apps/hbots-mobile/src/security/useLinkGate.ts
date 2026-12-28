@@ -1,21 +1,9 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 
 import { discardShare } from "../share/shareIntake";
 import { shareIdFromLink } from "../share/unpairedShare";
 import { createLinkGate, HELD_LINK_TTL_MS } from "./linkGate";
-
-export interface LockCover {
-  /** The app lock hides the app now. */
-  readonly covered: boolean;
-  /** The lock is closed or due to close; true before the view catches up with a resume. */
-  readonly coveredNow: () => boolean;
-}
-
-/** Outside an AppLockGate nothing is locked. */
-export const LockCoveredContext = createContext<LockCover>({
-  covered: false,
-  coveredNow: () => false,
-});
+import { LockCoveredContext } from "./lockCover";
 
 /** A share that will never open its picker must not leave its files in the cache. */
 function discardHeldShare(raw: string): void {

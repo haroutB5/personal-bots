@@ -1,11 +1,12 @@
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 
+import { dismissAlerts } from "../platform/secureStorage";
 import { LockScreen } from "../screens/LockScreen";
 import { tokens } from "../shell/tokens";
 import { useCallLockLine, useCallSession } from "../voice/VoiceCallProvider";
 import { underLock } from "./coverStyle";
-import { LockCoveredContext } from "./useLinkGate";
+import { LockCoveredContext } from "./lockCover";
 import { useAppLock } from "./useAppLock";
 
 /**
@@ -21,6 +22,10 @@ export function AppLockGate({
 }) {
   const { covered, locked, noScreenLock, unlock, coveredNow } = useAppLock();
   const cover = useMemo(() => ({ covered, coveredNow }), [covered, coveredNow]);
+  // An Alert is a window of its own, like a Modal, but only the native side can close it.
+  useEffect(() => {
+    if (covered) dismissAlerts();
+  }, [covered]);
   const { display, ...hidden } = underLock(covered);
   const callLine = useCallLockLine();
   const callSession = useCallSession();

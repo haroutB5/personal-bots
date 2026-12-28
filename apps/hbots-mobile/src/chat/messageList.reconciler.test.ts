@@ -950,6 +950,24 @@ describe("MessageList older history (1.67.90)", () => {
     expect(onLoadEarlier).toHaveBeenCalledTimes(2);
   });
 
+  it("H10 holds the reading position while scrolled up, and follows new messages at the newest", () => {
+    vi.useFakeTimers();
+    try {
+      mount(props({ threadId: "t1", items: chat(30), history: more() }));
+      const held = () => list().props.maintainVisibleContentPosition ?? null;
+      const settle = () => act(() => vi.advanceTimersByTime(1000));
+      expect(held()).toBeNull();
+      scrollTo(900);
+      settle();
+      expect(held()).toEqual({ minIndexForVisible: 0 });
+      scrollTo(0);
+      settle();
+      expect(held()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("H9 a short chat that fits on screen asks once on open", () => {
     const onLoadEarlier = vi.fn();
     mount(
@@ -966,5 +984,25 @@ describe("MessageList older history (1.67.90)", () => {
       props({ threadId: "t1", items: chat(2), onLoadEarlier, history: more(), openSettled: true }),
     );
     expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The label was a plain Text with a chevron: it looked like a control and did nothing (1.68.23).
+describe("MessageList context used", () => {
+  const button = () =>
+    hosts("Pressable", (node) => node.props.accessibilityLabel === "Context used");
+
+  it("K1 a tap under a reply opens that reply's own turn, not the last one's", () => {
+    const onContextUsed = vi.fn();
+    mount(props({ threadId: "t1", items: chat(2), onContextUsed }));
+    expect(button()).toHaveLength(2);
+    for (const node of button()) act(() => (node.props.onPress as () => void)());
+    expect(onContextUsed.mock.calls.map(([id]) => id)).toEqual(["u1", "u0"]);
+  });
+
+  it("K2 is not drawn where nothing can open it", () => {
+    mount(props({ threadId: "t1", items: chat(2) }));
+    expect(button()).toHaveLength(0);
+    expect(strings()).not.toContain("Context used ⌄");
   });
 });

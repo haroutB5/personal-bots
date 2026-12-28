@@ -38,7 +38,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Animated,
-  Modal,
   PanResponder,
   Pressable,
   ScrollView,
@@ -46,6 +45,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { AppModal } from "../security/AppModal";
 
 import { useSheetMotion } from "../motion/useSheetMotion";
 import { useWindowTouch } from "../motion/useWindowTouch";
@@ -294,7 +294,7 @@ function RedeemBlock({
           {status}
         </Text>
       ) : null}
-      <Modal
+      <AppModal
         visible={confirming}
         transparent
         animationType="fade"
@@ -323,7 +323,7 @@ function RedeemBlock({
             </View>
           </View>
         </View>
-      </Modal>
+      </AppModal>
     </View>
   );
 }
@@ -486,7 +486,7 @@ function UsageSheet({
   const attachRoot = useWindowTouch(motion.closing, motion.mounted);
 
   return (
-    <Modal visible={motion.mounted} transparent animationType="none" onRequestClose={onClose}>
+    <AppModal visible={motion.mounted} transparent animationType="none" onRequestClose={onClose}>
       <View
         ref={attachRoot}
         collapsable={false}
@@ -561,7 +561,7 @@ function UsageSheet({
           </ScrollView>
         </Animated.View>
       </View>
-    </Modal>
+    </AppModal>
   );
 }
 
