@@ -51,6 +51,18 @@ Branch `release/hbots-16823` from `9b7b3e9b908` (`fix/hbots-midturn-reply`, whic
 - Bots: app rules 8,647 bytes and 89 tools, both unchanged. Tool list 71,394 -> 71,393 bytes.
 - Coding chats: Claude 6,968 -> 6,965, Codex 8,759 -> 8,756, tool list 67,097 -> 67,231 bytes.
 
+## Checks on `6882833e3226`
+
+- All release gates pass: server 9,795 tests (770 files run, 768 planned, none missing), web 3,066, client packages 5,660, phone 2,541, end-to-end journeys 12 of 12, plus typechecks, Kotlin, parity, release tools and the arm64 build.
+- Database rehearsal 264 -> 266 and back; restart in the middle of a turn and way back 35 of 35; shared browser; new chats reach the phone; phone flows 19 of 19 on Android 17.
+- The mid-turn answer on the merged build: on screen 0.9 s after the message while the bot still works, still there after reopening the app, there once when the turn ends. Away: one alert for it and one for the final reply.
+- By hand: `src/auth` with the migration list 155 passed, `backgroundActivityReporter` 12 passed.
+
+## Needs an OK before it can be sealed
+
+- `fix/hbots-test-fixes` adds `src/auth` to the server gate, and the gates ran with it. The **installed** release tool still has the old folder list, so `prepare` refuses the evidence ("gate server-tests args differ from the recomputed plan"). That is the only complaint; the new list accepts the evidence in full.
+- Way out: install the three runner files of this branch first, as was done with an OK for 1.68.12. `qa/hbots-16823/to-ready.sh` does that with a backup and goes to READY; nothing is tested again. Undo: `release-install.mjs --undo`.
+
 ## Not proven
 
 - `hbots.service` does not set `T3_BOOT_SERVICE_UNIT`, the name upstream looks for. So apps opened with "Open in" still close when the service restarts. The live unit was not changed.
