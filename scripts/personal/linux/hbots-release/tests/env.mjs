@@ -57,13 +57,18 @@ if (process.env.VITEST) {
 
 const liveEnvs = new Set();
 
+// Below 32768, where Linux starts handing out ports for outgoing connections: a port from up there can
+// be taken by any program between this check and the fixture server's own listen.
 async function freePort() {
-  return new Promise((resolve) => {
-    const s = NodeNet.createServer().listen(0, "127.0.0.1", () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
+  for (;;) {
+    const port = NodeCrypto.randomInt(20_000, 32_768);
+    const free = await new Promise((resolve) => {
+      const s = NodeNet.createServer();
+      s.once("error", () => resolve(false));
+      s.listen(port, "127.0.0.1", () => s.close(() => resolve(true)));
     });
-  });
+    if (free) return port;
+  }
 }
 
 const MIGRATIONS = (max) =>
