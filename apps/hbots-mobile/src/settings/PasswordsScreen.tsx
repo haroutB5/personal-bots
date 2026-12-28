@@ -1,6 +1,7 @@
 import type { EnvironmentId, PersonalLogin } from "@t3tools/contracts";
 import { PersonalLoginId } from "@t3tools/contracts";
 import { commandFailureMessage } from "@hbots/personal-client/bots/commandFeedback";
+import { bulkDeleteOutcome, LOGIN_NOUN } from "@hbots/personal-client/lists/bulkSelection";
 import {
   emptyPasswordDraft,
   passwordDraftFromLogin,
@@ -160,13 +161,12 @@ export function PasswordsScreen({
                 environmentId,
                 input: { loginIds: chosen.slice(0, 500) as never },
               });
-              const failure = commandFailureMessage(result, "Could not delete those logins.");
-              if (failure !== null) setNotice(failure);
-              else {
-                setNotice(`Deleted ${chosen.length} logins.`);
-                setChosen([]);
-                setSelecting(false);
-              }
+              if (result._tag === "Success") {
+                const outcome = bulkDeleteOutcome(LOGIN_NOUN, chosen, result.value);
+                setNotice(outcome.text);
+                setChosen(outcome.left);
+                setSelecting(outcome.left.length > 0);
+              } else setNotice(commandFailureMessage(result, "Could not delete those logins."));
               setBusy(false);
             })();
           },
