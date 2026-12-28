@@ -1,5 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - a throwaway local web server needs Node's http module.
-// @effect-diagnostics globalTimers:off - a real browser needs real time.
 /**
  * 1.66.6, proved in a real browser: the new bot browser actions run end to end
  * (tool request, lease, guards, driver, page) against a small local fixture
@@ -8,7 +6,10 @@
  *
  * Skipped where Brave is not installed, and with PB_SKIP_REAL_BRAVE=1.
  */
+import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
@@ -34,6 +35,7 @@ import * as PersonalTaskService from "../tasks/PersonalTaskService.ts";
 import * as BrowserLease from "./BrowserLease.ts";
 import { discoverBraveExecutable } from "./browserExecutable.ts";
 import { makePlaywrightDriver } from "./driver.ts";
+import { jpegSize } from "./jpegSize.ts";
 import { OFFLINE_BRAVE_ARGS } from "./offlineBrave.testkit.ts";
 import * as PersonalBrowser from "./PersonalBrowser.ts";
 import * as PersonalBrowserLeaseRepository from "./PersonalBrowserLeaseRepository.ts";
@@ -286,3 +288,59 @@ describe.skipIf(!braveAvailable)("bot browser actions in a real Brave (1.66.6)",
       }).pipe(Effect.scoped, Effect.provide(realChromeLayer)),
   );
 });
+
+describe.skipIf(!braveAvailable)(
+  "the live picture of a page that does not move (real Brave)",
+  () => {
+    it.live("is the whole screen on every opening, never a small clip of it", () =>
+      Effect.gen(function* () {
+        const { origin } = yield* startFixtureServer();
+        const folder = yield* Effect.acquireRelease(
+          Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-still-page-"))),
+          (path) =>
+            Effect.promise(() =>
+              NodeFSP.rm(path, { recursive: true, force: true, maxRetries: 5 }).catch(() => {}),
+            ),
+        );
+        const context = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            makePlaywrightDriver({ launchArgs: OFFLINE_BRAVE_ARGS }).launch({
+              userDataDir: NodePath.join(folder, "profile"),
+              downloadsDir: NodePath.join(folder, "downloads"),
+              headless: true,
+              executablePath: undefined,
+              onDownloadSaved: () => {},
+            }),
+          ),
+          (live) => Effect.promise(() => live.close().catch(() => {})),
+        );
+        const page = context.pages()[0] ?? (yield* Effect.promise(() => context.newPage()));
+        yield* Effect.promise(() =>
+          page.goto(`${origin}/still`, { waitUntil: "load", timeoutMs: 10_000 }),
+        );
+        // Turning the phone changes the page's size and starts a new screencast, as here.
+        const openings: Array<{ frames: number; narrowest: number }> = [];
+        for (let turn = 0; turn < 12; turn += 1) {
+          const widths: number[] = [];
+          yield* Effect.promise(() =>
+            page.setViewport({
+              ...(turn % 2 === 0 ? { width: 760, height: 380 } : { width: 412, height: 760 }),
+              deviceScaleFactor: 2,
+              mobile: true,
+            }),
+          );
+          const stop = yield* Effect.promise(() =>
+            page.startScreencast((jpeg) => {
+              widths.push(jpegSize(jpeg)?.width ?? 0);
+            }),
+          );
+          yield* Effect.sleep("350 millis");
+          yield* Effect.promise(() => stop());
+          openings.push({ frames: widths.length, narrowest: Math.min(...widths) });
+        }
+        expect(openings.filter(({ frames }) => frames === 0)).toEqual([]);
+        expect(openings.filter(({ narrowest }) => narrowest < 300)).toEqual([]);
+      }).pipe(Effect.scoped),
+    );
+  },
+);

@@ -1,6 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Playwright boundary: download copies and the profile dir are plain Node I/O.
-// @effect-diagnostics globalDate:off - page event callbacks run outside Effect and stamp wall-clock times.
-// @effect-diagnostics globalTimers:off - probe deadlines race plain Playwright promises.
+// oxlint-disable effecttsgo/global-date -- page event callbacks run outside Effect and stamp wall-clock times.
+// oxlint-disable effecttsgo/global-timers -- probe deadlines race plain Playwright promises.
 /**
  * The narrow browser surface the personal browser uses. The Playwright
  * implementation below is the only one that launches the browser; tests supply
@@ -60,6 +59,8 @@ export const SCREENCAST_PROFILES = {
 const FINAL_FRAME_CAP_MS = 1_500;
 /** Output pixels per css pixel of the final frame at most; see `sendFinalFrame` for why not 1. */
 const FINAL_FRAME_SCALE = 0.99;
+/** How far a sharp frame's width may be off (whole pixels) before Chrome's scale is another one. */
+const CLIP_SCALE_TOLERANCE = 0.05;
 
 export interface ConsoleRecord {
   readonly level: string;
@@ -456,12 +457,12 @@ function wrapPlaywrightPage(
     readonly deviceScaleFactor: number;
     readonly deliver: (jpeg: Uint8Array, meta: ScreencastMeta) => void;
     /**
-     * Pixels Chrome gives one css pixel in a screenshot at `clip.scale` 1, measured once when the
-     * screencast starts. It is the device scale (2 for the phone's override) or 1: Chrome multiplies
-     * a clip's scale by the override's device scale, and not by the one a context starts with.
-     * Null when it could not be read.
+     * Pixels Chrome gives one css pixel in a screenshot at `clip.scale` 1. It is the device scale
+     * (2 for the phone's override) or 1: Chrome multiplies a clip's scale by the override's device
+     * scale, and not by the one a context starts with. Taken to be the device scale until the size
+     * of a sharp frame shows otherwise.
      */
-    pixelsPerClipScale: Promise<number | null>;
+    pixelsPerClipScale: number;
   }
   let activeScreencast: ActiveScreencast | null = null;
   let screencastChain: Promise<void> = Promise.resolve();
@@ -487,21 +488,6 @@ function wrapPlaywrightPage(
     settled.resolve();
   };
 
-  /** What `pixelsPerClipScale` is: a 16 px clip at scale 1 comes back that many times wider. */
-  const measurePixelsPerClipScale = async (session: Playwright.CDPSession) => {
-    const { cssVisualViewport: view } = await session.send("Page.getLayoutMetrics");
-    const width = Math.min(16, Math.floor(view.clientWidth));
-    const height = Math.min(16, Math.floor(view.clientHeight));
-    if (!(width > 0 && height > 0)) return null;
-    const probe = await session.send("Page.captureScreenshot", {
-      format: "jpeg",
-      quality: 20,
-      clip: { x: view.pageX, y: view.pageY, width, height, scale: 1 },
-    });
-    const size = jpegSize(Buffer.from(probe.data, "base64"));
-    return size === null ? null : size.width / width;
-  };
-
   /** One sharp frame of what is on screen now, in the size a sharp screencast frame would have. */
   const sendFinalFrame = async (state: ActiveScreencast, request: number) => {
     const { session } = state;
@@ -509,10 +495,6 @@ function wrapPlaywrightPage(
     const stale = () => activeScreencast !== state || requestCount !== request;
     const { cssVisualViewport: view } = await session.send("Page.getLayoutMetrics");
     if (view.clientWidth <= 0 || view.clientHeight <= 0 || stale()) return;
-    const measured = await withTimeout(state.pixelsPerClipScale, FINAL_FRAME_CAP_MS);
-    if (stale()) return;
-    const pixelsPerClipScale =
-      measured === TIMED_OUT || measured === null ? state.deviceScaleFactor : measured;
     const sharp = SCREENCAST_PROFILES.sharp;
     // Output pixels per css pixel. A screencast frame is in css pixels, whatever the device scale
     // (a phone at 2x gets 390 x 760, not 780 x 1520), and only ever scaled down to its caps; the
@@ -524,24 +506,39 @@ function wrapPlaywrightPage(
       sharp.maxWidth / view.clientWidth,
       sharp.maxHeight / view.clientHeight,
     );
-    const shot = await withTimeout(
-      session.send("Page.captureScreenshot", {
-        format: "jpeg",
-        quality: sharp.quality,
-        optimizeForSpeed: true,
-        // In document coordinates: the part of the page the screen shows.
-        clip: {
-          x: view.pageX,
-          y: view.pageY,
-          width: view.clientWidth,
-          height: view.clientHeight,
-          scale: wanted / pixelsPerClipScale,
-        },
-      }),
-      FINAL_FRAME_CAP_MS,
-    );
-    if (shot === TIMED_OUT || stale()) return;
-    state.deliver(Buffer.from(shot.data, "base64"), {
+    const capture = async (scale: number) => {
+      const shot = await withTimeout(
+        session.send("Page.captureScreenshot", {
+          format: "jpeg",
+          quality: sharp.quality,
+          optimizeForSpeed: true,
+          // In document coordinates: the part of the page the screen shows.
+          clip: {
+            x: view.pageX,
+            y: view.pageY,
+            width: view.clientWidth,
+            height: view.clientHeight,
+            scale,
+          },
+        }),
+        FINAL_FRAME_CAP_MS,
+      );
+      return shot === TIMED_OUT || stale() ? null : Buffer.from(shot.data, "base64");
+    };
+    const scale = wanted / state.pixelsPerClipScale;
+    let jpeg = await capture(scale);
+    if (jpeg === null) return;
+    // The size is read off the frame itself. A small test clip would tell it sooner, but Chrome
+    // draws the page at a clip's size to take it, and a screencast running then sends
+    // that as a frame: on a page that does not move, it can be the only one a viewer gets.
+    const size = jpegSize(jpeg);
+    const actual = size === null ? 0 : size.width / (view.clientWidth * scale);
+    if (actual > 0 && Math.abs(actual / state.pixelsPerClipScale - 1) > CLIP_SCALE_TOLERANCE) {
+      state.pixelsPerClipScale = actual;
+      jpeg = await capture(wanted / actual);
+      if (jpeg === null) return;
+    }
+    state.deliver(jpeg, {
       width: view.clientWidth,
       height: view.clientHeight,
       deviceScaleFactor: state.deviceScaleFactor,
@@ -787,15 +784,13 @@ function wrapPlaywrightPage(
         profile: "sharp",
         deviceScaleFactor,
         deliver: (jpeg, meta) => deliver(jpeg, meta, () => {}),
-        pixelsPerClipScale: Promise.resolve(null),
+        pixelsPerClipScale: deviceScaleFactor,
       };
       activeScreencast = state;
       requestedProfile = "sharp";
       noteRequestChange();
       session.on("Page.screencastFrame", listener);
       await session.send("Page.startScreencast", screencastOptions("sharp"));
-      // Off the path of any frame: read now, used by the first sharp frame that follows a scroll.
-      state.pixelsPerClipScale = measurePixelsPerClipScale(session).catch(() => null);
       return async () => {
         if (activeScreencast === state) {
           activeScreencast = null;

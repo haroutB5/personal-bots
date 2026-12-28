@@ -94,7 +94,7 @@ interface ShotParams {
  * Chrome as the final frame meets it: the layout it reports, and a screenshot whose pixels are the
  * clip's css size times its scale times `pixelsPerClipScale`: 2 for the phone's device-metrics
  * override, which multiplies a clip's scale by the device scale, 1 for a window that has none.
- * `shot` replaces the answer for the full-size screenshot; the 16 px measurement is always answered.
+ * `shot` replaces the answer for a screenshot.
  */
 const answerChrome = (
   shot?: (params: ShotParams) => Promise<unknown>,
@@ -110,8 +110,7 @@ const answerChrome = (
   fake.send.mockImplementation(async (method: string, params?: unknown) => {
     if (method === "Page.getLayoutMetrics") return { cssVisualViewport: layout };
     if (method === "Page.captureScreenshot") {
-      const request = params as ShotParams;
-      return request.quality === 20 || shot === undefined ? simulated(request) : shot(request);
+      return (shot ?? simulated)(params as ShotParams);
     }
     return {};
   });
@@ -144,8 +143,6 @@ const started = async (onFrame = vi.fn()) => {
   const context = await launch();
   const page = context.pages()[0]!;
   const stop = await page.startScreencast(onFrame);
-  // The size measurement that follows a start runs off to the side; let it finish first.
-  await flush();
   fake.send.mockClear();
   return { page, onFrame, stop };
 };
@@ -230,18 +227,30 @@ describe("screencast profiles (adaptive JPEG)", () => {
     ]);
   });
 
-  it("measures how Chrome scales a clip once, when the screencast starts, not at the sharp frame", async () => {
+  it("takes no screenshot when a screencast starts: a running one would send it as a frame", async () => {
     answerChrome();
     const context = await launch();
     await context.pages()[0]!.startScreencast(vi.fn());
     await flush();
-    expect(calls("Page.captureScreenshot")).toEqual([
-      {
-        format: "jpeg",
-        quality: 20,
-        clip: { x: 0, y: 4_000, width: 16, height: 16, scale: 1 },
-      },
-    ]);
+    expect(order().at(-1)).toBe("Page.startScreencast");
+    expect(calls("Page.captureScreenshot")).toEqual([]);
+  });
+
+  it("takes the first sharp frame again when Chrome scaled it otherwise, and remembers", async () => {
+    // A context's own 2x: the page says 2, a clip is not multiplied by it.
+    answerChrome(undefined, view, 1);
+    const { page, onFrame } = await started();
+    await page.setScreencastProfile!("moving");
+    await page.setScreencastProfile!("sharp");
+    expect(calls("Page.captureScreenshot")).toHaveLength(2);
+    expect(onFrame).toHaveBeenCalledTimes(1);
+    expect(frameSize(onFrame)!.width).toBe(386);
+    fake.send.mockClear();
+    await page.setScreencastProfile!("moving");
+    await page.setScreencastProfile!("sharp");
+    expect(calls("Page.captureScreenshot")).toHaveLength(1);
+    expect(onFrame).toHaveBeenCalledTimes(2);
+    expect(jpegSize(onFrame.mock.calls[1]![0] as Uint8Array)!.width).toBe(386);
   });
 
   describe("the final frame never goes past the sharp caps, wherever the device scale comes from", () => {
@@ -289,27 +298,15 @@ describe("screencast profiles (adaptive JPEG)", () => {
     },
   );
 
-  it("assumes the device scale when the measurement fails", async () => {
-    let probes = 0;
-    fake.send.mockImplementation(async (method: string, params?: unknown) => {
-      if (method === "Page.getLayoutMetrics") return { cssVisualViewport: view };
-      if (method === "Page.captureScreenshot") {
-        if ((params as ShotParams).quality === 20) {
-          probes += 1;
-          throw new Error("Not attached to an active page");
-        }
-        return { data: jpegOf(780, 1_520).toString("base64") };
-      }
-      return {};
-    });
+  it("keeps to the device scale when the size of the frame cannot be read", async () => {
+    answerChrome(async () => ({ data: "eA==" }));
     const { page, onFrame } = await started();
-    expect(probes).toBe(1);
     await page.setScreencastProfile!("moving");
-    fake.send.mockClear();
     await page.setScreencastProfile!("sharp");
-    const [shot] = calls("Page.captureScreenshot") as ShotParams[];
+    const shots = calls("Page.captureScreenshot") as ShotParams[];
+    expect(shots).toHaveLength(1);
     // Not knowing, it takes Chrome to double the scale (the phone's case): just under 1 / 2.
-    expect(shot!.clip.scale).toBeCloseTo(0.495, 5);
+    expect(shots[0]!.clip.scale).toBeCloseTo(0.495, 5);
     expect(onFrame).toHaveBeenCalledTimes(1);
   });
 
