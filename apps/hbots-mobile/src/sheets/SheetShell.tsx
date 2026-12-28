@@ -1,6 +1,5 @@
 import {
   Animated,
-  Modal,
   PanResponder,
   Pressable,
   StyleSheet,
@@ -8,6 +7,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
+import { AppModal } from "../security/AppModal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { IconX } from "../ui/icons";
 import { useId, useLayoutEffect, useRef } from "react";
@@ -156,7 +156,7 @@ export function SheetShell({
     return inlineElement;
   }
   return (
-    <Modal
+    <AppModal
       visible={motion.mounted}
       transparent
       animationType="none"
@@ -165,7 +165,7 @@ export function SheetShell({
       onRequestClose={onBack ?? onClose}
     >
       {content}
-    </Modal>
+    </AppModal>
   );
 }
 

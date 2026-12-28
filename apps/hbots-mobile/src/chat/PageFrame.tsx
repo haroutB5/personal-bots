@@ -6,7 +6,6 @@ import { IconArrowsMaximize, IconX } from "../ui/icons";
 import { useState } from "react";
 import {
   ActivityIndicator,
-  Modal,
   type NativeSyntheticEvent,
   Platform,
   Pressable,
@@ -16,6 +15,7 @@ import {
   View,
   type ViewStyle,
 } from "react-native";
+import { AppModal } from "../security/AppModal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { ChatEnvironment } from "../chat/chatEnvironment";
@@ -122,7 +122,7 @@ export function PageFrame({
           />
         )}
       </View>
-      <Modal
+      <AppModal
         visible={open}
         animationType="fade"
         statusBarTranslucent
@@ -148,7 +148,7 @@ export function PageFrame({
             <NativePageView url={url} scrollable style={styles.viewerPage} onOpenLink={openLink} />
           ) : null}
         </View>
-      </Modal>
+      </AppModal>
     </View>
   );
 }

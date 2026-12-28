@@ -5,7 +5,7 @@ import { LockScreen } from "../screens/LockScreen";
 import { tokens } from "../shell/tokens";
 import { useCallLockLine, useCallSession } from "../voice/VoiceCallProvider";
 import { underLock } from "./coverStyle";
-import { LockCoveredContext } from "./useLinkGate";
+import { LockCoveredContext } from "./lockCover";
 import { useAppLock } from "./useAppLock";
 
 /**

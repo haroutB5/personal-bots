@@ -38,7 +38,6 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -46,6 +45,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { AppModal } from "../security/AppModal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { NativePersonal } from "../personal/nativePersonalClient";
@@ -1124,7 +1124,7 @@ export function ComputerScreen({
         )}
       </ScrollView>
 
-      <Modal
+      <AppModal
         visible={isFullScreen}
         animationType="fade"
         statusBarTranslucent
@@ -1308,7 +1308,7 @@ export function ComputerScreen({
             </View>
           )}
         </View>
-      </Modal>
+      </AppModal>
 
       <ComputerActivitySheet
         native={native}
