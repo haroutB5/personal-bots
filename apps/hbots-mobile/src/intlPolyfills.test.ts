@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 // Hermes has no Intl.PluralRules or Intl.Locale. 1.68.0's first emulator run crashed every chat
 // with a tool group: the shared summary formats a plural message through GT (MISSING_INTL_API).
@@ -13,6 +13,12 @@ const entry = (id: string) => ({
 });
 
 describe("intlPolyfills", () => {
+  // GT must not be set up yet, and another file in the same worker may have done that. This call also
+  // gives the file a worker of its own (see vite.config.ts).
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
   it("lets the shared tool summaries format plurals on an engine without Intl.PluralRules", async () => {
     const intl = Intl as unknown as Record<string, unknown>;
     delete intl.PluralRules;
