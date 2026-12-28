@@ -6,6 +6,7 @@ import { BotsToolkit } from "./toolkits/bots/tools.ts";
 import { ConnectionsToolkit } from "./toolkits/connections/tools.ts";
 import { DesktopImageToolkit, DesktopStandardToolkit } from "./toolkits/desktop/tools.ts";
 import { DeviceScreenshotToolkit, DeviceStandardToolkit } from "./toolkits/device/tools.ts";
+import { MessageToolkit } from "./toolkits/message/tools.ts";
 import { PersonalToolkit } from "./toolkits/personal/tools.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./toolkits/preview/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
@@ -18,6 +19,7 @@ export const ADVERTISED_TOOLKITS: ReadonlyArray<{ readonly tools: Record<string,
   PreviewStandardToolkit,
   PreviewSnapshotToolkit,
   PullRequestsToolkit,
+  MessageToolkit,
   BotsToolkit,
   PersonalToolkit,
   ConnectionsToolkit,

@@ -56,6 +56,12 @@ import {
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
+import {
+  PersonalEngine,
+  type PersonalPostNoticeInput,
+} from "../../personal/engine/PersonalEngine.ts";
+import { PersonalPushService } from "../../personal/push/PersonalPushService.ts";
+import { secretRedactor } from "../../personal/secrets/secretRedaction.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -439,6 +445,88 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
       ),
     ),
   ),
+);
+
+it.effect(
+  "a bot's send_to_user lands in its chat at once, masked, and alerts for that message",
+  () => {
+    // Built at run time, so no scanner mistakes this file for a leak.
+    const savedKey = ["sk", "live", "AbCdEf0123456789xyzQ"].join("-");
+    const notices: Array<PersonalPostNoticeInput> = [];
+    const alerts: Array<Parameters<PersonalPushService["Service"]["notifySentMessage"]>[0]> = [];
+    return Effect.gen(function* () {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => secretRedactor.set("DEMO_KEY", savedKey)),
+        () => Effect.sync(() => secretRedactor.remove("DEMO_KEY")),
+      );
+      const server = yield* McpServer.McpServer;
+      const send = (
+        personalBot: McpInvocationContext.McpPersonalBotScope | undefined,
+        message: string,
+      ) =>
+        server.callTool({ name: "send_to_user", arguments: { message } }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            personalBot,
+          }),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      const bot = { isLead: false, isGroup: false };
+
+      const sent = yield* send(bot, `Halfway there. The key is ${savedKey}.`);
+      expect(sent.isError).not.toBe(true);
+      expect(notices).toEqual([
+        {
+          threadId,
+          messageId: expect.any(String),
+          text: "Halfway there. The key is [secret DEMO_KEY].",
+        },
+      ]);
+      expect(alerts).toEqual(notices);
+
+      // The same words again in the same turn are the same message; other words are another one.
+      yield* send(bot, `Halfway there. The key is ${savedKey}.`);
+      yield* send(bot, "Now the tests.");
+      expect(notices[1]!.messageId).toBe(notices[0]!.messageId);
+      expect(notices[2]!.messageId).not.toBe(notices[0]!.messageId);
+
+      // A group member never gets the owner's mid-round message, so it has nothing to answer.
+      expect((yield* send({ ...bot, isGroup: true }, "Hello group.")).isError).toBe(true);
+      expect((yield* send(bot, "   ")).isError).toBe(true);
+      // Upstream's own threads show the tool item instead.
+      expect((yield* send(undefined, "Hello.")).isError).not.toBe(true);
+      expect(notices).toHaveLength(3);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        McpHttpServer.layerMessageToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(
+            Layer.mergeAll(
+              McpProviderSessions.layer,
+              Layer.succeed(PersonalEngine, {
+                postNotice: (input: PersonalPostNoticeInput) =>
+                  Effect.sync(() => void notices.push(input)),
+              } as unknown as PersonalEngine["Service"]),
+              Layer.succeed(PersonalPushService, {
+                notifySentMessage: (input: (typeof alerts)[number]) =>
+                  Effect.sync(() => void alerts.push(input)),
+              } as unknown as PersonalPushService["Service"]),
+            ),
+          ),
+          Layer.provide(
+            layerCoreSupport({
+              seedThreads: [
+                McpToolAccessTestkit.liveThreadShell(threadId, {
+                  activeRunId: RunId.make("mcp-core-sent-run"),
+                }),
+              ],
+            }),
+          ),
+        ),
+      ),
+    );
+  },
 );
 
 it.effect("rejects an unknown organize target instead of archiving the calling thread", () => {

@@ -238,6 +238,38 @@ describe("replies in one go: what the chat shows", () => {
     expect([...batched.said]).toEqual(["a", "b"]);
   });
 
+  it("1. shows what the bot sent the user mid-turn (send_to_user), and not its in-between lines", () => {
+    const parts = [
+      { said: "Let me check the logs…", id: "a" },
+      { named: "mcp__t3-code__send_to_user" },
+      { said: "Back to the logs.", id: "b" },
+    ] as const;
+    const withSent = (value: OrchestrationV2ThreadProjection): OrchestrationV2ThreadProjection => ({
+      ...value,
+      messages: [
+        ...value.messages,
+        // The server stores it with no turn (sentMessages.ts).
+        {
+          ...value.messages[0]!,
+          id: MessageId.make("personal-sent-1"),
+          runId: null,
+          text: "Halfway.",
+        },
+      ],
+    });
+    const live = withSent(
+      projection(turn("running", [...parts, { tool: "read the log", status: "running" }])),
+    );
+    expect(shownIds(live)).toEqual(["personal-sent-1"]);
+
+    const done = withSent(
+      projection(
+        turn("completed", [...parts, { tool: "read the log" }, { said: "All green.", id: "c" }]),
+      ),
+    );
+    expect(shownIds(done).toSorted()).toEqual(["c", "personal-sent-1"]);
+  });
+
   it("2. shows only the final answer of a finished turn: the text after its last tool step", () => {
     const done = projection(
       turn("completed", [

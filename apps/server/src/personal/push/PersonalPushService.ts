@@ -26,6 +26,8 @@ import {
   PersonalPushPayload,
   PersonalPushSubscriptionId,
   type BotAvatarShape,
+  type MessageId,
+  type PersonalBotId,
   type PersonalPushFcmRegisterInput,
   type PersonalPushFcmRegisterResult,
   type PhonePushKind,
@@ -48,6 +50,8 @@ import { forkParked } from "../../serverActivation.ts";
 import { updatesQuietHoursVerdict } from "../claudeCodeReview/quietHours.ts";
 import * as PersonalBotRepository from "../PersonalBotRepository.ts";
 import * as PersonalGroupService from "../groups/PersonalGroupService.ts";
+import { isOwnerMessageId } from "../memory/memoryProvenancePolicy.ts";
+import { isSentMessageId, sentMessageId } from "../sentMessages.ts";
 import * as PersonalTaskService from "../tasks/PersonalTaskService.ts";
 import {
   base64UrlDecode,
@@ -667,6 +671,12 @@ export class PersonalPushService extends Context.Service<
       readonly turnEndedAt: string;
       /** True when awaited background work is still running and will wake the bot. */
       readonly waitingOnBackground?: boolean;
+    }) => Effect.Effect<void>;
+    /** A bot said something with send_to_user while its turn goes on (sentMessages.ts). */
+    readonly notifySentMessage: (input: {
+      readonly threadId: ThreadId;
+      readonly messageId: MessageId;
+      readonly text: string;
     }) => Effect.Effect<void>;
     /** Queues a group's one notification when its round ends (deduped per ending). */
     readonly notifyGroupRound: (round: PersonalGroupRound) => Effect.Effect<void>;
@@ -1493,13 +1503,26 @@ export const make = Effect.gen(function* () {
     });
 
   /** The newest assistant text in a chat, for the in-app banner and the phone's fetch. */
-  const latestReplyText = (threadId: string) =>
+  const latestReply = (threadId: ThreadId) =>
     Option.isSome(engine)
-      ? engine.value.latestAssistantMessage({ threadId: ThreadId.make(threadId) }).pipe(
-          Effect.map((message) => (Option.isNone(message) ? undefined : message.value.text)),
+      ? engine.value.latestAssistantMessage({ threadId }).pipe(
+          Effect.map(Option.getOrUndefined),
           Effect.orElseSucceed(() => undefined),
         )
       : Effect.succeed(undefined);
+
+  /** The turn's last words are ones it already sent with send_to_user, which alerted then. */
+  const alreadySent = (threadId: ThreadId, reply: PersonalEngine.PersonalMessageView) =>
+    isSentMessageId(reply.id)
+      ? Effect.succeed(true)
+      : Option.isNone(engine)
+        ? Effect.succeed(false)
+        : engine.value
+            .messageById(sentMessageId({ threadId, turnId: reply.turnId, text: reply.text }))
+            .pipe(
+              Effect.map(Option.isSome),
+              Effect.orElseSucceed(() => false),
+            );
 
   /** The run's notify mode and the bot's notify_user call; all null for a task that has neither. */
   const readTaskNotifyState = (taskId: string): Effect.Effect<TaskNotifyState> =>
@@ -1758,6 +1781,74 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  /** One bot reply's notification, for its final reply or one it sent mid-turn. */
+  const deliverChatReply = Effect.fn("PersonalPushService.deliverChatReply")(function* (input: {
+    readonly eventId: string;
+    readonly threadId: ThreadId;
+    readonly botId: PersonalBotId;
+    readonly text: string | undefined;
+  }) {
+    const preferences = yield* readPreferences;
+    if (!preferences[PREFERENCE_FOR.chat_reply]) return;
+    const bot = yield* botRepository.getBotById({ botId: input.botId });
+    const text = botHidesPreviews(bot) ? undefined : input.text;
+    yield* deliver(
+      input.eventId,
+      chatReplyPushPayload({
+        botId: input.botId,
+        bot: botIdentity(bot),
+        threadId: input.threadId,
+      }),
+      {
+        bot,
+        preview: text === undefined ? undefined : replyPreview(text, IN_APP_PREVIEW_CHARS),
+        viewing: {
+          threadId: input.threadId,
+          quietPath: chatPath(input.botId, input.threadId),
+        },
+        phone: {
+          kind: "chat-reply",
+          botId: input.botId,
+          threadId: input.threadId,
+          requestId: null,
+          text: text === undefined ? undefined : replyPreview(text, PHONE_PREVIEW_CHARS),
+        },
+      },
+    );
+  });
+
+  /**
+   * A message the bot sent while it goes on working is a new reply now, not when the turn ends.
+   * In a chat a task drives (a routine's too) it alerts only when the owner wrote there last:
+   * a run nobody is talking to keeps to its own one notification.
+   */
+  const notifySentMessage: PersonalPushService["Service"]["notifySentMessage"] = (input) =>
+    Effect.gen(function* () {
+      const link = yield* botRepository.getThreadLink({ threadId: input.threadId });
+      if (Option.isNone(link)) return;
+      if (Option.isSome(tasks) && (yield* tasks.value.ownsThreadTurn(input.threadId))) {
+        const asked = Option.isNone(engine)
+          ? Option.none()
+          : yield* engine.value.latestUserMessage({ threadId: input.threadId });
+        if (Option.isNone(asked) || !isOwnerMessageId(asked.value.id)) return;
+      }
+      yield* deliverChatReply({
+        eventId: `chat-sent:${input.messageId}`,
+        threadId: input.threadId,
+        botId: link.value.botId,
+        text: input.text,
+      });
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("personal notifications could not queue a sent message", {
+              threadId: input.threadId,
+              cause: Cause.pretty(cause),
+            }),
+      ),
+    );
+
   /**
    * A bot ended its turn in a chat. The turn is the signal: a question asked
    * in prose is not reliably detectable, so any reply that lands while the
@@ -1827,37 +1918,19 @@ export const make = Effect.gen(function* () {
         });
         return;
       }
-      const preferences = yield* readPreferences;
-      if (!preferences[PREFERENCE_FOR.chat_reply]) return;
-      const bot = yield* botRepository.getBotById({ botId: link.value.botId });
-      const eventId = `chat-reply:${input.threadId}:${input.turnEndedAt}`;
-      // A hidden bot's reply text is not even read.
-      const replyText = botHidesPreviews(bot) ? undefined : yield* latestReplyText(input.threadId);
-      yield* deliver(
-        eventId,
-        chatReplyPushPayload({
-          botId: link.value.botId,
-          bot: botIdentity(bot),
+      const reply = yield* latestReply(input.threadId);
+      if (reply !== undefined && (yield* alreadySent(input.threadId, reply))) {
+        yield* Effect.logDebug("personal notification held back: the reply was sent mid-turn", {
           threadId: input.threadId,
-        }),
-        {
-          bot,
-          preview:
-            replyText === undefined ? undefined : replyPreview(replyText, IN_APP_PREVIEW_CHARS),
-          viewing: {
-            threadId: input.threadId,
-            quietPath: chatPath(link.value.botId, input.threadId),
-          },
-          phone: {
-            kind: "chat-reply",
-            botId: link.value.botId,
-            threadId: input.threadId,
-            requestId: null,
-            text:
-              replyText === undefined ? undefined : replyPreview(replyText, PHONE_PREVIEW_CHARS),
-          },
-        },
-      );
+        });
+        return;
+      }
+      yield* deliverChatReply({
+        eventId: `chat-reply:${input.threadId}:${input.turnEndedAt}`,
+        threadId: input.threadId,
+        botId: link.value.botId,
+        text: reply?.text,
+      });
     }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
@@ -2272,6 +2345,7 @@ export const make = Effect.gen(function* () {
     setPreferences,
     notifyTask,
     notifyChatReply,
+    notifySentMessage,
     notifyGroupRound,
     ingestDomainEvent,
     reportViewing,

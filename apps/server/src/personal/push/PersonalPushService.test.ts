@@ -37,7 +37,8 @@ import {
   personalEngineTestLayer,
 } from "../test/personalEngineTestLayer.ts";
 import { personalTestDatabase } from "../test/personalReadsTestLayer.ts";
-import { seedV2Thread } from "../test/v2ProjectionSeed.ts";
+import { sentMessageId } from "../sentMessages.ts";
+import { seedV2Message, seedV2Thread } from "../test/v2ProjectionSeed.ts";
 import * as PersonalTaskService from "../tasks/PersonalTaskService.ts";
 import * as FcmSender from "./fcmSender.ts";
 import * as PersonalPushService from "./PersonalPushService.ts";
@@ -635,6 +636,82 @@ it.effect("a bot ending its turn in a chat notifies once while the user is away"
     yield* runTurn(ThreadId.make("thread-project"), "2026-09-18T09:01:00.000Z");
     expect((yield* outbox).length).toBe(1);
   }).pipe(Effect.provide(makeLayer(harness)));
+});
+
+it.effect("a message sent mid-turn alerts once; the turn's end alerts only for new words", () => {
+  const harness: Harness = { sent: [], status: 201 };
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-09-18T09:00:00Z"));
+    yield* seedBot;
+    yield* linkThread(CHAT);
+    yield* seedV2Thread({ threadId: CHAT });
+    yield* subscribeWeb(subscription("https://web.push.apple.com/device-1"));
+    const push = yield* PersonalPushService.PersonalPushService;
+    const events = Effect.gen(function* () {
+      yield* push.drain;
+      return (yield* outbox).map((row) => row.eventId);
+    });
+    const text = "Halfway there.";
+    const messageId = sentMessageId({ threadId: CHAT, turnId: null, text });
+    const reply = (id: string, words: string, createdAt: string) =>
+      seedV2Message({ messageId: id, threadId: CHAT, role: "assistant", text: words, createdAt });
+
+    yield* reply(messageId, text, "2026-09-18T09:00:01.000Z");
+    yield* push.notifySentMessage({ threadId: CHAT, messageId, text });
+    yield* push.notifySentMessage({ threadId: CHAT, messageId, text });
+    expect(yield* events).toEqual([`chat-sent:${messageId}`]);
+
+    // The turn ends with nothing more to say, or by saying the same again.
+    yield* runTurn(CHAT, "2026-09-18T09:01:00.000Z");
+    yield* reply("final-1", `${text}\n`, "2026-09-18T09:02:00.000Z");
+    yield* runTurn(CHAT, "2026-09-18T09:02:00.000Z");
+    expect(yield* events).toEqual([`chat-sent:${messageId}`]);
+
+    yield* reply("final-2", "Done, all green.", "2026-09-18T09:03:00.000Z");
+    yield* runTurn(CHAT, "2026-09-18T09:03:00.000Z");
+    expect(yield* events).toEqual([
+      `chat-sent:${messageId}`,
+      `chat-reply:${CHAT}:2026-09-18T09:03:00.000Z`,
+    ]);
+  }).pipe(Effect.provide(makeLayer(harness)));
+});
+
+it.effect("in a task's chat a message sent mid-turn alerts only when the owner wrote last", () => {
+  const harness: Harness = { sent: [], status: 201 };
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-09-18T09:00:00Z"));
+    yield* seedBot;
+    yield* linkThread(CHAT);
+    yield* seedV2Thread({ threadId: CHAT });
+    yield* subscribeWeb(subscription("https://web.push.apple.com/device-1"));
+    const push = yield* PersonalPushService.PersonalPushService;
+    const send = (text: string) =>
+      push
+        .notifySentMessage({
+          threadId: CHAT,
+          messageId: sentMessageId({ threadId: CHAT, turnId: null, text }),
+          text,
+        })
+        .pipe(Effect.andThen(push.drain));
+
+    yield* seedV2Message({
+      messageId: "personal-task-1",
+      threadId: CHAT,
+      text: "The brief",
+      createdAt: "2026-09-18T09:00:01.000Z",
+    });
+    yield* send("Nobody asked.");
+    expect(yield* outbox).toEqual([]);
+
+    yield* seedV2Message({
+      messageId: "owner-1",
+      threadId: CHAT,
+      text: "Update me",
+      createdAt: "2026-09-18T09:00:02.000Z",
+    });
+    yield* send("Halfway there.");
+    expect((yield* outbox).length).toBe(1);
+  }).pipe(Effect.provide(makeLayer(harness, stubTasks(new Set<string>([CHAT])))));
 });
 
 it.effect("a turn that only reaches ready without running is not a reply", () => {

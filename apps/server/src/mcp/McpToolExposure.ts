@@ -31,6 +31,8 @@ export const PERSONAL_BOT_DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "steer_task",
   "list_tasks",
   "update_work_record",
+  // The answer to a message sent mid-turn: a bot that must search first tends to skip it.
+  "send_to_user",
   // Safety and end-your-turn: passwords, keys, sign-ins and blocked pages go
   // through these, so a deferring bot never needs a search to reach them.
   "use_login",
@@ -124,7 +126,6 @@ const PERSONAL_BOT_HIDDEN_DESKTOP_TOOLS: ReadonlySet<string> = new Set([
   "pull_request_respond",
   "pull_request_review",
   "pull_request_update",
-  "send_to_user",
   "t3_feedback",
   "t3_mcp_server_update",
   "t3_mcp_servers_read",
@@ -146,6 +147,12 @@ const TEAM_LEAD_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const GROUP_CHAT_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set(["call_vote", "cast_vote"]);
+
+/**
+ * Not in a group: a message posted during a round never reaches the member that is speaking
+ * (the next one reads it), and what a member says in its own hidden thread shows nowhere.
+ */
+const NOT_IN_GROUP_CHAT_MCP_TOOLS: ReadonlySet<string> = new Set(["send_to_user"]);
 
 /** Claude only: no other provider holds a run open for it, so other bots never list it. */
 export const BACKGROUND_WAIT_TOOL = "t3_background_wait";
@@ -205,12 +212,14 @@ export const isToolListedForPersonalBot = (
   if (options?.hasPreview === false && toolName.startsWith("preview_")) return false;
   if (!bot.isLead && TEAM_LEAD_ONLY_MCP_TOOLS.has(toolName)) return false;
   if (!bot.isGroup && GROUP_CHAT_ONLY_MCP_TOOLS.has(toolName)) return false;
+  if (bot.isGroup && NOT_IN_GROUP_CHAT_MCP_TOOLS.has(toolName)) return false;
   return true;
 };
 
 /**
  * A bot session refused a tool it does not list, with tool_call's error. Called at call
- * time for t3_background_wait, which a session capability gates; other hidden tools stay
+ * time for t3_background_wait, which a session capability gates, and send_to_user, whose
+ * message a group member's hidden thread would swallow; other hidden tools stay
  * listing-only, and device and preview tools check their own capability when they run.
  */
 export const refuseUnlistedPersonalTool = (

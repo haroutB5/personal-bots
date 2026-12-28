@@ -66,6 +66,8 @@ const DESKTOP_TOOLS = [
 const CONDITIONAL_MENTIONS: Readonly<Record<string, (bot: McpPersonalBotScope) => boolean>> = {
   call_vote: (bot) => !bot.isGroup,
   cast_vote: (bot) => !bot.isGroup,
+  // "When the user sends a message while you work": a group member never gets one mid-turn.
+  send_to_user: (bot) => bot.isGroup,
 };
 
 interface BotKind {

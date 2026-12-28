@@ -645,7 +645,8 @@ it("personal-bot deferred tools/list significantly reduces tool count and JSON b
 
   expect(deferredTools.length).toBe(McpToolExposure.PERSONAL_BOT_DIRECT_TOOLS.size);
   expect(deferredTools.length).toBeLessThan(eagerTools.length / 3);
-  expect(deferredBytes).toBeLessThan(eagerBytes * 0.35);
+  // 35.4% with send_to_user listed (472 B); 34.8% before it.
+  expect(deferredBytes).toBeLessThan(eagerBytes * 0.355);
 });
 
 it("isToolListedForPersonalBot hides T3 desktop IDE tools and inapplicable lead/group tools while keeping personal tools", () => {
@@ -694,6 +695,9 @@ it("isToolListedForPersonalBot hides T3 desktop IDE tools and inapplicable lead/
   expect(McpHttpServer.isToolListedForPersonalBot("call_vote", lead)).toBe(false);
 
   const groupMember = { isLead: false, isGroup: true };
+  // A message sent during a round reaches the next member, never the one speaking.
+  expect(McpHttpServer.isToolListedForPersonalBot("send_to_user", member)).toBe(true);
+  expect(McpHttpServer.isToolListedForPersonalBot("send_to_user", groupMember)).toBe(false);
   expect(McpHttpServer.isToolListedForPersonalBot("call_vote", groupMember)).toBe(true);
   expect(McpHttpServer.isToolListedForPersonalBot("cast_vote", groupMember)).toBe(true);
 });
