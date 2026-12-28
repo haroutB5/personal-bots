@@ -1,5 +1,6 @@
 import {
   Animated,
+  BackHandler,
   PanResponder,
   Pressable,
   StyleSheet,
@@ -8,13 +9,15 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { AppModal } from "../security/AppModal";
+import { LockCoveredContext } from "../security/lockCover";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { IconX } from "../ui/icons";
-import { useId, useLayoutEffect, useRef } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef } from "react";
 import type { PropsWithChildren } from "react";
 
 import { useSheetMotion } from "../motion/useSheetMotion";
 import { useWindowTouch } from "../motion/useWindowTouch";
+import { useNativeBackBlocker } from "../shell/nativeBackRuntime";
 import { tokens } from "../shell/tokens";
 import { useKeyboardInset } from "../platform/useKeyboardInset";
 import { useInlineSheetRegistry } from "./InlineSheetHost";
@@ -52,6 +55,23 @@ export function SheetShell({
   const motion = useSheetMotion(visible);
   const attachRoot = useWindowTouch(motion.closing, motion.mounted);
   const visibleRef = useRef(visible);
+  // A Modal gets Back from its own window. An inline sheet asks for it, or Back closes the page
+  // under it; the chat's native Back is held off meanwhile. The lock screen's Back comes first.
+  const { covered } = useContext(LockCoveredContext);
+  const takesBack = inline && visible && !covered;
+  const handleBack = useRef(onClose);
+  useNativeBackBlocker(takesBack);
+  useEffect(() => {
+    handleBack.current = onBack ?? onClose;
+  });
+  useEffect(() => {
+    if (!takesBack) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      handleBack.current();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [takesBack]);
   // eslint-disable-next-line react/refs -- the animated value is created once
   const translateY = useRef(new Animated.Value(0)).current;
   const responder = useRef(
