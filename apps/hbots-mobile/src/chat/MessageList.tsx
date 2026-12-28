@@ -175,6 +175,29 @@ function LinkText({
   );
 }
 
+/** Opens what the bot was given for this reply's turn; touching it owns the press, as a link does. */
+function ContextUsedButton({
+  messageId,
+  onOpen,
+}: {
+  readonly messageId: string;
+  readonly onOpen: (messageId: string) => void;
+}) {
+  const markInteractive = useMarkInteractiveTouch();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Context used"
+      hitSlop={8}
+      onPressIn={markInteractive}
+      onPress={() => onOpen(messageId)}
+      style={styles.contextUsedButton}
+    >
+      <Text style={styles.contextUsed}>{"Context used ⌄"}</Text>
+    </Pressable>
+  );
+}
+
 /** One span drawn inside a paragraph. Emphasis and link labels recurse into their children. */
 function spanNode(span: InlineSpan, index: number, onOpenLink: OpenLink): React.ReactNode {
   const key = `${span.kind}:${index}`;
@@ -1211,6 +1234,7 @@ interface RowShared {
   readonly onOpenFile: ((request: FileOpenRequest) => void) | undefined;
   readonly onOpenLink: ((href: string) => void) | undefined;
   readonly onChoose: ((text: string) => Promise<boolean>) | undefined;
+  readonly onContextUsed: ((messageId: string) => void) | undefined;
   readonly onCancelQueued: (id: string) => void;
   readonly onRetryQueued: (id: string) => void;
   readonly onRetryPending: ((id: string) => void) | undefined;
@@ -1235,6 +1259,7 @@ const ChatRow = memo(function ChatRow({ inputs, shared }: RowViewProps) {
     onOpenFile,
     onOpenLink,
     onChoose,
+    onContextUsed,
     onCancelQueued,
     onRetryQueued,
     onRetryPending,
@@ -1563,7 +1588,9 @@ const ChatRow = memo(function ChatRow({ inputs, shared }: RowViewProps) {
           {reply.options !== null && reply.state !== null ? (
             <ChoiceButtons options={reply.options} state={reply.state} onChoose={onChoose} />
           ) : null}
-          {inputs.contextUsed ? <Text style={styles.contextUsed}>{"Context used ⌄"}</Text> : null}
+          {inputs.contextUsed !== null && onContextUsed !== undefined ? (
+            <ContextUsedButton messageId={inputs.contextUsed} onOpen={onContextUsed} />
+          ) : null}
         </MessageTouchSurface>
       </SwipeMessageRow>
     </View>
@@ -1591,6 +1618,7 @@ export function MessageList({
   onOpenFile,
   onOpenLink,
   onChoose,
+  onContextUsed,
   onCancelQueued,
   onRetryQueued,
   onRetryPending,
@@ -1622,6 +1650,8 @@ export function MessageList({
   readonly onOpenLink: ((href: string) => void) | undefined;
   /** Sends an option from a reply's choices block; absent where nothing can be sent. */
   readonly onChoose?: ((text: string) => Promise<boolean>) | undefined;
+  /** Shows what a reply's turn was given; absent where there is nothing to show it in. */
+  readonly onContextUsed?: ((messageId: string) => void) | undefined;
   readonly onCancelQueued: (id: string) => void;
   readonly onRetryQueued: (id: string) => void;
   readonly onRetryPending?: ((id: string) => void) | undefined;
@@ -1723,6 +1753,7 @@ export function MessageList({
     onOpenFile,
     onOpenLink,
     onChoose,
+    onContextUsed,
     onCancelQueued,
     onRetryQueued,
     onRetryPending,
@@ -1736,6 +1767,7 @@ export function MessageList({
   const hasOpenFile = onOpenFile !== undefined;
   const hasOpenLink = onOpenLink !== undefined;
   const hasChoose = onChoose !== undefined;
+  const hasContextUsed = onContextUsed !== undefined;
   const hasRetryPending = onRetryPending !== undefined;
   const shared = useMemo<RowShared>(
     () => ({
@@ -1754,6 +1786,9 @@ export function MessageList({
       onChoose: hasChoose
         ? (text) => latestHandlers.current.onChoose?.(text) ?? Promise.resolve(false)
         : undefined,
+      onContextUsed: hasContextUsed
+        ? (messageId) => latestHandlers.current.onContextUsed?.(messageId)
+        : undefined,
       onCancelQueued: (id) => latestHandlers.current.onCancelQueued(id),
       onRetryQueued: (id) => latestHandlers.current.onRetryQueued(id),
       onRetryPending: hasRetryPending
@@ -1769,6 +1804,7 @@ export function MessageList({
       hasOpenFile,
       hasOpenLink,
       hasChoose,
+      hasContextUsed,
       hasRetryPending,
     ],
   );
@@ -2122,7 +2158,8 @@ const styles = StyleSheet.create({
   quoteName: { color: tokens.text, fontSize: 12, fontWeight: "600" },
   quoteExcerpt: { color: tokens.textSecondary, fontSize: 12, lineHeight: 16 },
   readStatus: { color: tokens.textTertiary, fontSize: 11, lineHeight: 15 },
-  contextUsed: { color: tokens.textSecondary, fontSize: 12, lineHeight: 17, marginTop: 2 },
+  contextUsedButton: { alignSelf: "flex-start", paddingTop: 2, paddingBottom: 8, paddingRight: 12 },
+  contextUsed: { color: tokens.textSecondary, fontSize: 12, lineHeight: 17 },
   sentAt: { color: tokens.textTertiary, fontSize: 12 },
   sentAtEnd: { textAlign: "right" },
   attachment: {
