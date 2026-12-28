@@ -84,7 +84,7 @@ waiter() { # waiter LABEL -> prints idle=true|false and the last busy reason
     const busy = r.looks.filter((l) => l.busyReason).map((l) => l.busyReason);
     const saw = (re) => busy.some((b) => re.test(b));
     console.log(`waiter[${process.argv[2]}] idle=${r.idle} looks=${r.looks.length} busyLooks=${busy.length}` +
-      ` sawInhibitorSleep5=${saw(/cmd="sleep 5"/)} sawEvents=${saw(/events=/)}` +
+      ` sawEvents=${saw(/events=/)}` +
       (busy.length ? `\n  lastBusy=${busy.at(-1).slice(0, 300)}` : ""));
   ' "$idle_lib" "$1"
 }
@@ -95,7 +95,8 @@ rm -f "$events"; sleep 10   # events quiet before the turn starts
 turn "$tmp/old-heavy-job.sh" ranA & tA=$!
 sleep 2
 outA=$(waiter before); echo "$outA"
-[[ $outA == *"idle=false"* && $outA == *"sawInhibitorSleep5=true"* && $outA == *"sawEvents=true"* ]] && ok "waiter reports busy (inhibitor sleep 5 + events) while the old job waits" || bad "expected busy before the fix"
+# The inhibitor's own sleep holds the gate too, but runners since 1.68.25 do not print it.
+[[ $outA == *"idle=false"* && $outA == *"sawEvents=true"* ]] && ok "waiter reports busy (a working turn) while the old job waits" || bad "expected busy before the fix"
 [[ ! -e $tmp/ranA ]] && ok "old job did not start its command under the armed release" || bad "old job ran under the release"
 wait "$tA" || true
 echo "  old job exit $(cat "$tmp/ranA.exit") (gave up at its --wait-seconds 40)"

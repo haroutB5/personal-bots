@@ -121,7 +121,7 @@ line_release() {
         const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
         const b = (r.blockers || []).find(x => !x.ignored);
         if (b) {
-          const name = (b.cmd || b.reason || "unknown").split(" ")[0].split("/").pop().replace(/[\x00-\x1f\x7f]/g, "?");
+          const name = (b.cmd ? b.cmd.split(" ")[0].split("/").pop() : b.label || b.reason || "unknown").replace(/[\x00-\x1f\x7f]/g, "?");
           process.stdout.write(`${name}${b.pid ? ` pid ${b.pid}` : ""}${b.ageSec != null ? `, ${b.ageSec}s` : ""}`);
         }
       } catch {}

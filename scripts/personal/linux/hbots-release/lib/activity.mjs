@@ -14,9 +14,55 @@ const TRAILING_EVENTS_MS = 10_000;
 const untrusted = (why) => ({ state: "untrusted", why });
 const timeOf = (value) => (typeof value === "string" ? Date.parse(value) : Number.NaN);
 
+const BUSY_KINDS = new Set(["turn", "background", "subagent", "server"]);
+const words = (value, max) => {
+  if (typeof value !== "string") return null;
+  const flat = value.replace(/[\s\p{Cc}]+/gu, " ").trim();
+  return flat === "" ? null : flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+const clock = (value) => {
+  const at = timeOf(value);
+  if (Number.isNaN(at)) return null;
+  const date = new Date(at);
+  const two = (n) => String(n).padStart(2, "0");
+  return `${two(date.getHours())}:${two(date.getMinutes())}`;
+};
+
 /**
- * Pure. text: the file, or null when it is missing. Returns { state, why?, idleMs? }:
- *   busy       a restart would cut something off
+ * Who keeps the server busy, as { label, text } to print: from servers since 1.68.25, else empty.
+ * Text only. Whether the server is busy is `busy` alone, whatever stands here.
+ */
+export function namesOfBusy(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 5).flatMap((entry) => {
+    if (typeof entry !== "object" || entry === null || !BUSY_KINDS.has(entry.kind)) return [];
+    const bot = words(entry.bot, 40);
+    const title = words(entry.title, 80);
+    const id = words(entry.threadId, 80);
+    const task = words(entry.task, 80);
+    const since = clock(entry.since);
+    const who = bot ?? "a chat without a bot";
+    const doing = {
+      turn: "is in a turn",
+      background: "waits for a background task",
+      subagent: "has a subagent running",
+      server: "has server work due",
+    }[entry.kind];
+    const chat = [title === null ? null : `"${title}"`, id].filter((part) => part !== null);
+    return [
+      {
+        label: `${who} ${doing}`,
+        text:
+          `${who} ${doing}${task === null ? "" : ` "${task}"`}${since === null ? "" : ` since ${since}`}` +
+          (chat.length === 0 ? "" : ` (chat ${chat.join(" ")})`),
+      },
+    ];
+  });
+}
+
+/**
+ * Pure. text: the file, or null when it is missing. Returns { state, why?, idleMs?, names? }:
+ *   busy       a restart would cut something off; names says what, when the server told
  *   idle       nothing to cut off since idleMs
  *   waiting    a turn waits for a person: judged by the outside check
  *   untrusted  missing, old or wrong: judged by the outside check
@@ -37,7 +83,10 @@ export function judgeActivity(text, { serverPid, now, eventsAgeMs, maxAgeMs }) {
   if (age < -FUTURE_SLACK_MS) return untrusted("time is in the future");
   if (typeof report.busy !== "boolean" || typeof report.waiting !== "boolean")
     return untrusted("incomplete");
-  if (report.busy) return { state: "busy" };
+  if (report.busy) {
+    const names = namesOfBusy(report.busyWith);
+    return names.length === 0 ? { state: "busy" } : { state: "busy", names };
+  }
   if (report.waiting) return { state: "waiting" };
   const idleSince = timeOf(report.idleSince);
   if (Number.isNaN(idleSince) || idleSince > timeOf(report.at)) return untrusted("incomplete");

@@ -134,6 +134,94 @@ describe("ServerActivityReport", () => {
     }).pipe(Effect.provide(layerFixture)),
   );
 
+  it.effect(
+    "names the bot, the chat and the work, and keeps the report readable without names",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const report = yield* ServerActivityReport.makeServerActivityReporter;
+        const insertThread = (
+          thread: string,
+          title: string,
+          deletedAt: string | null = null,
+        ) => sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, deleted_at, payload_json
+        ) VALUES (${thread}, 'project', ${title}, 'claudeAgent', 'full-access', 'default', ${at}, ${at},
+          ${deletedAt}, '{}')
+      `;
+        yield* insertThread("chat-1", "hbots  release\n");
+        yield* insertThread("chat-gone", "Deleted", at);
+        yield* sql`
+        INSERT INTO personal_bots (
+          bot_id, name, description, instructions, avatar_shape, avatar_color,
+          model_selection_json, enabled, sort_order, created_at, updated_at
+        ) VALUES ('bot-1', 'Fable', '', '', 'blob', '#1A73E8', '{}', 1, 0, ${at}, ${at})
+      `;
+        yield* sql`
+        INSERT INTO personal_bot_threads (thread_id, bot_id, created_at)
+        VALUES ('chat-1', 'bot-1', ${at})
+      `;
+        yield* insertRun("turn", "chat-1", "running");
+        yield* insertRun("asks", "chat-2", "waiting");
+        const pending = (thread: string, tasks: ReadonlyArray<Record<string, unknown>>) => sql`
+        INSERT INTO orchestration_v2_projection_provider_threads (
+          provider_thread_id, thread_id, provider, driver, status, updated_at, payload_json
+        ) VALUES (${`native-${thread}`}, ${thread}, 'claudeAgent', 'claudeAgent', 'idle', ${at},
+          ${JSON.stringify({ pendingBackgroundTasks: tasks })})
+      `;
+        yield* pending("chat-1", [
+          { kind: "command", taskId: "dev", description: "dev server nobody waits for" },
+          {
+            kind: "command",
+            taskId: "wait",
+            awaited: true,
+            description: "Wait for the release",
+            command: "sleep 60",
+            nativeItemId: "toolu_1",
+          },
+          // Nobody described it, so its description is the command itself.
+          {
+            kind: "command",
+            taskId: "undescribed",
+            awaited: true,
+            description: "curl -H 'Authorization: Bearer abc' https://example.com",
+            command: "curl -H 'Authorization: Bearer abc' https://example.com",
+          },
+        ]);
+        yield* pending("chat-gone", [{ kind: "command", taskId: "x", awaited: true }]);
+        yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json
+        ) VALUES ('turn-item:provider:claudeAgent:native-item:toolu_1', 'chat-1', 1,
+          'command_execution', 'running', ${at}, '{"startedAt":"2026-08-31T23:00:00.000Z"}')
+      `;
+        yield* report;
+        const chat = { threadId: "chat-1", bot: "Fable", title: "hbots release" };
+        const written = yield* readFile;
+        expect(written["schema"]).toBe(1);
+        expect(written["busy"]).toBe(true);
+        expect(written["busyWith"]).toEqual([
+          { kind: "turn", ...chat, since: at, task: null },
+          {
+            kind: "background",
+            ...chat,
+            since: "2026-08-31T23:00:00.000Z",
+            task: "Wait for the release",
+          },
+          { kind: "background", ...chat, since: null, task: null },
+        ]);
+
+        // A names query that fails changes nothing about the answer.
+        yield* sql`DROP TABLE personal_bot_threads`;
+        yield* report;
+        const unnamed = yield* readFile;
+        expect(unnamed["busy"]).toBe(true);
+        expect("busyWith" in unnamed).toBe(false);
+      }).pipe(Effect.provide(layerFixture)),
+  );
+
   it.effect("writes who it is, when it looked and since when it is idle", () =>
     Effect.gen(function* () {
       const report = yield* ServerActivityReport.makeServerActivityReporter;

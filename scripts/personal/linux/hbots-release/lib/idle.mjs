@@ -78,10 +78,31 @@ export function dueWaitingAlerts(elapsedMs, alerted, minutes = [20, 60]) {
   return minutes.filter((minute) => elapsedMs >= minute * 60_000 && !alerted.has(minute));
 }
 
+/**
+ * The server's own "Agents are working" sleep inhibitor (apps/server/src/background/KeepAwake.ts):
+ * systemd-inhibit, its shell and that shell's `sleep 5`. It runs while a bot works and for a minute
+ * after, so it holds the gate like any tool, but naming it tells nobody who is working.
+ */
+export function isSleepInhibitor(proc, parent, serverPid) {
+  const shell = (cmd) =>
+    /^(?:\S*\/)?sh -c (?:echo && )?while kill -0 "\$0" 2>\/dev\/null; do sleep 5; done (\d+)$/.exec(
+      (cmd ?? "").trim(),
+    )?.[1] === String(serverPid);
+  return (
+    /^(?:\S*\/)?systemd-inhibit --what=sleep --who=T3 Code --why=Agents are working /.test(
+      proc.cmdline,
+    ) ||
+    shell(proc.cmdline) ||
+    (/^(?:\S*\/)?sleep 5$/.test(proc.cmdline.trim()) && shell(parent?.cmdline))
+  );
+}
+export const INHIBITOR_ONLY = "the server still keeps the machine awake: a bot worked a moment ago";
+
 /** The short line for a notification and the full blocker list for the log and the chat notice. */
 export function waitingSummary(blockers, busyReason = null) {
   const active = blockers.filter((p) => !p.ignored);
-  const name = (p) => (p.cmd || p.reason || "unknown").split(" ")[0].split("/").pop() ?? "unknown";
+  const name = (p) =>
+    p.cmd ? p.cmd.split(" ")[0].split("/").pop() || "unknown" : p.label || p.reason || "unknown";
   const detail = (p, label) =>
     `${label}${p.pid ? ` pid ${p.pid}` : ""}${p.ageSec != null ? `, ${p.ageSec}s` : ""}`;
   const full = (
@@ -269,6 +290,7 @@ export function takeLook(cfg, prev, { ignoreLock = false, orphanSince = new Map(
       cmd: proc.cmdline.slice(0, 80),
       orphan,
       ignored,
+      ...(isSleepInhibitor(proc, now.get(proc.ppid), serverPid) ? { inhibitor: true } : {}),
     });
   }
   const events = newestEventLog(
@@ -302,20 +324,58 @@ export function busyReasons(look, cfg) {
   const reasons = [];
   if (look.heavy?.held) reasons.push(`heavy-lock(${look.heavy.holder ?? "held"})`);
   const blocking = look.toolProcs.filter((p) => !p.ignored);
-  if (blocking.length)
+  const tools = blocking.filter((p) => !p.inhibitor);
+  if (tools.length)
     reasons.push(
-      `tools=${blocking.length}(${blocking.map((p) => `pid=${p.pid} cmd=${JSON.stringify(p.cmd)} age=${p.ageSec}s reason=${p.orphan ? "orphan-tool" : "tool-process"}`).join(", ")})`,
+      `tools=${tools.length}(${tools.map((p) => `pid=${p.pid} cmd=${JSON.stringify(p.cmd)} age=${p.ageSec}s reason=${p.orphan ? "orphan-tool" : "tool-process"}`).join(", ")})`,
     );
   if (look.cpu > cfg.cpuBudgetS) reasons.push(`cpu=${look.cpu}s`);
   const report = look.activity?.state;
-  if (report === "busy") reasons.push("server=busy(its own report)");
+  if (report === "busy") {
+    const names = (look.activity.names ?? []).map((entry) => entry.text).join("; ");
+    reasons.push(`server=busy(${names || "its own report"})`);
+  }
   // The server knows when its last turn ended, so its idle time replaces the guess from the logs.
   if (report === "idle") {
     if (look.activity.idleMs < cfg.reportQuietMs)
       reasons.push(`server=idle for only ${Math.round(look.activity.idleMs / 1000)}s`);
   } else if (look.eventsAgeMs < cfg.eventsQuietMs)
     reasons.push(`events=${Math.round(look.eventsAgeMs / 1000)}s(${look.eventsName ?? "?"})`);
+  // Left out above because it names nobody, but alone it still holds the gate.
+  if (reasons.length === 0 && blocking.length > 0) reasons.push(`awake(${INHIBITOR_ONLY})`);
   return reasons;
+}
+
+/** Pure: the same look as entries for the notice, the result file and the desk panel. */
+export function lookBlockers(look, reasons) {
+  const has = (prefix) => reasons.some((reason) => reason.startsWith(prefix));
+  const told = (reason, extra = {}) => ({
+    pid: null,
+    cmd: null,
+    ageSec: null,
+    reason,
+    ignored: false,
+    ...extra,
+  });
+  const blockers = [];
+  if (has("server=")) {
+    const names = look.activity.names ?? [];
+    if (look.activity.state !== "busy") blockers.push(told("the server went idle a moment ago"));
+    else if (names.length === 0) blockers.push(told("the server says a bot is working"));
+    else for (const { label, text } of names) blockers.push(told(text, { label }));
+  }
+  for (const p of look.toolProcs) {
+    if (p.inhibitor && !p.ignored) continue;
+    blockers.push({ ...p, reason: p.orphan ? "orphan tool process" : "tool process" });
+  }
+  if (has("events="))
+    blockers.push(
+      told("events log", { cmd: look.eventsName, ageSec: Math.round(look.eventsAgeMs / 1000) }),
+    );
+  if (has("cpu=")) blockers.push(told(`CPU ${look.cpu}s`));
+  if (look.heavy.held) blockers.push(told("heavy lock", { cmd: look.heavy.holder }));
+  if (has("awake(")) blockers.push(told(INHIBITOR_ONLY));
+  return blockers;
 }
 
 /**
@@ -346,45 +406,7 @@ export async function waitForIdle(
     // The first outside look after a report look had only a short window, so it does not count.
     const counts = sameWay || now.mode === "report";
     quiet = reasons.length ? 0 : counts ? quiet + 1 : quiet;
-    const blockers = look.toolProcs.map((p) => ({
-      ...p,
-      reason: p.orphan ? "orphan tool process" : "tool process",
-    }));
-    if (reasons.some((reason) => reason.startsWith("server=")))
-      blockers.push({
-        pid: null,
-        cmd: null,
-        ageSec: null,
-        reason:
-          look.activity.state === "busy"
-            ? "the server says a bot is working"
-            : "the server went idle a moment ago",
-        ignored: false,
-      });
-    if (reasons.some((reason) => reason.startsWith("events=")))
-      blockers.push({
-        pid: null,
-        cmd: look.eventsName,
-        ageSec: Math.round(look.eventsAgeMs / 1000),
-        reason: "events log",
-        ignored: false,
-      });
-    if (reasons.some((reason) => reason.startsWith("cpu=")))
-      blockers.push({
-        pid: null,
-        cmd: null,
-        ageSec: null,
-        reason: `CPU ${look.cpu}s`,
-        ignored: false,
-      });
-    if (look.heavy.held)
-      blockers.push({
-        pid: null,
-        cmd: look.heavy.holder,
-        ageSec: null,
-        reason: "heavy lock",
-        ignored: false,
-      });
+    const blockers = lookBlockers(look, reasons);
     const entry = {
       at: look.at,
       quiet,

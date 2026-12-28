@@ -4,7 +4,13 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { ACTIVITY_FILE, judgeActivity, pace } from "../lib/activity.mjs";
-import { busyReasons } from "../lib/idle.mjs";
+import {
+  busyReasons,
+  INHIBITOR_ONLY,
+  isSleepInhibitor,
+  lookBlockers,
+  waitingSummary,
+} from "../lib/idle.mjs";
 import { sleep } from "./env.mjs";
 import { finished, prepared } from "./prepare.mjs";
 
@@ -41,6 +47,112 @@ NodeTest.test("only a fresh, whole report of the running server counts as idle",
     NodeAssert.equal(verdict.state, "untrusted", name);
     NodeAssert.match(verdict.why, why, name);
   }
+});
+
+const since = new Date(2026, 11, 28, 10, 59).toISOString();
+const named = {
+  kind: "background",
+  threadId: "chat-1",
+  bot: "Fable",
+  title: "hbots release",
+  since,
+  task: "wait for the release",
+};
+const NAMED_TEXT =
+  'Fable waits for a background task "wait for the release" since 10:59 (chat "hbots release" chat-1)';
+const cfg = { cpuBudgetS: 0.3, eventsQuietMs: 90_000, reportQuietMs: 15_000 };
+const lookOf = (activity, toolProcs = []) => ({
+  toolProcs,
+  cpu: 0,
+  eventsAgeMs: 200_000,
+  eventsName: "events.a.log",
+  heavy: { held: false },
+  activity,
+});
+const inhibitor = {
+  pid: 7,
+  cmd: "sleep 5",
+  ageSec: 3,
+  orphan: false,
+  ignored: false,
+  inhibitor: true,
+};
+const build = { pid: 8, cmd: "node build.mjs", ageSec: 90, orphan: false, ignored: false };
+
+NodeTest.test("the waiting notice names the bot, the chat and what it does", () => {
+  const activity = judge({ ...good, busy: true, idleSince: null, busyWith: [named] });
+  const look = lookOf(activity, [inhibitor]);
+  const reasons = busyReasons(look, cfg);
+  NodeAssert.deepEqual(reasons, [`server=busy(${NAMED_TEXT})`]);
+  const { short, full } = waitingSummary(lookBlockers(look, reasons), reasons.join(" "));
+  NodeAssert.equal(full, NAMED_TEXT);
+  NodeAssert.equal(short, "1 blocker, e.g. Fable waits for a background task");
+  const kinds = ["turn", "subagent", "server"].map(
+    (kind) =>
+      judge({ ...good, busy: true, busyWith: [{ ...named, kind, bot: null, task: null }] }).names[0]
+        .text,
+  );
+  NodeAssert.deepEqual(kinds, [
+    'a chat without a bot is in a turn since 10:59 (chat "hbots release" chat-1)',
+    'a chat without a bot has a subagent running since 10:59 (chat "hbots release" chat-1)',
+    'a chat without a bot has server work due since 10:59 (chat "hbots release" chat-1)',
+  ]);
+});
+
+NodeTest.test("a report of an older server, or with broken names, is judged as before", () => {
+  const plain = { state: "busy" };
+  NodeAssert.deepEqual(judge({ ...good, busy: true, idleSince: null }), plain);
+  for (const busyWith of [null, "Fable", {}, [], [null, 3, "x"], [{ ...named, kind: "other" }]])
+    NodeAssert.deepEqual(judge({ ...good, busy: true, idleSince: null, busyWith }), plain);
+  // Names never make an idle server busy, and never a busy one idle.
+  NodeAssert.deepEqual(judge({ ...good, busyWith: [named] }), { state: "idle", idleMs: 60_000 });
+  const look = lookOf(plain, [inhibitor]);
+  NodeAssert.deepEqual(busyReasons(look, cfg), ["server=busy(its own report)"]);
+  NodeAssert.equal(
+    waitingSummary(lookBlockers(look, busyReasons(look, cfg))).full,
+    "the server says a bot is working",
+  );
+  const long = judge({
+    ...good,
+    busy: true,
+    busyWith: Array.from({ length: 9 }, () => ({ ...named, task: "a\nb\u0007".repeat(200) })),
+  }).names;
+  NodeAssert.equal(long.length, 5);
+  NodeAssert.ok(long[0].text.length < 400 && !/[\n\u0007]/.test(long[0].text));
+});
+
+NodeTest.test("the sleep inhibitor is not named, but alone it still holds the gate", () => {
+  const idle = { state: "idle", idleMs: 60_000 };
+  const alone = lookOf(idle, [inhibitor]);
+  NodeAssert.deepEqual(busyReasons(alone, cfg), [`awake(${INHIBITOR_ONLY})`]);
+  NodeAssert.equal(
+    waitingSummary(lookBlockers(alone, busyReasons(alone, cfg))).full,
+    INHIBITOR_ONLY,
+  );
+  const both = lookOf(idle, [inhibitor, build]);
+  NodeAssert.match(busyReasons(both, cfg)[0], /^tools=1\(pid=8 /);
+  NodeAssert.deepEqual(
+    lookBlockers(both, busyReasons(both, cfg)).map((entry) => entry.pid),
+    [8],
+  );
+  NodeAssert.deepEqual(busyReasons(lookOf(idle), cfg), []);
+});
+
+NodeTest.test("only the server's own inhibitor counts as one", () => {
+  const script = 'echo && while kill -0 "$0" 2>/dev/null; do sleep 5; done';
+  const shell = { cmdline: `sh -c ${script} 42` };
+  const is = (cmdline, parent) => isSleepInhibitor({ cmdline }, parent, 42);
+  NodeAssert.ok(
+    is(
+      `systemd-inhibit --what=sleep --who=T3 Code --why=Agents are working --mode=block sh -c ${script} 42`,
+    ),
+  );
+  NodeAssert.ok(is(shell.cmdline));
+  NodeAssert.ok(is("sleep 5", shell));
+  NodeAssert.ok(!is("sleep 5", { cmdline: "bash wait.sh" }));
+  NodeAssert.ok(!is("sleep 5", undefined));
+  NodeAssert.ok(!is("sleep 6", shell));
+  NodeAssert.ok(!is(`sh -c ${script} 43`));
 });
 
 NodeTest.test("a wrong idle report loses against newer provider lines", () => {
