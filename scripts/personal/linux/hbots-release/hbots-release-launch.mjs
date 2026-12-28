@@ -144,6 +144,11 @@ async function main() {
   let status = "";
   while (Date.now() < deadline) {
     await sleep(1000);
+    // Before the result is read: a runner that writes its last status and exits in between would
+    // otherwise count as gone with the status it had before.
+    const gone = pid
+      ? !NodeFS.existsSync(`/proc/${pid}`)
+      : unitState(`${unit}.service`).active === "inactive";
     let j = null;
     try {
       if (NodeFS.statSync(names.result).mtimeMs >= launchedAt - 1000) j = readJson(names.result);
@@ -169,8 +174,8 @@ async function main() {
         }
       }
     }
-    if (unitState(`${unit}.service`).active === "inactive" && !pid) break;
-    if (!NodeFS.existsSync(`/proc/${pid}`)) {
+    if (gone && !pid) break;
+    if (gone) {
       console.log(`REFUSED runner pid ${pid} exited; last status '${status}'. See ${names.log}.`);
       return 1;
     }
