@@ -2,7 +2,7 @@
 
 Branch `release/hbots-16823` from `9b7b3e9b908` (`fix/hbots-midturn-reply`, which sits on 1.68.22 and holds `fix/hbots-test-fixes`). Merge commit `a83fd1eae72`. Prepared by Opuser on 28 Dec 2026 with `hbots ship`. **Staged, not released: Harout has not approved the ship yet.**
 
-- Release `6882833e3226`, rollback `5fcfd0c4df6b` (live 1.68.22).
+- Release `80f6f7449571`, rollback `5fcfd0c4df6b` (live 1.68.22).
 - Schema migration 264 -> 266: two indexes rebuilt with one more column, one new table. No row changes.
 - Track: full (new APK).
 
@@ -51,17 +51,17 @@ Branch `release/hbots-16823` from `9b7b3e9b908` (`fix/hbots-midturn-reply`, whic
 - Bots: app rules 8,647 bytes and 89 tools, both unchanged. Tool list 71,394 -> 71,393 bytes.
 - Coding chats: Claude 6,968 -> 6,965, Codex 8,759 -> 8,756, tool list 67,097 -> 67,231 bytes.
 
-## Checks on `6882833e3226`
+## Checks on `80f6f7449571`
 
 - All release gates pass: server 9,795 tests (770 files run, 768 planned, none missing), web 3,066, client packages 5,660, phone 2,541, end-to-end journeys 12 of 12, plus typechecks, Kotlin, parity, release tools and the arm64 build.
 - Database rehearsal 264 -> 266 and back; restart in the middle of a turn and way back 35 of 35; shared browser; new chats reach the phone; phone flows 19 of 19 on Android 17.
 - The mid-turn answer on the merged build: on screen 0.9 s after the message while the bot still works, still there after reopening the app, there once when the turn ends. Away: one alert for it and one for the final reply.
 - By hand: `src/auth` with the migration list 155 passed, `backgroundActivityReporter` 12 passed.
 
-## Needs an OK before it can be sealed
+## The release tool change
 
-- `fix/hbots-test-fixes` adds `src/auth` to the server gate, and the gates ran with it. The **installed** release tool still has the old folder list, so `prepare` refuses the evidence ("gate server-tests args differ from the recomputed plan"). That is the only complaint; the new list accepts the evidence in full.
-- Way out: install the three runner files of this branch first, as was done with an OK for 1.68.12. `qa/hbots-16823/to-ready.sh` does that with a backup and goes to READY; nothing is tested again. Undo: `release-install.mjs --undo`.
+- `fix/hbots-test-fixes` adds `src/auth` to the server gate, so the three runner files of this branch were installed first, with Harout's OK of 28 Dec 2026. Backup `release-install-backups/2026-12-28T08-38-41-477Z`, undo with `release-install.mjs --undo`.
+- The mid-turn and by-hand checks above ran on `6882833e3226`: the same app code. Only a release-tool test and notes came after it.
 
 ## Not proven
 
@@ -71,7 +71,7 @@ Branch `release/hbots-16823` from `9b7b3e9b908` (`fix/hbots-midturn-reply`, whic
 
 ## Gate evidence
 
-<!-- gate-evidence:begin sha=6882833e322608c38b66bbf6123593c48db89bf1 release=6882833e3226 json-sha256=9d9d39e3a013fc3bfa7c0cd601c5d943684658c3e54f9d4171b06f9a08ce855f result=PASS -->
+<!-- gate-evidence:begin sha=80f6f744957181e10ab2187895c9846feda476f6 release=80f6f7449571 json-sha256=5216d2c23a0be463a39f9ec0fc3a13a512565969d258de0b5753973402d32294 result=PASS -->
 
 - server-tests: PASS, exit 0
 - server-tsc: PASS, exit 0
@@ -170,19 +170,19 @@ Branch `release/hbots-16823` from `9b7b3e9b908` (`fix/hbots-midturn-reply`, whic
 <!-- gate-timing:begin -->
 
 ```
-gate timing: 900 s wall, 1949 s if serial; budget 5 of 12 cores, server lanes 7; min MemAvailable 6593 MB, swap growth 164 MB, peak load 21.9
-  pre-gate             checks   start    0 s     25 s  11 jobs PASS  |##
-  server-tests         whole    start   41 s    472 s   8 jobs PASS  |   ###############################
-  server-tsc           whole    start  897 s      2 s   1 job  PASS  |                                                            #
-  web-tests            whole    start  641 s    151 s   1 job  PASS  |                                           ##########
-  web-tsc              whole    start  346 s      4 s   1 job  PASS  |                       #
-  e2e                  whole    start  791 s    106 s   1 job  PASS  |                                                     #######
-  personal-client      whole    start   28 s    613 s   3 jobs PASS  |  #########################################
-  hbots-mobile         whole    start   28 s    458 s   3 jobs PASS  |  ###############################
-  hbots-mobile-kotlin  whole    start  366 s     31 s   1 job  PASS  |                        ##
-  parity               whole    start  350 s      1 s   1 job  PASS  |                       #
-  release-tools        whole    start   63 s     87 s   1 job  PASS  |    ######
-  arm64 build (bg)     android  start  486 s    264 s   1 job  PASS  |                                ##################
+gate timing: 1293 s wall, 2926 s if serial; budget 5 of 12 cores, server lanes 7; min MemAvailable 5067 MB, swap growth 1093 MB, peak load 29.6
+  pre-gate             checks   start    0 s     31 s  11 jobs PASS  |#
+  server-tests         whole    start   45 s    507 s   8 jobs PASS  |  ########################
+  server-tsc           whole    start 1290 s      4 s   1 job  PASS  |                                                            #
+  web-tests            whole    start 1021 s    154 s   1 job  PASS  |                                               #######
+  web-tsc              whole    start  445 s      4 s   1 job  PASS  |                     #
+  e2e                  whole    start 1175 s    115 s   1 job  PASS  |                                                       #####
+  personal-client      whole    start   31 s    990 s   3 jobs PASS  | ##############################################
+  hbots-mobile         whole    start   31 s    775 s   3 jobs PASS  | ####################################
+  hbots-mobile-kotlin  whole    start  443 s    242 s   1 job  PASS  |                     ###########
+  parity               whole    start  448 s      1 s   1 job  PASS  |                     #
+  release-tools        whole    start   66 s    104 s   1 job  PASS  |   #####
+  arm64 build (bg)     android  start  806 s    306 s   1 job  PASS  |                                     ##############
 ```
 
 <!-- gate-timing:end -->
