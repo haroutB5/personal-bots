@@ -1599,6 +1599,13 @@ const ChatRow = memo(function ChatRow({ inputs, shared }: RowViewProps) {
 
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
 
+/**
+ * Rows that arrive or grow below the reader (the list is inverted: before the visible rows) move
+ * the scroll offset with them, in the same frame. Only while scrolled up: at the newest message
+ * the list has to follow a new one.
+ */
+const HOLD_READING_POSITION = { minIndexForVisible: 0 };
+
 export function MessageList({
   threadId,
   native,
@@ -1931,6 +1938,7 @@ export function MessageList({
         maxToRenderPerBatch={16}
         windowSize={offscreenWindow}
         removeClippedSubviews
+        maintainVisibleContentPosition={jumpShown ? HOLD_READING_POSITION : null}
         onScrollToIndexFailed={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })}
         {...highRefresh}
         ListFooterComponent={<HistoryEdge history={history} onRetry={onLoadEarlier} />}

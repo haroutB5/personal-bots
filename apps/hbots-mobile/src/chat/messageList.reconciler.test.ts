@@ -950,6 +950,24 @@ describe("MessageList older history (1.67.90)", () => {
     expect(onLoadEarlier).toHaveBeenCalledTimes(2);
   });
 
+  it("H10 holds the reading position while scrolled up, and follows new messages at the newest", () => {
+    vi.useFakeTimers();
+    try {
+      mount(props({ threadId: "t1", items: chat(30), history: more() }));
+      const held = () => list().props.maintainVisibleContentPosition ?? null;
+      const settle = () => act(() => vi.advanceTimersByTime(1000));
+      expect(held()).toBeNull();
+      scrollTo(900);
+      settle();
+      expect(held()).toEqual({ minIndexForVisible: 0 });
+      scrollTo(0);
+      settle();
+      expect(held()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("H9 a short chat that fits on screen asks once on open", () => {
     const onLoadEarlier = vi.fn();
     mount(
