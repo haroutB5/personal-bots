@@ -30,7 +30,9 @@ const installScope=(repo)=>{
  for(const file of fs.readdirSync(source).filter(f=>f.endsWith('.mjs')))fs.copyFileSync(path.join(source,file),path.join(lib,file));
 };
 const lockBase=()=>path.join(fs.mkdtempSync(path.join(os.tmpdir(),'hbots-heavy-')),'gate');
-const jobEnv=(base,extra={})=>({...process.env,HEAVY_JOB_BASE:base,HEAVY_JOB_MEMORY_HIGH:'off',...extra});
+// The scheduler holds jobs back while the real PC is short of memory or its swap grows. Fixture gates are tiny, and
+// a test about start order must not depend on what else the PC runs.
+const jobEnv=(base,extra={})=>({...process.env,HEAVY_JOB_BASE:base,HEAVY_JOB_MEMORY_HIGH:'off',GATE_MEM_RESERVE_MB:'0',GATE_SWAP_BACKOFF_MB:'1000000',...extra});
 // The gates every plan covers besides the five required ones; each only has to exit 0.
 // They sit before e2e so the tests that read the last gate still read e2e.
 const withExtra=(defs,commandOf=()=>'true')=>[...defs.filter(d=>d.id!=='e2e'),...['personal-client','hbots-mobile','hbots-mobile-kotlin','parity','release-tools'].map(id=>({id,kind:'node',cwd:'.',commands:[commandOf(id)]})),...defs.filter(d=>d.id==='e2e')];
