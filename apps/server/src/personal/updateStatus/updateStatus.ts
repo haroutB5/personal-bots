@@ -52,7 +52,10 @@ const LIVE_DATA_ROOT_NAMES = new Set(["dev", "prod"]);
  * beside it), and `run\` inside the root itself for a throwaway test server,
  * whose whole root is its own home.
  */
-export function personalRunDir(baseDir: string, path: Path.Path): string {
+export function personalRunDir(
+  baseDir: string,
+  path: Pick<Path.Path, "basename" | "dirname" | "join">,
+): string {
   return LIVE_DATA_ROOT_NAMES.has(path.basename(baseDir).toLowerCase())
     ? path.join(path.dirname(baseDir), "run")
     : path.join(baseDir, "run");

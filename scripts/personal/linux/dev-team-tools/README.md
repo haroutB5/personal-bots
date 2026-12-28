@@ -19,7 +19,10 @@ Pass `scripts/personal/node/gates-linux.scoped.json` as `--gates-json` to the ne
 `build.sh` calls the chosen repo's `node scripts/personal/node/hbots.mjs build
 --copy-externals` under the lock. It never activates. `heavy-job.sh` accepts an
 argument vector after `--`; use `bash -o pipefail -c '...'` for shell syntax.
-`--wait-seconds` defaults to 10800; timeout exits 75. All checkouts share the
+`--wait-seconds` defaults to 10800; timeout exits 75. A job from a bot's turn also
+exits 75, at once, while an hbots release is armed. The chat is then noted in
+`run/release-waiters/` and the server wakes it when the release is over, however it
+ended, so a bot never waits for a release itself. All checkouts share the
 gate `/home/harout/.personal-bots/run/omarchy-heavy.lock` on this single-user
 laptop. A normal job takes that gate SHARED plus one of four EXCLUSIVE slot files
 (`omarchy-heavy-1.lock` to `-4.lock`; at most three hold an Android job), so

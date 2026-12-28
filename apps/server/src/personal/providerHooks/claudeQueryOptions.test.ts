@@ -16,6 +16,7 @@ const MODEL_CATALOG: ClaudeModelCatalog = {
 };
 
 const SWITCHES = [
+  "T3CODE_PERSONAL_SCHEDULERS",
   "PERSONAL_READ_LARGE_GUARD",
   "PERSONAL_EXPLORE_MODEL",
   "PERSONAL_EXPLORE_EFFORT",
@@ -117,6 +118,21 @@ describe("personalClaudeQueryOptions", () => {
         ownModelAlias: "sonnet",
       });
     }
+  });
+
+  it("adds the release-wait hook for a bot that has a chat to wake, and for nobody else", () => {
+    const releaseWait = { baseDir: "/tmp/hbots-test-base", threadId: "chat-1" };
+    const matchers = (
+      extra: Partial<Parameters<typeof personalClaudeQueryOptions>[0]>,
+      env: Record<string, string> = {},
+    ) =>
+      withSwitches(env, () =>
+        personalClaudeQueryOptions({ ...input("claude-opus-5-5"), releaseWait, ...extra }),
+      ).hooks?.PreToolUse?.map((hook) => hook.matcher);
+    expect(matchers({})).toEqual(["Read", "Agent", "Bash|Monitor"]);
+    expect(matchers({ personalBot: false })).toBeUndefined();
+    // A copy with its schedulers off would never wake anybody, so it refuses nothing.
+    expect(matchers({}, { T3CODE_PERSONAL_SCHEDULERS: "off" })).toEqual(["Read", "Agent"]);
   });
 
   it("drops all of it with both helper settings off, and for a thread that is not a bot's", () => {

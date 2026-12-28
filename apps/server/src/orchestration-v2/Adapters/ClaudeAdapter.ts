@@ -17561,6 +17561,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   },
                   pluginDirs: yield* resolvePersonalBotPluginDirs(personalSession.personalBotId),
                   hasMcpSession: mcpSession !== undefined,
+                  releaseWait:
+                    adapterOptions.personalConfig === undefined
+                      ? undefined
+                      : {
+                          baseDir: adapterOptions.personalConfig.baseDir,
+                          threadId: turnInput.appThread.id,
+                        },
                 })
               : undefined;
           if (personalQueryOptions === undefined) {

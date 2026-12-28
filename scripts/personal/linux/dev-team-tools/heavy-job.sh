@@ -179,12 +179,43 @@ release_armed() {
 #     exits 75 at once and starts nothing; the bot ends its turn and runs it again after
 #     the release lands. Other callers (timers, scripts, a terminal) still wait.
 #     HEAVY_JOB_RELEASE_WAIT=fail|wait overrides the detection.
+# 0b. A refused bot must hear when it can go on, or it builds its own wait and holds the
+#     release up that way (1.68.24, 28 Dec 2026: an `until systemctl ...` loop, one hour).
+#     So its chat is noted in release-waiters/ beside the locks, and the hbots server wakes
+#     it when no release unit is active any more. The server says it does that with a
+#     `.server` file (pid and start time); without a live one (an older server) nothing is
+#     noted and the old text stays. Fields: releaseWaiters.ts in apps/server.
+#     Only the job label is written, never the command, which could carry a secret.
 in_agent_turn() {
   case ${HEAVY_JOB_RELEASE_WAIT:-auto} in
     fail) return 0;;
     wait) return 1;;
   esac
   grep -q '/app-t3code-agents\.slice/' /proc/$$/cgroup 2>/dev/null
+}
+waiters_dir=${base%/*}/release-waiters
+server_wakes_chats() {
+  local pid ticks stat rest
+  [[ -f $waiters_dir/.server && ! -L $waiters_dir && -O $waiters_dir ]] || return 1
+  read -r pid ticks < "$waiters_dir/.server" || return 1
+  [[ $pid =~ ^[0-9]+$ && $ticks =~ ^[0-9]+$ ]] || return 1
+  stat=$(cat "/proc/$pid/stat" 2>/dev/null) || return 1
+  read -ra rest <<< "${stat##*) }"
+  [[ ${rest[19]:-} == "$ticks" ]]
+}
+note_waiting_chat() {
+  local LC_ALL=C thread=${T3CODE_THREAD_ID:-} unit clean tmp
+  [[ $thread =~ ^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$ ]] || return 1
+  server_wakes_chats || return 1
+  unit=$(systemctl --user list-units --state=active --plain --no-legend "$release_units" 2>/dev/null | awk 'NR == 1 {print $1}')
+  unit=${unit//[^A-Za-z0-9_.@-]/}
+  clean=${label//[^A-Za-z0-9 ._:\/+-]/ }
+  tmp=$waiters_dir/.$thread.$$.tmp
+  {
+    printf '{"schema":1,"threadId":"%s","label":"%s","at":"%s","by":"heavy-job","unit":"%s"}\n' \
+      "$thread" "${clean:0:120}" "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$unit" > "$tmp"
+  } 2>/dev/null || return 1
+  mv -f -- "$tmp" "$waiters_dir/$thread.json" 2>/dev/null
 }
 release_check_at=-100
 # Called before the job holds anything and from every wait loop, so a job that is
@@ -195,6 +226,14 @@ wait_out_release() {
   release_check_at=$SECONDS
   release_armed || return 0
   if in_agent_turn; then
+    if note_waiting_chat; then
+      cat >&2 <<'EOF'
+heavy-job: an hbots release is armed and waiting for every bot turn to go quiet. Nothing was started.
+heavy-job: this chat is noted and is woken automatically when the release is live, rolled back or stopped. Run the same command again then. (For a delegated task, the chat that gave out the task is woken and continues it.)
+heavy-job: end your turn now, or carry on with work that needs no heavy job. Do not start a wait loop, a Monitor or a retry routine: any wait holds the release up.
+EOF
+      exit 75
+    fi
     cat >&2 <<'EOF'
 heavy-job: an hbots release is armed and waiting for every bot turn to go quiet. Nothing was started.
 heavy-job: waiting here would keep your turn busy and the release could never land (deadlock), so this job exits 75 instead.

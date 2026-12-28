@@ -33,6 +33,11 @@ import {
   claudeCatalogHasModel,
   type ClaudeModelCatalog,
 } from "../../provider/ClaudeModelCatalog.ts";
+import {
+  RELEASE_WAIT_HOOK_MATCHER,
+  releaseWaitHook,
+  type ReleaseWaitHookInput,
+} from "../releaseNotices/releaseWaitHook.ts";
 
 /**
  * Personal-bot sessions (`personalBot` on the start input) load no settings
@@ -155,6 +160,8 @@ export function personalClaudeQueryOptions(input: {
   readonly protectedPaths: BotProtectedPathsInput;
   readonly pluginDirs: ReadonlyArray<string>;
   readonly hasMcpSession: boolean;
+  /** The chat this session belongs to; absent, a wait on a release is not refused. */
+  readonly releaseWait?: ReleaseWaitHookInput | undefined;
 }): PersonalClaudeQueryOptions {
   const autoCompactWindow = claudeAutoCompactWindow({
     configured: input.configuredAutoCompactWindow,
@@ -176,11 +183,16 @@ export function personalClaudeQueryOptions(input: {
     slugs: input.modelCatalog.models.map((entry) => entry.model.slug),
   });
   const subagentHook = claudeSubagentHook(subagentDefaults);
+  const waitHook =
+    input.personalBot && input.releaseWait !== undefined
+      ? releaseWaitHook(input.releaseWait)
+      : undefined;
   const preToolUse = [
     ...(input.personalBot && largeFileReadGuardEnabled()
       ? [{ matcher: "Read", hooks: [PERSONAL_BOT_READ_GUARD_HOOK] }]
       : []),
     ...(subagentHook === undefined ? [] : [{ matcher: "Agent", hooks: [subagentHook] }]),
+    ...(waitHook === undefined ? [] : [{ matcher: RELEASE_WAIT_HOOK_MATCHER, hooks: [waitHook] }]),
   ];
   return {
     settings: {

@@ -24,6 +24,9 @@
  * title (else its most recently active open chat; a new chat only when the bot
  * has none open), and the archived chat keeps its place and its name
  * (`resolveDeliveryThread`). The log line says which chat took it.
+ *
+ * The same sweep wakes the chats that were refused a heavy job or a wait while
+ * the release was armed (releaseWakeups.ts).
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -55,6 +58,8 @@ import * as PersonalBotRepository from "../PersonalBotRepository.ts";
 import { personalSchedulersOff } from "../schedulersSwitch.ts";
 import * as PersonalBotService from "../PersonalBotService.ts";
 import { withStallJob } from "../../observability/stallJobs.ts";
+import { announceReleaseWaker } from "./releaseWaiters.ts";
+import { makeReleaseWakeups, type PostNotice } from "./releaseWakeups.ts";
 
 export const RELEASE_NOTICE_DIR = "release-notices";
 export const RELEASE_NOTICE_SWEEP_MS = 5_000;
@@ -249,6 +254,14 @@ const noticeContextFor = (provider: string): OrchestrationMessageContext => ({
 const noticeContext = noticeContextFor("Release");
 const syncNoticeContext = noticeContextFor("Upstream sync");
 
+/** The release is over for the chat that asked for it; "waiting" and the async checks are not that. */
+const FINAL_OUTCOMES: ReadonlySet<string> = new Set([
+  "live",
+  "rolled_back",
+  "rollback_failed",
+  "failed",
+]);
+
 /** File name without `.json`, reduced to what a message id may carry. */
 const noticeIdOf = (fileName: string) =>
   fileName
@@ -265,7 +278,7 @@ export class PersonalReleaseNotices extends Context.Service<
   {
     /** Sweeps the inbox at startup and every 5 seconds. Park-aware. */
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
-    /** One sweep: every notice in the inbox, oldest name first. */
+    /** One sweep: every notice in the inbox, oldest name first, then the chats a release held up. */
     readonly sweep: Effect.Effect<ReadonlyArray<ReleaseNoticeOutcome>>;
   }
 >()("t3/personal/releaseNotices/PersonalReleaseNoticeService/PersonalReleaseNotices") {}
@@ -279,6 +292,33 @@ export const make = Effect.gen(function* () {
   const botService = yield* PersonalBotService.PersonalBotService;
   const inbox = NodePath.join(config.baseDir, "personal", RELEASE_NOTICE_DIR);
   const lock = yield* Semaphore.make(1);
+  const wakeups = yield* makeReleaseWakeups;
+
+  /** Starts one turn with a notice; the chat is open (or new), so there is nothing to unarchive. */
+  const post = Effect.fn("PersonalReleaseNotices.post")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly id: string;
+    readonly text: string;
+    readonly context?: OrchestrationMessageContext;
+  }) {
+    const shell = yield* engine
+      .getThread(input.threadId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    const modelSelection = yield* botModelSelectionForThread(
+      bots,
+      input.threadId,
+      Option.getOrUndefined(shell)?.modelSelection,
+    );
+    yield* engine.send({
+      threadId: input.threadId,
+      messageId: MessageId.make(`${RELEASE_NOTICE_MESSAGE_ID_PREFIX}${input.id}`),
+      text: input.text,
+      attachments: [],
+      context: input.context ?? noticeContext,
+      mode: "start",
+      ...(modelSelection !== undefined ? { modelSelection } : {}),
+    });
+  });
 
   /** Moves a notice out of the inbox; null when it moved. */
   const moveTo = (fileName: string, folder: "posted" | "rejected") =>
@@ -371,24 +411,20 @@ export const make = Effect.gen(function* () {
           threadId,
         });
       }
-      const shell = yield* engine
-        .getThread(threadId)
-        .pipe(Effect.orElseSucceed(() => Option.none()));
-      const modelSelection = yield* botModelSelectionForThread(
-        bots,
+      // Work this chat was refused while the release was armed: one message says both.
+      const refused =
+        !isSyncNotice(notice) && FINAL_OUTCOMES.has(notice.outcome)
+          ? yield* wakeups.takeFor(threadId)
+          : null;
+      yield* post({
         threadId,
-        Option.getOrUndefined(shell)?.modelSelection,
-      );
-      // The chat is open (or new), so its turn start has nothing to unarchive.
-      yield* engine.send({
-        threadId,
-        messageId: MessageId.make(`${RELEASE_NOTICE_MESSAGE_ID_PREFIX}${noticeId}`),
-        text: isSyncNotice(notice) ? upstreamSyncNoticeText(notice) : releaseNoticeText(notice),
-        attachments: [],
+        id: noticeId,
+        text: isSyncNotice(notice)
+          ? upstreamSyncNoticeText(notice)
+          : [releaseNoticeText(notice), ...(refused?.lines ?? [])].join("\n"),
         context: isSyncNotice(notice) ? syncNoticeContext : noticeContext,
-        mode: "start",
-        ...(modelSelection !== undefined ? { modelSelection } : {}),
       });
+      if (refused !== null) yield* refused.settle;
       yield* Effect.logInfo("release notice posted", {
         file: fileName,
         threadId,
@@ -496,6 +532,7 @@ export const make = Effect.gen(function* () {
   const scheduledSweep: PersonalReleaseNotices["Service"]["sweep"] = lock.withPermit(
     Effect.gen(function* () {
       yield* queueWaitingAlerts;
+      const seen = yield* wakeups.look;
       const names = yield* Effect.promise(() =>
         NodeFSP.readdir(inbox, { withFileTypes: true }).then(
           (entries) =>
@@ -506,7 +543,10 @@ export const make = Effect.gen(function* () {
           () => [] as Array<string>,
         ),
       );
-      return yield* Effect.forEach(names, handle);
+      const outcomes = yield* Effect.forEach(names, handle);
+      const postWakeup: PostNotice = (input) => post({ ...input, id: `wait-${input.id}` });
+      const woken = yield* wakeups.finish(seen, postWakeup);
+      return [...outcomes, ...woken.map((threadId) => ({ status: "posted", threadId }) as const)];
     }),
   );
   const sweep: PersonalReleaseNotices["Service"]["sweep"] = schedulersOff
@@ -517,9 +557,17 @@ export const make = Effect.gen(function* () {
     schedulersOff
       ? Effect.void
       : forkParked(
-          sweep.pipe(
-            withStallJob("job:release-notice-sweep"),
-            Effect.repeat(Schedule.spaced(RELEASE_NOTICE_SWEEP_MS)),
+          Effect.tryPromise(() => announceReleaseWaker(config.baseDir)).pipe(
+            // Without the marker heavy-job.sh keeps its old text and promises no wake-up.
+            Effect.catchCause((cause) =>
+              Effect.logWarning("release wake-ups not announced", { cause }),
+            ),
+            Effect.andThen(
+              sweep.pipe(
+                withStallJob("job:release-notice-sweep"),
+                Effect.repeat(Schedule.spaced(RELEASE_NOTICE_SWEEP_MS)),
+              ),
+            ),
             Effect.asVoid,
           ),
         ).pipe(Effect.asVoid);

@@ -17,9 +17,11 @@ import {
 } from "@t3tools/contracts";
 
 import * as ServerConfig from "../../config.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { PersonalProviders } from "../engine/PersonalProviders.ts";
 import * as PersonalBotRepository from "../PersonalBotRepository.ts";
 import * as PersonalBotService from "../PersonalBotService.ts";
+import * as PersonalTaskRepository from "../tasks/PersonalTaskRepository.ts";
 import * as PersonalTaskChatArchive from "../PersonalTaskChatArchiveService.ts";
 import { withSchedulersEnv } from "../schedulersSwitch.testFixtures.ts";
 import {
@@ -49,6 +51,8 @@ const makeLayer = (harness: PersonalEngineHarness) =>
       }),
     ),
     Layer.provideMerge(PersonalBotRepository.layer),
+    Layer.provideMerge(PersonalTaskRepository.layer),
+    Layer.provideMerge(Layer.mock(ThreadManagementService.ThreadManagementService)({})),
     Layer.provideMerge(
       ServerConfig.layerTest(process.cwd(), { prefix: "t3-personal-release-notice-test-" }),
     ),
