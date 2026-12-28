@@ -10,7 +10,7 @@
  *   waking. heavy-job.sh promises a wake-up only while that process is alive,
  *   so an older server, which would never read the folder, is never relied on.
  *
- * heavy-job.sh writes the first kind too (scripts/personal/linux/dev-team-tools);
+ * heavy-job.sh writes the first kind too, from outside the server;
  * keep the fields in step. A file holds the chat id, a short job label and times.
  * Never a command line: it could carry a secret.
  */
