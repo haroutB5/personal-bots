@@ -11,9 +11,14 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { KeyboardScrollView } from "../platform/KeyboardScrollView";
+import { InlineSheetHost } from "../sheets/InlineSheetHost";
 import { ScreenHeader } from "../shell/ScreenHeader";
 import { tokens } from "../shell/tokens";
 
+/**
+ * Every inline sheet inside the page draws over it (InlineSheetHost), wherever its component sits:
+ * one drawn in the scrolling list was placed against the list's content, below the screen edge.
+ */
 export function SettingsPage({
   title,
   onBack,
@@ -31,13 +36,15 @@ export function SettingsPage({
   const insets = useSafeAreaInsets();
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
-      <ScreenHeader title={title} onBack={onBack} right={right} />
-      <KeyboardScrollView
-        contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 32 }]}
-      >
-        {children}
-      </KeyboardScrollView>
-      {sheet}
+      <InlineSheetHost>
+        <ScreenHeader title={title} onBack={onBack} right={right} />
+        <KeyboardScrollView
+          contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 32 }]}
+        >
+          {children}
+        </KeyboardScrollView>
+        {sheet}
+      </InlineSheetHost>
     </View>
   );
 }
