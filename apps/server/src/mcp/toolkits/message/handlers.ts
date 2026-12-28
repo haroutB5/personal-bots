@@ -17,7 +17,7 @@ const makeHandlers = Effect.gen(function* () {
 
   /**
    * hbots: a bot's chat shows messages, not tool items, so the text becomes one (sentMessages.ts).
-   * Only an answer to a message the owner sent into this turn does: models also reach for the
+   * Only an answer to a message the owner sent in this turn does, one each: models also reach for the
    * tool to report progress nobody asked for, and those lines stay out of the chat.
    */
   const showInBotChat = Effect.fn("send_to_user.showInBotChat")(function* (

@@ -888,7 +888,8 @@ const make = Effect.gen(function* () {
     );
   };
 
-  // The message that started the turn gets the turn's final reply; app-written ones have no reader.
+  // The message that started the turn counts too: a question can open a turn that works on for an
+  // hour, and a steering restart makes a mid-turn message the starter. App-written ones have no reader.
   const owesMidTurnReply = (input: {
     readonly threadId: ThreadId;
     readonly turnId: string;
@@ -901,13 +902,13 @@ const make = Effect.gen(function* () {
             AND asked.role = 'user'
             AND asked.run_id = run.run_id
             AND asked.message_id NOT LIKE 'personal-%'
-            AND asked.message_id IS NOT json_extract(run.payload_json, '$.userMessageId')
         ) AS "asked",
         (
           SELECT COUNT(*) FROM orchestration_v2_projection_messages sent
           WHERE sent.thread_id = ${input.threadId}
             AND sent.role = 'assistant'
-            AND sent.created_at >= run.requested_at
+            AND sent.created_at >=
+              COALESCE(json_extract(run.payload_json, '$.startedAt'), run.requested_at)
             AND sent.message_id LIKE ${`${SENT_MESSAGE_ID_PREFIX}%`}
         ) AS "sent"
       FROM orchestration_v2_projection_runs run

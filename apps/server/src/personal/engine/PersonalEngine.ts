@@ -434,7 +434,7 @@ export interface PersonalEngineShape {
     readonly limit: number;
     readonly before?: DateTime.Utc;
   }) => Effect.Effect<ReadonlyArray<PersonalMessageView>, PersonalEngineError>;
-  /** Whether the owner wrote into this turn more often than the bot has sent messages in it. */
+  /** Whether the owner wrote in this turn, its first message included, more often than the bot has answered in it. */
   readonly owesMidTurnReply: (input: {
     readonly threadId: ThreadId;
     readonly turnId: string;

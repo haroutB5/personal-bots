@@ -384,21 +384,26 @@ describe("PersonalEngineV2 reads", () => {
             requestedAt: "2026-11-06T10:00:00.000Z",
           });
           yield* sql`
-          UPDATE orchestration_v2_projection_runs SET payload_json = '{"userMessageId":"start"}'
+          UPDATE orchestration_v2_projection_runs
+          SET payload_json = '{"userMessageId":"done","startedAt":"2026-11-06T10:02:00.000Z"}'
         `;
 
-          // The message that started the turn waits for the final reply; an app-written one for nobody.
-          yield* say("start", 0);
-          yield* say("personal-steer-1", 1);
+          // Nobody waits for an answer to an app-written message.
+          yield* say("personal-steer-1", 0);
           expect(yield* owes).toBe(false);
 
-          yield* say("update-me", 2);
+          // "Done?" starts a turn that works on: it gets one answer now. What the bot sent in the
+          // turn before, while this one was queued, is no answer to it.
+          yield* say("done", 0);
+          yield* say("personal-sent-0", 1, null);
           expect(yield* owes).toBe(true);
           yield* say("personal-sent-1", 3, null);
           expect(yield* owes).toBe(false);
 
-          yield* say("and-now", 4);
+          yield* say("update-me", 4);
           expect(yield* owes).toBe(true);
+          yield* say("personal-sent-2", 5, null);
+          expect(yield* owes).toBe(false);
           expect(yield* engine.owesMidTurnReply({ threadId, turnId: "run-2" })).toBe(false);
         }),
       );
