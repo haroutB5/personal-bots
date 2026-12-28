@@ -454,6 +454,7 @@ it.effect(
     const savedKey = ["sk", "live", "AbCdEf0123456789xyzQ"].join("-");
     const notices: Array<PersonalPostNoticeInput> = [];
     const alerts: Array<Parameters<PersonalPushService["Service"]["notifySentMessage"]>[0]> = [];
+    let owed = true;
     return Effect.gen(function* () {
       yield* Effect.acquireRelease(
         Effect.sync(() => secretRedactor.set("DEMO_KEY", savedKey)),
@@ -495,6 +496,14 @@ it.effect(
       expect((yield* send(bot, "   ")).isError).toBe(true);
       // Upstream's own threads show the tool item instead.
       expect((yield* send(undefined, "Hello.")).isError).not.toBe(true);
+      // Progress nobody asked for stays out of the chat.
+      owed = false;
+      const unasked = yield* send(bot, "Still going.");
+      expect(unasked.isError).not.toBe(true);
+      expect(unasked.structuredContent).toMatchObject({
+        sentMessage: "",
+        message: expect.stringContaining("Not shown"),
+      });
       expect(notices).toHaveLength(3);
     }).pipe(
       Effect.scoped,
@@ -505,6 +514,7 @@ it.effect(
             Layer.mergeAll(
               McpProviderSessions.layer,
               Layer.succeed(PersonalEngine, {
+                owesMidTurnReply: () => Effect.succeed(owed),
                 postNotice: (input: PersonalPostNoticeInput) =>
                   Effect.sync(() => void notices.push(input)),
               } as unknown as PersonalEngine["Service"]),

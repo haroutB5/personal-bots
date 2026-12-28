@@ -358,6 +358,53 @@ describe("PersonalEngineV2 reads", () => {
     );
   });
 
+  it.effect(
+    "owesMidTurnReply counts the owner's messages in the turn against the bot's answers",
+    () => {
+      const shells = new Map([["thread-1", shellFor("thread-1")]]);
+      return withEngine(shells, (engine) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const threadId = ThreadId.make("thread-1");
+          const owes = engine.owesMidTurnReply({ threadId, turnId: "run-1" });
+          const say = (messageId: string, minute: number, runId: string | null = "run-1") =>
+            insertMessage({
+              messageId,
+              threadId,
+              role: runId === null ? "assistant" : "user",
+              text: messageId,
+              at: `2026-11-06T10:0${minute}:00.000Z`,
+              runId,
+            });
+          yield* insertRun({
+            threadId,
+            runId: "run-1",
+            ordinal: 2,
+            status: "running",
+            requestedAt: "2026-11-06T10:00:00.000Z",
+          });
+          yield* sql`
+          UPDATE orchestration_v2_projection_runs SET payload_json = '{"userMessageId":"start"}'
+        `;
+
+          // The message that started the turn waits for the final reply; an app-written one for nobody.
+          yield* say("start", 0);
+          yield* say("personal-steer-1", 1);
+          expect(yield* owes).toBe(false);
+
+          yield* say("update-me", 2);
+          expect(yield* owes).toBe(true);
+          yield* say("personal-sent-1", 3, null);
+          expect(yield* owes).toBe(false);
+
+          yield* say("and-now", 4);
+          expect(yield* owes).toBe(true);
+          expect(yield* engine.owesMidTurnReply({ threadId, turnId: "run-2" })).toBe(false);
+        }),
+      );
+    },
+  );
+
   it.effect("messageById and messagesByIds read named rows only", () => {
     const shells = new Map<string, OrchestrationV2ThreadShell>();
     return withEngine(shells, (engine) =>

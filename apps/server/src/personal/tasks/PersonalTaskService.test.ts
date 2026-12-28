@@ -1,4 +1,4 @@
-// @effect-diagnostics preferSchemaOverJson:off - builds provider activity rows
+// oxlint-disable effecttsgo/crypto-random-uuid-in-effect, effecttsgo/global-date, eslint/require-yield -- its fakes need the engine's Effect signatures but few effects
 // These tests assert the seven-slot cap and how work queues behind it, so the
 // heavy-job probe is pinned to "held" for the whole file. The 8/7 policy itself
 // is covered in heavyJobLock.test.ts.
@@ -420,6 +420,7 @@ const makeEngine = (harness: Harness) =>
       send,
       continueTurn: () => Effect.void,
       setProviderRetry: () => Effect.void,
+      owesMidTurnReply: () => Effect.succeed(false),
       interrupt: (threadId, turnId) =>
         Effect.sync(() => {
           harness.calls.push({

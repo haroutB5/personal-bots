@@ -50,7 +50,6 @@ import { forkParked } from "../../serverActivation.ts";
 import { updatesQuietHoursVerdict } from "../claudeCodeReview/quietHours.ts";
 import * as PersonalBotRepository from "../PersonalBotRepository.ts";
 import * as PersonalGroupService from "../groups/PersonalGroupService.ts";
-import { isOwnerMessageId } from "../memory/memoryProvenancePolicy.ts";
 import { isSentMessageId, sentMessageId } from "../sentMessages.ts";
 import * as PersonalTaskService from "../tasks/PersonalTaskService.ts";
 import {
@@ -1817,21 +1816,11 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  /**
-   * A message the bot sent while it goes on working is a new reply now, not when the turn ends.
-   * In a chat a task drives (a routine's too) it alerts only when the owner wrote there last:
-   * a run nobody is talking to keeps to its own one notification.
-   */
+  /** The bot's answer to a message sent mid-turn is a new reply now, in a task's chat too. */
   const notifySentMessage: PersonalPushService["Service"]["notifySentMessage"] = (input) =>
     Effect.gen(function* () {
       const link = yield* botRepository.getThreadLink({ threadId: input.threadId });
       if (Option.isNone(link)) return;
-      if (Option.isSome(tasks) && (yield* tasks.value.ownsThreadTurn(input.threadId))) {
-        const asked = Option.isNone(engine)
-          ? Option.none()
-          : yield* engine.value.latestUserMessage({ threadId: input.threadId });
-        if (Option.isNone(asked) || !isOwnerMessageId(asked.value.id)) return;
-      }
       yield* deliverChatReply({
         eventId: `chat-sent:${input.messageId}`,
         threadId: input.threadId,

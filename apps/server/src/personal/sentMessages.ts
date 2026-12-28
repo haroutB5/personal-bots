@@ -13,7 +13,7 @@ import * as Effect from "effect/Effect";
 
 import type { PersonalEngineShape } from "./engine/PersonalEngine.ts";
 
-const SENT_MESSAGE_ID_PREFIX = "personal-sent-";
+export const SENT_MESSAGE_ID_PREFIX = "personal-sent-";
 
 /** The same words in the same turn are one message, so a repeated call adds nothing. */
 export const sentMessageId = (input: {

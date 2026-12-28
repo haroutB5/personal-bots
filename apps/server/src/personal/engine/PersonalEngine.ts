@@ -434,6 +434,11 @@ export interface PersonalEngineShape {
     readonly limit: number;
     readonly before?: DateTime.Utc;
   }) => Effect.Effect<ReadonlyArray<PersonalMessageView>, PersonalEngineError>;
+  /** Whether the owner wrote into this turn more often than the bot has sent messages in it. */
+  readonly owesMidTurnReply: (input: {
+    readonly threadId: ThreadId;
+    readonly turnId: string;
+  }) => Effect.Effect<boolean, PersonalEngineError>;
   /** The latest provider-reported context size for the chat, in tokens. */
   readonly latestContextTokens: (
     threadId: ThreadId,

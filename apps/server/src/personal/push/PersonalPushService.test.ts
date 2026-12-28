@@ -676,44 +676,6 @@ it.effect("a message sent mid-turn alerts once; the turn's end alerts only for n
   }).pipe(Effect.provide(makeLayer(harness)));
 });
 
-it.effect("in a task's chat a message sent mid-turn alerts only when the owner wrote last", () => {
-  const harness: Harness = { sent: [], status: 201 };
-  return Effect.gen(function* () {
-    yield* TestClock.setTime(Date.parse("2026-09-18T09:00:00Z"));
-    yield* seedBot;
-    yield* linkThread(CHAT);
-    yield* seedV2Thread({ threadId: CHAT });
-    yield* subscribeWeb(subscription("https://web.push.apple.com/device-1"));
-    const push = yield* PersonalPushService.PersonalPushService;
-    const send = (text: string) =>
-      push
-        .notifySentMessage({
-          threadId: CHAT,
-          messageId: sentMessageId({ threadId: CHAT, turnId: null, text }),
-          text,
-        })
-        .pipe(Effect.andThen(push.drain));
-
-    yield* seedV2Message({
-      messageId: "personal-task-1",
-      threadId: CHAT,
-      text: "The brief",
-      createdAt: "2026-09-18T09:00:01.000Z",
-    });
-    yield* send("Nobody asked.");
-    expect(yield* outbox).toEqual([]);
-
-    yield* seedV2Message({
-      messageId: "owner-1",
-      threadId: CHAT,
-      text: "Update me",
-      createdAt: "2026-09-18T09:00:02.000Z",
-    });
-    yield* send("Halfway there.");
-    expect((yield* outbox).length).toBe(1);
-  }).pipe(Effect.provide(makeLayer(harness, stubTasks(new Set<string>([CHAT])))));
-});
-
 it.effect("a turn that only reaches ready without running is not a reply", () => {
   const harness: Harness = { sent: [], status: 201 };
   return Effect.gen(function* () {

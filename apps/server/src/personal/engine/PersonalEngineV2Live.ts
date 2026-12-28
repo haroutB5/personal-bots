@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/crypto-random-uuid, effecttsgo/crypto-random-uuid-in-effect, effecttsgo/global-date, effecttsgo/global-date-in-effect, effecttsgo/any-unknown-in-error-context -- written before these rules were on; the calls predate them and move together, not one by one
 /**
  * PersonalEngine on the upstream v2 orchestrator.
  *
@@ -74,6 +75,7 @@ import {
   PERSONAL_TITLE_SEED_COMMAND_TAG,
   personalTitleSeedForSend,
 } from "../personalThreadTitles.ts";
+import { SENT_MESSAGE_ID_PREFIX } from "../sentMessages.ts";
 import { isFreshTaskTurn } from "../sessionHandoff.ts";
 import {
   makePersonalEventState,
@@ -886,6 +888,35 @@ const make = Effect.gen(function* () {
     );
   };
 
+  // The message that started the turn gets the turn's final reply; app-written ones have no reader.
+  const owesMidTurnReply = (input: {
+    readonly threadId: ThreadId;
+    readonly turnId: string;
+  }): Effect.Effect<boolean, PersonalEngineError> =>
+    sql<{ readonly asked: number; readonly sent: number }>`
+      SELECT
+        (
+          SELECT COUNT(*) FROM orchestration_v2_projection_messages asked
+          WHERE asked.thread_id = ${input.threadId}
+            AND asked.role = 'user'
+            AND asked.run_id = run.run_id
+            AND asked.message_id NOT LIKE 'personal-%'
+            AND asked.message_id IS NOT json_extract(run.payload_json, '$.userMessageId')
+        ) AS "asked",
+        (
+          SELECT COUNT(*) FROM orchestration_v2_projection_messages sent
+          WHERE sent.thread_id = ${input.threadId}
+            AND sent.role = 'assistant'
+            AND sent.created_at >= run.requested_at
+            AND sent.message_id LIKE ${`${SENT_MESSAGE_ID_PREFIX}%`}
+        ) AS "sent"
+      FROM orchestration_v2_projection_runs run
+      WHERE run.run_id = ${input.turnId}
+    `.pipe(
+      Effect.map((rows) => rows[0] !== undefined && rows[0].asked > rows[0].sent),
+      Effect.mapError(engineError("owesMidTurnReply")),
+    );
+
   const latestContextTokens = (
     threadId: ThreadId,
   ): Effect.Effect<number | null, PersonalEngineError> =>
@@ -1428,6 +1459,7 @@ const make = Effect.gen(function* () {
     messageById,
     messagesByIds,
     listMessages,
+    owesMidTurnReply,
     latestContextTokens,
     latestRunInterruptReason,
     continuationTurn,

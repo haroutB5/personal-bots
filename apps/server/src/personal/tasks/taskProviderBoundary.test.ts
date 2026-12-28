@@ -1,4 +1,4 @@
-// @effect-diagnostics preferSchemaOverJson:off - builds provider activity rows
+// oxlint-disable effecttsgo/crypto-random-uuid-in-effect, eslint/require-yield -- its fakes need the engine's Effect signatures but few effects
 // Provider-boundary scenarios for delegated tasks, at the point where the provider's state reaches the task
 // service: the projected session and messages. A scripted fake provider (the `codex`, `claude` and `provider`
 // helpers below) writes them in the shapes and orders the adapters produce, including duplicates, late and
@@ -289,6 +289,7 @@ const makeEngine = (harness: Harness) =>
         }),
       continueTurn: () => Effect.void,
       setProviderRetry: () => Effect.void,
+      owesMidTurnReply: () => Effect.succeed(false),
       canSteer: () => Effect.succeed(true),
       cancelQueuedMessages: () => Effect.void,
       interrupt: (threadId, turnId) =>
