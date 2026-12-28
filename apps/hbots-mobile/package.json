@@ -1,6 +1,6 @@
 {
   "name": "@hbots/mobile",
-  "version": "1.68.24",
+  "version": "1.68.25",
   "private": true,
   "license": "MIT",
   "main": "index.ts",
