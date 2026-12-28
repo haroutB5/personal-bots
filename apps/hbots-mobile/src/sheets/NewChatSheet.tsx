@@ -13,6 +13,7 @@ import { markChatStarted } from "../chat/useStartChat";
 import type { NativePersonal } from "../personal/nativePersonalClient";
 import { tokens } from "../shell/tokens";
 import { SheetShell } from "./SheetShell";
+import { SheetText } from "./SheetText";
 
 export function NewChatSheet({
   native,
@@ -83,22 +84,29 @@ export function NewChatSheet({
   return (
     <SheetShell inline visible={visible} title={`New chat with ${botName}`} onClose={onClose}>
       <View style={styles.body}>
-        <TextInput
+        <SheetText
           value={draft}
           onChangeText={(next) => {
             setDraft(next);
             setError(null);
           }}
-          maxLength={RENAME_CHAT_MAX_CHARS}
-          autoFocus
-          placeholder="Name (optional)"
-          placeholderTextColor={tokens.textSecondary}
-          accessibilityLabel="Chat name (optional)"
-          autoComplete="off"
-          autoCapitalize="sentences"
-          maxFontSizeMultiplier={1.6}
-          style={styles.input}
-        />
+        >
+          {(text, onChangeText) => (
+            <TextInput
+              value={text}
+              onChangeText={onChangeText}
+              maxLength={RENAME_CHAT_MAX_CHARS}
+              autoFocus
+              placeholder="Name (optional)"
+              placeholderTextColor={tokens.textSecondary}
+              accessibilityLabel="Chat name (optional)"
+              autoComplete="off"
+              autoCapitalize="sentences"
+              maxFontSizeMultiplier={1.6}
+              style={styles.input}
+            />
+          )}
+        </SheetText>
         {problem !== null ? (
           <Text style={styles.error} accessibilityRole="alert">
             {problem}

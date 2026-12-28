@@ -14,6 +14,7 @@ import type { ChatEnvironment } from "../chat/chatEnvironment";
 import type { NativePersonal } from "../personal/nativePersonalClient";
 import { tokens } from "../shell/tokens";
 import { SheetShell } from "./SheetShell";
+import { SheetText } from "./SheetText";
 
 export function RenameChatSheet({
   native,
@@ -84,22 +85,29 @@ export function RenameChatSheet({
   return (
     <SheetShell inline visible={visible} title="Rename chat" onClose={onClose}>
       <View style={styles.body}>
-        <TextInput
+        <SheetText
           value={draft}
           onChangeText={(next) => {
             setDraft(next);
             setError(null);
           }}
-          maxLength={RENAME_CHAT_MAX_CHARS}
-          autoFocus
-          placeholder="Chat title"
-          placeholderTextColor={tokens.textSecondary}
-          accessibilityLabel="Chat title"
-          autoComplete="off"
-          selectTextOnFocus
-          maxFontSizeMultiplier={1.6}
-          style={styles.input}
-        />
+        >
+          {(text, onChangeText) => (
+            <TextInput
+              value={text}
+              onChangeText={onChangeText}
+              maxLength={RENAME_CHAT_MAX_CHARS}
+              autoFocus
+              placeholder="Chat title"
+              placeholderTextColor={tokens.textSecondary}
+              accessibilityLabel="Chat title"
+              autoComplete="off"
+              selectTextOnFocus
+              maxFontSizeMultiplier={1.6}
+              style={styles.input}
+            />
+          )}
+        </SheetText>
         {problem !== null ? (
           <Text style={styles.error} accessibilityRole="alert">
             {problem}

@@ -10,8 +10,11 @@ const back = vi.hoisted(() => ({
   blocked: false,
 }));
 
+/** Every text a field was drawn with. */
+const drawn = vi.hoisted(() => [] as string[]);
+
 vi.mock("react-native", async () => {
-  const { createElement: h } = await import("react");
+  const { createElement: h, useState } = await import("react");
   return {
     ...(await import("../chat/testSupport/reactNativeStub")),
     useWindowDimensions: () => ({ width: 360, height: 785 }),
@@ -19,6 +22,18 @@ vi.mock("react-native", async () => {
       isVisible: () => false,
       metrics: () => undefined,
       addListener: () => ({ remove: () => undefined }),
+    },
+    // As on the phone: every key renders the field itself, with whatever `value` it then has.
+    TextInput: (props: Record<string, unknown>) => {
+      const [, setEvents] = useState(0);
+      drawn.push(props.value as string);
+      return h("TextInput", {
+        ...props,
+        press: (text: string) => {
+          setEvents((count) => count + 1);
+          (props.onChangeText as (text: string) => void)(text);
+        },
+      });
     },
     Modal: (props: Record<string, unknown>) =>
       props.visible === true ? h("Modal", props, props.children as never) : null,
@@ -62,10 +77,17 @@ vi.mock("../shell/nativeBackRuntime", async () => {
 });
 vi.mock("../shell/ScreenHeader", () => ({ ScreenHeader: () => null }));
 vi.mock("../ui/icons", () => ({ IconX: () => null, IconCheck: () => null }));
+vi.mock("../chat/useStartChat", () => ({ markChatStarted: () => undefined }));
 
+const { TextInput } = (await import("react-native")) as unknown as {
+  TextInput: (props: { value: string; onChangeText: (text: string) => void }) => null;
+};
 const { LockCoveredContext } = await import("../security/lockCover");
 const { SettingsPage } = await import("../settings/SettingsUi");
 const { ChoiceSheet } = await import("./ChoiceSheet");
+const { InlineSheetHost } = await import("./InlineSheetHost");
+const { NewChatSheet } = await import("./NewChatSheet");
+const { RenameChatSheet } = await import("./RenameChatSheet");
 const { SheetShell } = await import("./SheetShell");
 const { SheetText } = await import("./SheetText");
 
@@ -119,18 +141,6 @@ beforeEach(() => {
 });
 afterEach(() => act(() => renderer.unmount()));
 
-/** As React Native's TextInput: it renders itself on every key, with whatever `value` it then has. */
-const drawn: string[] = [];
-function NativeField({ value, onKey }: { value: string; onKey: (text: string) => void }) {
-  const [, setEvents] = useState(0);
-  drawn.push(value);
-  return createElement("NativeField", {
-    press: (text: string) => {
-      setEvents((count) => count + 1);
-      onKey(text);
-    },
-  });
-}
 function NamePage() {
   const [draft, setDraft] = useState("Gem");
   return createElement(
@@ -143,23 +153,64 @@ function NamePage() {
         value: draft,
         onChangeText: setDraft,
         // eslint-disable-next-line react/no-children-prop -- the render function is a typed prop
-        children: (text, onKey) => createElement(NativeField, { value: text, onKey }),
+        children: (text, onKey) => createElement(TextInput, { value: text, onChangeText: onKey }),
       }),
       createElement("Pressable", { accessibilityLabel: "Clear", clear: () => setDraft("") }),
     ),
   );
 }
 
+const field = () => renderer.root.findAll((node) => (node.type as unknown) === "TextInput")[0]!;
+const native = {
+  client: { useAtomCommand: () => () => Promise.resolve({}) },
+  bots: {},
+  environmentId: "env",
+} as never;
+
 describe("a text field in an inline sheet", () => {
   it("never gets the text from before the last key, and still follows its owner", () => {
     act(() => void (renderer = create(createElement(NamePage))));
-    const field = () =>
-      renderer.root.findAll((node) => (node.type as unknown) === "NativeField")[0]!;
     drawn.length = 0;
     act(() => field().props.press("Gemi"));
     expect(new Set(drawn)).toEqual(new Set(["Gemi"]));
     act(() => option("Clear")!.props.clear());
     expect(drawn.at(-1)).toBe("");
+  });
+
+  // Opened from the Chats tab, both draw in AppShell's sheet host. "Gemini test" became "Gei test".
+  it.each([
+    {
+      name: "New chat",
+      sheet: createElement(NewChatSheet, {
+        native,
+        visible: true,
+        botId: "bot",
+        botName: "Developer",
+        openChatTitles: [],
+        onClose: () => undefined,
+        onCreated: () => undefined,
+      }),
+    },
+    {
+      name: "Rename chat",
+      sheet: createElement(RenameChatSheet, {
+        native,
+        chat: { thread: {} } as never,
+        visible: true,
+        threadId: "thread",
+        initialTitle: "Plans",
+        takenTitles: [],
+        onClose: () => undefined,
+        onSaved: () => undefined,
+      }),
+    },
+  ])("$name keeps every key of quick typing", ({ sheet }) => {
+    act(() => void (renderer = create(createElement(InlineSheetHost, null, sheet))));
+    for (const text of ["G", "Ge", "Gem"]) {
+      drawn.length = 0;
+      act(() => field().props.press(text));
+      expect(new Set(drawn)).toEqual(new Set([text]));
+    }
   });
 });
 
