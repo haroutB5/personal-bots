@@ -31,7 +31,7 @@ interface ShellText {
   readonly nested: ReadonlyArray<string>;
 }
 
-const RUNS_NEXT_STRING = /(?:\b(?:ba|z|da|k)?sh\b(?:\s+-[\w-]+)*\s+-\w*c|\beval)\s+$/;
+const RUNS_NEXT_STRING = /(?:\b(?:ba|z|da|k)?sh\b(?:\s+-[\w-]+)*\s+-[A-Za-z0-9_]*c|\beval)\s+$/;
 const RUNS_STDIN = /(?:^|[\s;|&(/])(?:ba|z|da|k)?sh(?:\s+-[\w-]+)*\s*$/;
 
 function readShell(input: string): ShellText {
@@ -209,7 +209,7 @@ interface SimpleCommand {
 
 /** Words before the real command: `timeout 600 nohup tail`, `X=1 sleep`, `do sleep`. */
 const PREFIX_WORD =
-  /^\s*(?:(?:do|then|else|elif|if|while|until|time|exec|command|nohup|setsid|sudo|builtin|!)(?=\s)|(?:timeout|env|nice|ionice|stdbuf)(?:\s+-{1,2}[\w=.-]+)*(?:\s+\d+(?:\.\d+)?[smhd]?)?(?=\s)|[A-Za-z_]\w*=\S*(?=\s))/;
+  /^\s*(?:(?:do|then|else|elif|if|while|until|time|exec|command|nohup|setsid|sudo|builtin|!)(?=\s)|(?:timeout|env|nice|ionice|stdbuf)(?:\s+-{1,2}[\w=.-]+)*(?:\s+\d+(?:\.\d+)?[smhd]?)?(?=\s)|[A-Za-z_][A-Za-z0-9_]*=\S*(?=\s))/;
 
 function simpleCommands(code: string): ReadonlyArray<SimpleCommand> {
   const commands: Array<SimpleCommand> = [];
@@ -263,7 +263,7 @@ export function releaseWaitKind(command: string, depth = 0): ReleaseWaitKind | n
   // Names that stand for the release: variables and functions whose text mentions it.
   const names: Array<string> = [];
   for (const match of source.matchAll(
-    /(?:^|[\s;&|(])([A-Za-z_]\w*)=((?:"[^"]*"|'[^']*'|\$\([^)]*\)|[^\s;&|])*)/g,
+    /(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=((?:"[^"]*"|'[^']*'|\$\([^)]*\)|[^\s;&|])*)/g,
   )) {
     if (RELEASE_MENTION.test(match[2]!)) names.push(`\\$\\{?${match[1]!}\\b`);
   }
@@ -284,7 +284,7 @@ export function releaseWaitKind(command: string, depth = 0): ReleaseWaitKind | n
     const sleeps = within(loop).some((entry) => entry.name === "sleep");
     if (loop.word === "until") return true;
     // `while read line` and `for file in ...` work through a list unless they also sleep.
-    if (loop.word === "while" && !/^while\s+(?:\w+=\S*\s+)*read\b/.test(code.slice(loop.start))) {
+    if (loop.word === "while" && !/^while\s+(?:\w+=\S*\s+)*\bread\b/.test(code.slice(loop.start))) {
       return true;
     }
     return sleeps;
@@ -295,9 +295,9 @@ export function releaseWaitKind(command: string, depth = 0): ReleaseWaitKind | n
   for (const entry of commands) {
     const follows =
       entry.name === "tail"
-        ? /(?:^|\s)(?:-\w*[fF]\w*|--follow\S*|--retry)(?=\s|$)/.test(entry.args)
+        ? /(?:^|\s)(?:-[A-Za-z0-9_]*[fF][A-Za-z0-9_]*|--follow\S*|--retry)(?=\s|$)/.test(entry.args)
         : entry.name === "journalctl"
-          ? /(?:^|\s)(?:-\w*f\w*|--follow)(?=\s|$)/.test(entry.args)
+          ? /(?:^|\s)(?:-(?:\w+)?f(?:\w+)?|--follow)(?=\s|$)/.test(entry.args)
           : entry.name === "watch" || entry.name === "inotifywait";
     if (follows && aboutRelease(entry.start, entry.end)) return "release";
   }
