@@ -444,14 +444,16 @@ function BotRow({
           <Text style={styles.rowName} numberOfLines={1} maxFontSizeMultiplier={1.6}>
             {summary.bot.name}
           </Text>
-          {summary.modelShortLabel !== null ? (
-            <Text style={styles.rowModel} numberOfLines={1} maxFontSizeMultiplier={1.6}>
-              {summary.modelShortLabel}
-            </Text>
-          ) : null}
-          {isBotWorking(summary) ? (
-            <View style={[styles.liveDot, live ? null : styles.staleDot]} />
-          ) : null}
+          <View style={[styles.rowExtra, isBotWorking(summary) ? styles.rowExtraDot : null]}>
+            {summary.modelShortLabel !== null ? (
+              <Text style={styles.rowModel} numberOfLines={1} maxFontSizeMultiplier={1.6}>
+                {summary.modelShortLabel}
+              </Text>
+            ) : null}
+            {isBotWorking(summary) ? (
+              <View style={[styles.liveDot, live ? null : styles.staleDot]} />
+            ) : null}
+          </View>
           {summary.lastActivityMs !== null ? (
             <Text style={styles.rowTime} maxFontSizeMultiplier={1.6}>
               {formatRelativeTime(summary.lastActivityMs, now)}
@@ -1558,6 +1560,18 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     flexShrink: 1,
   },
+  // What the name leaves over: it starts from no width, so the name is cut only when it does not
+  // fit beside the time alone. The working dot keeps its place.
+  rowExtra: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    overflow: "hidden",
+  },
+  rowExtraDot: { minWidth: 16 },
   rowModel: {
     color: tokens.textTertiary,
     fontSize: 13,
