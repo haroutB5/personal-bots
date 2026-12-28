@@ -33,6 +33,8 @@ import { startMainAppLocationTracking } from "./components/sidebar/mainAppLocati
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "./branding";
 import { resolveServerBackedAppDisplayName, resolveWindowTitle } from "./branding.logic";
 import { isElectron } from "./env";
+import { navigateHistory, skipEmbeddedPages } from "./navigationHistory";
+import { registerMenuAction } from "./shortcuts/dispatcher";
 import {
   subscribeComposerDraftModelReconciliation,
   subscribeDraftThreadPromotion,
@@ -299,7 +301,7 @@ export function startAppServices(): AppRouter {
   startProviderAuthDelivery();
 
   // Electron loads the app from a file-backed shell, so hash history avoids path resolution issues.
-  const baseHistory = isElectron ? createHashHistory() : createBrowserHistory();
+  const baseHistory = skipEmbeddedPages(isElectron ? createHashHistory() : createBrowserHistory());
   // Personal: a relaunch of the installed app at /bots reopens the chat that was open when it was evicted.
   const resumedChat = isElectron
     ? null
@@ -316,6 +318,9 @@ export function startAppServices(): AppRouter {
     trackLastChat(history, { storage: browserLocalStorage(), now: Date.now, document, window });
   }
   const router = getRouter(history);
+  // The desktop app sends these for macOS swipe gestures.
+  registerMenuAction("navigation.back", () => navigateHistory("back"));
+  registerMenuAction("navigation.forward", () => navigateHistory("forward"));
 
   // Production builds on secure origins only: offline app shell and push clicks.
   registerPersonalServiceWorker((path) => router.history.push(path), {

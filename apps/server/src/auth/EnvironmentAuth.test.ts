@@ -475,6 +475,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
+    // hbots hold connect-session-lifetime-spread: upstream gives each device 50 to 60 minutes.
+    it.effect("gives every T3 Connect login exactly 60 minutes, whatever the device", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const lifetime = ({ thumbprint: proofKeyThumbprint }: ReturnType<typeof makeDpopKey>) =>
+          serverAuth.issueConnectCredential({ proofKeyThumbprint, requireApproval: false }).pipe(
+            Effect.flatMap(({ credential }) =>
+              serverAuth.exchangeBootstrapCredentialForAccessToken(
+                credential,
+                undefined,
+                requestMetadata,
+                { proofKeyThumbprint },
+              ),
+            ),
+            Effect.map((login) => login.expires_in),
+          );
+        const devices = Array.from({ length: 20 }, makeDpopKey);
+        const first = yield* Effect.forEach(devices, lifetime);
+        expect(first).toEqual(devices.map(() => 60 * 60));
+        // A shorter second login would close the device's socket while its app counts on the first.
+        expect(yield* Effect.forEach(devices, lifetime)).toEqual(first);
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
     // quarantine: #16800 hbots hold G5a-dpop-renew: renewable pairing-link sessions are held, so these two are skipped.
     it.effect.skip(
       "renews a pairing-link DPoP session in place while its device keeps using it",

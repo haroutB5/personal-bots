@@ -147,6 +147,8 @@ export const UPSTREAM_MIGRATION_IDS: Readonly<Record<string, number>> = {
   "186_ResumingMessageIndex": 262,
   "187_RunningNativeSubagentIndex": 263,
   "188_RefreshMultilineInlineCodeSearchText": 264,
+  "189_SharedSessionSubagentIndexes": 265,
+  "190_LaunchNotices": 266,
 };
 
 /**

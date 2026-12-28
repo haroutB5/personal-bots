@@ -6,10 +6,26 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
+  t3OrchestrationInstructionsFor,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
 import { buildRuntimeInstructions, withBotInstructions } from "./runtimeInstructions.ts";
+
+describe("personal bot instructions", () => {
+  // hbots decision new-worktree-request-moves-thread: coding chats only.
+  it("never tell a bot to move its chat into a new worktree", () => {
+    assert.include(t3OrchestrationInstructionsFor(false), "moves this thread");
+    for (const text of [
+      t3OrchestrationInstructionsFor(true),
+      t3OrchestrationSystemPrompt(true, true, true, true) ?? "",
+    ]) {
+      assert.isAbove(text.length, 0);
+      assert.notInclude(text, "moves this thread");
+      assert.notInclude(text, "t3_worktree_handoff");
+    }
+  });
+});
 
 describe("T3 device instructions", () => {
   it.each([

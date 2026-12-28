@@ -860,6 +860,14 @@ const migrationEntries = [
     "RefreshMultilineInlineCodeSearchText",
     () => import("./Migrations/188_RefreshMultilineInlineCodeSearchText.ts"),
   ],
+  // Upstream 189_SharedSessionSubagentIndexes, renumbered (see upstreamMigrationIds.ts).
+  [
+    265,
+    "SharedSessionSubagentIndexes",
+    () => import("./Migrations/189_SharedSessionSubagentIndexes.ts"),
+  ],
+  // Upstream 190_LaunchNotices, renumbered (see upstreamMigrationIds.ts).
+  [266, "LaunchNotices", () => import("./Migrations/190_LaunchNotices.ts")],
   // Ids are contiguous. The migrator runs only ids above the latest applied
   // one, so every new migration (ours or upstream's) takes the next free id;
   // never deploy a gap. Upstream migrations keep their file name and are

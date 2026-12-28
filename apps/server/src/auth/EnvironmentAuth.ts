@@ -1220,6 +1220,8 @@ export const make = Effect.gen(function* () {
               }
               // hbots hold G5a-dpop-renew: upstream's renewable pairing-link sessions (DPoP renewal
               // window) are off. hbots sessions slide through SessionStore.renew instead.
+              // hbots hold connect-session-lifetime-spread: a T3 Connect login lasts exactly 60 minutes
+              // (sessionPolicyForGrant), where upstream spreads devices over 50 to 60.
               const method = input?.proofKeyThumbprint
                 ? ("dpop-access-token" as const)
                 : ("bearer-access-token" as const);

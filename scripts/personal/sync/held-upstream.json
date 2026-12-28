@@ -191,9 +191,9 @@
     {
       "id": "cleanup-frees-packages-in-kept-worktrees",
       "aliases": ["decision:cleanup-frees-packages-in-kept-worktrees"],
-      "shas": ["0b332e66183"],
+      "shas": ["0b332e66183", "a0a80c4911d"],
       "area": "worktree cleanup (apps/server storageCleanup.ts, storageCleanupHold.ts, web StorageSettings.tsx, docs/user/project-settings.md)",
-      "whatChanged": "Upstream lets automatic cleanup delete installed packages and build caches inside a worktree it keeps for local changes. The fork takes the commit, but KeptWorktreeFreeingHeldOff leaves a kept worktree completely untouched, and the settings text and user docs say so.",
+      "whatChanged": "Upstream lets automatic cleanup delete installed packages and build caches inside a worktree it keeps for local changes. The fork takes the commit, but KeptWorktreeFreeingHeldOff leaves a kept worktree completely untouched, and the settings text and user docs say so. a0a80c4911d also deletes them in place when the disk is full; its only caller is the same held path.",
       "options": [
         "Leave kept worktrees completely untouched",
         "Let cleanup free node_modules and build caches inside a kept worktree"
@@ -238,6 +238,21 @@
       "decidedOn": "2026-12-27",
       "decision": "Hold. Keep today's behaviour: the editor is called Cursor.",
       "upstream": "5c83aab974c"
+    },
+    {
+      "id": "connect-session-lifetime-spread",
+      "aliases": ["decision:connect-session-lifetime-spread"],
+      "shas": ["b42fc42a20b"],
+      "area": "T3 Connect sign-in lifetime (apps/server auth/EnvironmentAuth.ts)",
+      "whatChanged": "Upstream makes a sign-in through T3 Connect last between 50 and 60 minutes, a fixed length for each device. The fork keeps its own session policy: exactly 60 minutes for every device.",
+      "options": ["Keep the fixed 60 minutes", "Take the 50 to 60 minute spread"],
+      "recommendation": "Keep 60 minutes: the change mainly protects the relay when many devices renew together, and it touches the sign-in code this fork keeps its own version of.",
+      "holdBy": "keep_ours",
+      "revertCommit": null,
+      "heldAt": "2026-12-28",
+      "decidedOn": "2026-12-28",
+      "decision": "Hold. A T3 Connect sign-in lasts exactly 60 minutes on every device.",
+      "upstream": "b42fc42a20b"
     }
   ],
   "$acceptedComment": "Decisions the owner has already answered. A key listed here is settled: ship that upstream change like any other improvement, never hold it and never ask again. The daily sync also matches a triage decision by `aliases` (other names it has been given) and by upstream `shas`. Remove an entry only if the owner changes his mind.",
@@ -286,6 +301,34 @@
       "shas": ["3c861c2439c"],
       "decidedOn": "2026-12-24",
       "decision": "Take upstream 3c861c2439c: OpenCode's own scheduler tools are off inside T3 threads; schedules go through hbots routines. Checked first: no OpenCode automation or schedule existed on this server."
+    },
+    {
+      "key": "codex-config-default-effort",
+      "aliases": ["decision:codex-config-default-effort"],
+      "shas": ["9bc296024ae"],
+      "decidedOn": "2026-12-28",
+      "decision": "Take upstream 9bc296024ae: new Codex threads start at the effort in Codex's config.toml. Checked first: no config.toml that hbots' Codex uses exists, so nothing changes today."
+    },
+    {
+      "key": "new-worktree-request-moves-thread",
+      "aliases": ["decision:new-worktree-request-moves-thread"],
+      "shas": ["5e040d9bd00"],
+      "decidedOn": "2026-12-28",
+      "decision": "Take upstream 5e040d9bd00 for coding chats: asking for a new worktree moves the thread there. Personal bots keep their own instructions without this text."
+    },
+    {
+      "key": "opencode-subagent-instructions",
+      "aliases": ["decision:opencode-subagent-instructions"],
+      "shas": ["7744a151320"],
+      "decidedOn": "2026-12-28",
+      "decision": "Take upstream 7744a151320 for coding chats only. A bot's subagents get none of the session instructions, so its persona, private rules and memory cannot reach them."
+    },
+    {
+      "key": "migrations-189-190",
+      "aliases": ["decision:migrations-189-190"],
+      "shas": ["70ca98d6f9c", "013bd1aaf4f"],
+      "decidedOn": "2026-12-28",
+      "decision": "Take upstream migrations 189 (two indexes recreated under the same names with one more column) and 190 (new table launch_notices) as our 265 and 266. No row changes. The live database is changed only when Harout OKs the ship."
     }
   ],
   "$mergeRulesComment": "Exact-path merge rules for the daily upstream sync (lib/conflicts.mjs, tier rule), read at the base like the rest of this file. take-upstream takes upstream's file, keep-our-delete and accept-upstream-delete resolve a delete; followUp names a follow-up script under scripts/personal/sync/ run after pnpm install. Never a glob.",
