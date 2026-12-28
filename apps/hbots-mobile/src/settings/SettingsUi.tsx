@@ -18,6 +18,8 @@ import { tokens } from "../shell/tokens";
 /**
  * Every inline sheet inside the page draws over it (InlineSheetHost), wherever its component sits:
  * one drawn in the scrolling list was placed against the list's content, below the screen edge.
+ * A sheet with a text field in there needs SheetText; one passed as `sheet` sits over the page
+ * already and draws in place.
  */
 export function SettingsPage({
   title,
@@ -43,8 +45,8 @@ export function SettingsPage({
         >
           {children}
         </KeyboardScrollView>
-        {sheet}
       </InlineSheetHost>
+      {sheet}
     </View>
   );
 }

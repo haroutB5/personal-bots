@@ -66,6 +66,8 @@ vi.mock("../ui/icons", () => ({ IconX: () => null, IconCheck: () => null }));
 const { LockCoveredContext } = await import("../security/lockCover");
 const { SettingsPage } = await import("../settings/SettingsUi");
 const { ChoiceSheet } = await import("./ChoiceSheet");
+const { SheetShell } = await import("./SheetShell");
+const { SheetText } = await import("./SheetText");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -116,6 +118,50 @@ beforeEach(() => {
   back.blocked = false;
 });
 afterEach(() => act(() => renderer.unmount()));
+
+/** As React Native's TextInput: it renders itself on every key, with whatever `value` it then has. */
+const drawn: string[] = [];
+function NativeField({ value, onKey }: { value: string; onKey: (text: string) => void }) {
+  const [, setEvents] = useState(0);
+  drawn.push(value);
+  return createElement("NativeField", {
+    press: (text: string) => {
+      setEvents((count) => count + 1);
+      onKey(text);
+    },
+  });
+}
+function NamePage() {
+  const [draft, setDraft] = useState("Gem");
+  return createElement(
+    SettingsPage,
+    { title: "Gemini" } as Parameters<typeof SettingsPage>[0],
+    createElement(
+      SheetShell,
+      { visible: true, title: "Add account", onClose: () => undefined, inline: true },
+      createElement(SheetText, {
+        value: draft,
+        onChangeText: setDraft,
+        // eslint-disable-next-line react/no-children-prop -- the render function is a typed prop
+        children: (text, onKey) => createElement(NativeField, { value: text, onKey }),
+      }),
+      createElement("Pressable", { accessibilityLabel: "Clear", clear: () => setDraft("") }),
+    ),
+  );
+}
+
+describe("a text field in an inline sheet", () => {
+  it("never gets the text from before the last key, and still follows its owner", () => {
+    act(() => void (renderer = create(createElement(NamePage))));
+    const field = () =>
+      renderer.root.findAll((node) => (node.type as unknown) === "NativeField")[0]!;
+    drawn.length = 0;
+    act(() => field().props.press("Gemi"));
+    expect(new Set(drawn)).toEqual(new Set(["Gemi"]));
+    act(() => option("Clear")!.props.clear());
+    expect(drawn.at(-1)).toBe("");
+  });
+});
 
 describe("an inline sheet on a settings page", () => {
   it("draws over the page, not inside its scrolling list", () => {
